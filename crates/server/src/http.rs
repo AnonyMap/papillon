@@ -52,6 +52,7 @@ const WEB: &[(&str, &str, &str)] = &[
     ("terms.js", "text/javascript", include_str!("../../../web/terms.js")),
     ("core.js", "text/javascript", include_str!("../../../web/core.js")),
     ("render.js", "text/javascript", include_str!("../../../web/render.js")),
+    ("styled.js", "text/javascript", include_str!("../../../web/styled.js")),
     ("run.js", "text/javascript", include_str!("../../../web/run.js")),
     ("studio.js", "text/javascript", include_str!("../../../web/studio.js")),
     ("plan.js", "text/javascript", include_str!("../../../web/plan.js")),

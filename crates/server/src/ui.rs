@@ -881,7 +881,14 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
             return Ok(Value::DateTime(papillon_expr::zone::utc(dt, papillon_expr::zone::parse(&h.user.zone)?)?))
         }
     }
-    let ty = match k.as_str() { "integerField" => "Integer", "floatingPointField" => "Decimal", "dateField" => "Date", "dateTimeField" => "DateTime", "toggleField" | "booleanCheckboxField" => "Boolean", "textField" | "paragraphField" | "styledTextEditorField" | "barcodeField" => "Text", _ => "" };
+    if k == "styledTextEditorField" {
+        let html = crate::styled::clean(v.as_str().unwrap_or(""));
+        if let Some(most) = c.field("sizeLimit").and_then(Value::int).filter(|n| *n > 0) {
+            if html.chars().count() as i64 > most { bail!("This text is too long. With its formatting it may have {most} characters") }
+        }
+        return Ok(if crate::styled::blank(&html) { Value::Null } else { Value::text(html) })
+    }
+    let ty = match k.as_str() { "integerField" => "Integer", "floatingPointField" => "Decimal", "dateField" => "Date", "dateTimeField" => "DateTime", "toggleField" | "booleanCheckboxField" => "Boolean", "textField" | "paragraphField" | "barcodeField" => "Text", _ => "" };
     if !ty.is_empty() { let x = Value::from_json(v); return Ok(if x.is_empty() { Value::Null } else { x.cast(ty)? }) }
     if k.contains("dropdownField") || k.contains("DropdownField") || k.starts_with("radioButtonField") || k.starts_with("checkboxField") || k == "cardChoiceField" {
         let n = c.field("choiceValues").or(c.field("data")).map(|v| v.items()).unwrap_or_default();

@@ -420,3 +420,7 @@ main.portal:has(> .screen > .header-page:only-child, > .screen > .form > .full-h
 .btn[aria-busy="true"]::before { content: ""; display: inline-block; width: .85em; height: .85em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: button-spin .8s linear infinite; }
 @keyframes button-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .btn[aria-busy="true"]::before { animation: none; } }
+.styled { overflow-wrap: anywhere; } .styled > :first-child { margin-top: 0; } .styled > :last-child { margin-bottom: 0; } .styled :is(td, th) { border: 1px solid var(--line); padding: 4px 8px; } .styled table { border-collapse: collapse; }
+.styled-edit { border: 1px solid var(--line); border-radius: 6px; background: var(--card); } .styled-edit:focus-within { outline: 2px solid var(--accent); } .bad .styled-edit { border-color: var(--bad); } .styled-box { padding: 8px 12px; outline: none; }
+.styled-tools { display: flex; flex-wrap: wrap; gap: 2px; padding: 4px; border-bottom: 1px solid var(--line); } .styled-tools button { min-width: 32px; font-weight: 600; } .styled-tools button[aria-pressed="true"] { background: var(--soft); color: var(--accent); }
+.styled-tools .styled-italic { font-style: italic; } .styled-tools .styled-underline { text-decoration: underline; } .styled-tools .styled-strikethrough { text-decoration: line-through; } .styled-box[data-empty]::before { content: attr(data-placeholder); color: var(--muted); float: left; height: 0; pointer-events: none; }

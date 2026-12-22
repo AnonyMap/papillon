@@ -549,6 +549,36 @@ with sync_playwright() as p:
     expect(form.get_by_text("Times 1")).to_be_visible()
     done("a folded section opens to show why the form can't go on")
     form.evaluate("el => el.remove()")
+    adm.evaluate("""async () => {
+      const {runScreen} = await import('/suite/static/render.js');
+      const {api} = await import('/suite/static/core.js');
+      const el = document.createElement('div');
+      el.id = 'styled-test';
+      document.body.append(el);
+      window.hacked = 0;
+      const bad = `<p>Old <b>text</b></p><img src=x onerror="window.hacked=1"><a href="javascript:window.hacked=2">link</a><p style="text-align: center">middle</p>`.replaceAll('"', '""');
+      const expression = `a!localVariables(local!t: "${bad}", {
+        a!styledTextEditorField(label: "Body", value: local!t, saveInto: local!t, placeholder: "Write here"),
+        a!styledTextEditorField(label: "Shown", readOnly: true, value: local!t),
+        a!textField(label: "Raw", readOnly: true, value: local!t)})`;
+      runScreen(el, await api('POST', 'screen', {kind: 'preview', expression}), {});
+    }""")
+    styled = adm.locator("#styled-test"); box = styled.get_by_role("textbox", name="Body")
+    expect(box.locator("b")).to_have_text("text"); expect(styled.locator("img")).to_have_count(0); expect(box.locator("a")).not_to_have_attribute("href", re.compile("."))
+    eq = lambda a, b: (_ for _ in ()).throw(AssertionError((a, b))) if a != b else None
+    eq(box.locator("p").nth(1).evaluate("e => e.style.textAlign"), "center")
+    box.click(); adm.keyboard.press("Control+A"); adm.keyboard.type("New words ")
+    styled.get_by_role("button", name="Bold", exact=True).click(); adm.keyboard.type("bold")
+    expect(styled.get_by_role("button", name="Bold", exact=True)).to_have_attribute("aria-pressed", "true")
+    box.evaluate("e => e.blur()")
+    shown = styled.locator(".styled:not(.styled-box)")
+    expect(shown).to_have_text("New words bold"); expect(shown.locator("b, strong")).to_have_text("bold")
+    expect(styled.get_by_text(re.compile("New words.*<b>bold</b>"))).to_be_visible()
+    box = styled.get_by_role("textbox", name="Body"); box.click(); adm.keyboard.press("Control+A"); adm.keyboard.press("Delete"); box.evaluate("e => e.blur()")
+    expect(shown).to_have_text("–")
+    eq(adm.evaluate("window.hacked"), 0)
+    styled.evaluate("el => el.remove()")
+    done("styled text is edited with formatting and shown safely")
     # Use the real event queue with a held response, including a repeatable submit.
     adm.evaluate("""async () => {
       const {runScreen} = await import('/suite/static/render.js');

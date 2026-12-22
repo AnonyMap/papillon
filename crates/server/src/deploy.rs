@@ -72,7 +72,7 @@ const OTHER: &[&str] = &["queryprocessanalytics", "localvariables", "foreach", "
 const PLATFORM: &[&str] = &["if", "and", "or", "choose", "load", "with", "override_exception_appian_internal", "getprocessmodelemail", "user", "group", "document", "isusermemberofgroup", "getdistinctusers", "topeople", "isusernametaken"];
 /// Component settings the server uses itself, or works out by name, so the page's code never mentions them.
 /// Forms never move the cursor by themselves, so skipAutoFocus is already met. The last two only make Appian faster.
-const SERVER_SETTINGS: &[&str] = &["masked", "groupfilter", "filenames", "pagesize", "initialsorts", "userfilters", "sortfield", "primarygrouping", "secondarygrouping", "xaxismeasure", "yaxismeasure", "xaxismin", "xaxismax", "yaxismin", "yaxismax", "showallancestors", "nodeconfigs", "pathvalue", "nextlevelvalues", "firstcolumnvalues", "nextcolumnvalues", "config", "processmodel", "processparameters", "recordidentifier", "operations", "actors", "paginginfo", "changedfields", "eventdata", "secondarysorts", "disablerowselectionwhen", "columnconfigs", "connectedsystem", "datalimit", "folderfilter", "measures", "pagingsaveinto", "suggestfunction", "recaptchasaveinto", "refreshalways", "refreshinterval", "refreshonreferencedvarchange", "refreshonvarchange", "skipvalidation", "skipautofocus", "loaddataasync", "securityondemand"];
+const SERVER_SETTINGS: &[&str] = &["masked", "groupfilter", "filenames", "pagesize", "initialsorts", "userfilters", "sortfield", "primarygrouping", "secondarygrouping", "xaxismeasure", "yaxismeasure", "xaxismin", "xaxismax", "yaxismin", "yaxismax", "showallancestors", "nodeconfigs", "pathvalue", "nextlevelvalues", "firstcolumnvalues", "nextcolumnvalues", "config", "processmodel", "processparameters", "recordidentifier", "operations", "actors", "paginginfo", "changedfields", "eventdata", "secondarysorts", "disablerowselectionwhen", "columnconfigs", "connectedsystem", "datalimit", "folderfilter", "measures", "pagingsaveinto", "suggestfunction", "recaptchasaveinto", "refreshalways", "refreshinterval", "refreshonreferencedvarchange", "refreshonvarchange", "skipvalidation", "sizelimit", "skipautofocus", "loaddataasync", "securityondemand"];
 /// Settings given to interface components that nothing here reads: (component, setting).
 fn idle(k: &papillon_expr::ExprKind) -> Vec<(&'static str, String)> {
     use papillon_expr::{eval, ExprKind::*};
@@ -80,7 +80,7 @@ fn idle(k: &papillon_expr::ExprKind) -> Vec<(&'static str, String)> {
     let Call(c, args) = k else { return vec![] };
     let name = match &c.kind { Name(d, n) if d == "a" => n.as_str(), Ref(id) => eval::sysrule(id).unwrap_or(""), _ => "" };
     let Some(component) = eval::component_name(name) else { return vec![] };
-    let drawn = DRAWN.get_or_init(|| ["core.js", "render.js", "run.js"].iter().flat_map(|f| crate::http::script(f).split(|c: char| !c.is_ascii_alphanumeric() && c != '_')).filter(|w| w.len() > 1).map(str::to_ascii_lowercase).collect());
+    let drawn = DRAWN.get_or_init(|| ["core.js", "render.js", "run.js", "styled.js"].iter().flat_map(|f| crate::http::script(f).split(|c: char| !c.is_ascii_alphanumeric() && c != '_')).filter(|w| w.len() > 1).map(str::to_ascii_lowercase).collect());
     args.iter().filter_map(|a| a.name.as_ref()).filter(|n| { let l = n.to_ascii_lowercase(); !drawn.contains(&l) && !SERVER_SETTINGS.contains(&l.as_str()) }).map(|n| (component, n.clone())).collect()
 }
 fn unknown(k: &papillon_expr::ExprKind) -> Option<String> {

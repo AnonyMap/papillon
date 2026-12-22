@@ -1,4 +1,5 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
+import { styledEditor, styledText, keepEditor } from './styled.js';
 import { timeZone, fill, h, icon, api, act, uid, toast, select, dialog } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
@@ -951,7 +952,7 @@ const C = {
   cardGroupLayout: (v, cx) => h('div', { class: 'cards card-group', style: { gap: GAP[v.spacing], '--card-width': { NARROW: '160px', MEDIUM: '230px', WIDE: '320px' }[v.cardWidth] } }, kids(v.cards, cx)),
   sideBySideLayout: columns, sideBySideItem: (v, cx) => h('div', { style: width(v.width) }, kids(v.item, cx)),
   tabLayout: tabs, wizardLayout: wizard, dashboardLayout: (v, cx) => h('div', { class: 'cols' }, h('div', { class: 'col' }, kids(v.firstColumnContents, cx)), h('div', { class: 'col' }, kids(v.secondColumnContents, cx))),
-  textField: typed('text'), encryptedTextField: typed('password'), barcodeField: typed('text'), signatureField: signature, styledTextEditorField: (v, cx) => C.paragraphField(v, cx),
+  textField: typed('text'), encryptedTextField: typed('password'), barcodeField: typed('text'), signatureField: signature, styledTextEditorField: (v, cx) => v.readOnly ? wrap(v, cx, styledText(text(v.value))) : wrap(v, cx, styledEditor(v, cx, x => change(v, cx, x)), { group: 'group' }),
   integerField: typed('text', s => /^-?[\d,\s]+$/.test(s) ? +s.replace(/[,\s]/g, '') : s, plain, { inputmode: 'numeric' }), floatingPointField: typed('text', s => s.replace(/[,\s]/g, ''), plain, { inputmode: 'decimal' }),
   dateField: typed('date', s => ({ $date: s })), dateTimeField: typed('datetime-local', s => ({ $wall: s, $zone: timeZone() }), v => {
     if (!v) return '';
@@ -1071,7 +1072,9 @@ export function runScreen(el, opened, o) {
   const soon = () => { if (held) later = true; else draw(); };
   function draw() {
     const a = document.activeElement, keep = el.contains(a) && a.dataset.f ? { f: a.dataset.f, v: a.value, i: [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === a.dataset.f).indexOf(a), s: (() => { try { return [a.selectionStart, a.selectionEnd]; } catch { return null; } })(), text: a.matches('input:not([type=checkbox]):not([type=radio]):not([type=file]),textarea') } : null;
+    const back = keepEditor(el);
     fill(el, ...[render(ui, cx)].flat(9).filter(Boolean));
+    back();
     if (keep) { const n = [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === keep.f)[keep.i]; if (n) { if (keep.text) { if (keep.v !== a._v) {
       n._v = n.value; n.value = keep.v;
       // Text typed while a save was on its way. The browser doesn't count text set here as a change, so leaving the field sends it
