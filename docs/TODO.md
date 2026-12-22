@@ -60,8 +60,8 @@ Order within a section is roughly by value.
 - [ ] Compare built-in Active Tasks visibility and columns with a live installation. Extend runtime type IDs to lists and complex values.
 - [ ] Map remote AI skills and plug-in connectors to local implementations.
 
-- [ ] Excel imports with custom mappings and formats, plus merges preserving styles and formulas
-- [ ] Current values of custom fields calculated at read time in row rules, relationships, exports, and lists of more than 10,000 records
+- [ ] Excel imports with custom formats, plus merges preserving styles and formulas
+- [ ] Current values of custom fields calculated at read time for more than 10,000 records of a type. Row rules on such a field refuse larger lists
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
 - [ ] Function cursor results, INOUT cursors and parameter types beyond the [PostgreSQL subset](COMPATIBILITY.md#stored-procedures)
@@ -90,7 +90,7 @@ Order within a section is roughly by value.
 
 - [ ] Verify the native record header color setting against an Appian export.
 
-- [ ] More rich text icons, full Office layout and spreadsheet previews, and video providers beyond direct HTTPS files, YouTube and Vimeo
+- [ ] The last documented icon names, full Office layout and spreadsheet previews, and video providers beyond direct HTTPS files, YouTube and Vimeo
 
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps
