@@ -102,7 +102,15 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
                 }
             }
             env.set("tp", "owner", Value::obj("user", &h.user.username));
-            inputs(ctx, &env, "ac", &t.inputs, &|k| n.params.iter().find(|p| p.name == k).map(|p| p.ty.clone()));
+            let mut start = t.inputs.clone();
+            // Not over what someone already typed, or a draft
+            if n.refresh && !ctx.ui.borrow().vars.contains_key("ac") {
+                for p in n.params.iter().filter(|p| !papillon_process::model::clean(&p.expr).is_empty()) {
+                    let v = ctx.run(&p.expr, &env)?;
+                    start.insert(p.name.clone(), if p.custom || Value::encrypted_type(&p.ty) { v.coerce(&p.ty)? } else { v });
+                }
+            }
+            inputs(ctx, &env, "ac", &start, &|k| n.params.iter().find(|p| p.name == k).map(|p| p.ty.clone()));
             out.expr = n.form.as_ref().map(form_expr).filter(|e| !e.is_empty()).unwrap_or_else(|| "a!formLayout(label: \"Complete this task\", buttons: a!buttonLayout(primaryButtons: a!buttonWidget(label: \"Done\", submit: true)))".into());
             out.title = t.name.clone();
             out.task = Some(t);

@@ -4123,6 +4123,16 @@ def main():
     check("until its time",sql_one(f"select run_at > now()+interval '170 minutes' from pp_job where {late}")=="t")
     assert sql(f"update pp_job set run_at=now() where {late}")
     check("and then runs",until(lambda: sql_one(f"select status||(pvs->>'ran') from pp_process where model='{later}'")=="completedyes"))
+    for fresh, want in [(False,"first"),(True,"second")]:
+        ask = model("PRI Ask "+want, [("note","Text")], [step(0,"core.0","Start",[1]),step(1,"internal.17","PRI Ask "+want,[2],refresh=fresh,
+            params=[dict(name="note",type="Text",expr="pv!note",value=None,saveTo="note",custom=True)],assignees=[{"kind":"user","value":"ben"}],
+            form={"expression":'a!formLayout(contents:a!textField(label:"Note",value:ac!note,saveInto:ac!note),buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',"interface":None,"inputs":[]}),
+            step(2,"core.1","End",[])])
+        started(ask,{"note":{"expr":'"first"'}})
+        assert sql(f"""update pp_process set pvs='{{"note":"second"}}' where model='{ask}'""")
+        s_ = Screen(ben,kind="task",id=next(t["id"] for t in ben("GET","/suite/api/tasks")[1] if t["name"]=="PRI Ask "+want))
+        eq("starting values "+("follow the process" if fresh else "stay as they were"),find(s_.ui,labelled("Note"))["value"],want)
+        s_.send("Note","typed"); eq("and typing stays",(s_.send("Done")[0],sql_one(f"select pvs->>'note' from pp_process where model='{ask}'")),(200,"typed"))
     votes = model("PRI Votes", [], [step(0,"core.0","Start",[1]),step(1,"internal.17","PRI Vote",[2],priority=0,
         form={"expression":'a!formLayout(label:tp!priority,buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',"interface":None,"inputs":[]},
         multi={"kind":4,"expr":"3","after":"count","count":"2"},assignees=[{"kind":"user","value":"ben"}],

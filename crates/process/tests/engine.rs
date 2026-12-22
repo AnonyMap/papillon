@@ -832,9 +832,10 @@ fn first_gateway_rule_keeps_the_empty_list_settings() {
         assert_eq!(s.tokens.iter().any(|t| t.id == first), how != "replace");
     }
     let (_, xml) = blank("Rota", "", ""); let mut m = parse(&xml).unwrap();
-    let mut t = n(5, "internal.17", &[]); t.reentry = "keep".into(); m.nodes.push(t);
+    let mut t = n(5, "internal.17", &[]); t.reentry = "keep".into(); t.refresh = true; m.nodes.push(t);
     let xml = write(&xml, &m).unwrap(); let mut m = parse(&xml).unwrap();
     assert_eq!(m.nodes.last().unwrap().reentry, "keep");
+    assert!(m.nodes.last().unwrap().refresh);
     m.nodes.last_mut().unwrap().reentry = "replace".into();
     assert_eq!(parse(&write(&xml, &m).unwrap()).unwrap().nodes.last().unwrap().reentry, "replace");
 }
