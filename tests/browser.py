@@ -118,8 +118,8 @@ with sync_playwright() as p:
     trend = val.locator("svg.area")
     assert re.findall(r" (\d+)", trend.get_attribute("aria-label")) == ["1","2","1","3","1","0"]
     expect(val.locator("svg.bar")).to_have_attribute("aria-label", re.compile("Eastbank 9,600"))
-    expect(val.locator("tbody tr").first).to_contain_text("Dancing on clay")
-    expect(val.locator("tbody tr").first.locator(".tag")).to_have_text("Declined")
+    expect(val.locator(".table tbody tr").first).to_contain_text("Dancing on clay")
+    expect(val.locator(".table tbody tr").first.locator(".tag")).to_have_text("Declined")
     audit(val, "Dashboard")
     if OUT: val.screenshot(path=f"{OUT}/grants.png", full_page=True)
     jo, lou = person("jo"), person("lou")
@@ -142,9 +142,9 @@ with sync_playwright() as p:
 
     def score(g, task, title, rating):
         g.goto(URL + "/suite/")
-        g.get_by_role("row").filter(has_text=title).get_by_role("link", name=task).click()
-        expect(g.get_by_role("row").filter(has_text="Materials")).to_contain_text("600")
-        expect(g.get_by_role("row").filter(has_text="Labor")).to_contain_text("200")
+        g.locator(".table tr").filter(has_text=title).get_by_role("link", name=task).click()
+        expect(g.locator(".table tr").filter(has_text="Materials")).to_contain_text("600")
+        expect(g.locator(".table tr").filter(has_text="Labor")).to_contain_text("200")
         audit(g, "Review task")
         g.get_by_role("button", name="Draft summary and risks").click()
         expect(g.get_by_text("AI is off.", exact=False)).to_be_visible()
@@ -179,10 +179,10 @@ with sync_playwright() as p:
     score(lou, "Value for money", declined, "Weak")
     score(jo, "Community impact", declined, "Strong")
     val.goto(desk + "proposals")
-    expect(val.get_by_role("row").filter(has_text=declined)).to_contain_text("Declined")
+    expect(val.locator(".table tr").filter(has_text=declined)).to_contain_text("Declined")
     val.goto(desk + "overview")
     expect(val.locator(".kpi")).to_have_text(["10", "6", "60%"])
-    expect(val.locator("tbody tr").first).to_contain_text(declined)
+    expect(val.locator(".table tbody tr").first).to_contain_text(declined)
     expect(val.locator("svg.bar")).to_have_attribute("aria-label", re.compile("Canal 8,800"))
     expect(trend).to_have_attribute("aria-label", re.compile(" 2$"))
     expect(val.get_by_text("All caught up.", exact=False)).to_be_visible()
@@ -199,7 +199,7 @@ with sync_playwright() as p:
     for reviewer, task in [(jo, "Community impact"), (lou, "Value for money")]:
         reviewer.goto(desk + "overview")
         reviewer.get_by_role("link", name=task).click()
-        expect(reviewer.get_by_role("row").filter(has_text="Labor")).to_contain_text("9400")
+        expect(reviewer.locator(".table tr").filter(has_text="Labor")).to_contain_text("9400")
         reviewer.get_by_text("Exceptional").click()
         reviewer.get_by_role("button", name="Send score").click()
         expect(reviewer.get_by_role("button", name="Send score")).to_have_count(0)
@@ -291,7 +291,7 @@ with sync_playwright() as p:
         assert idle.request.get(URL + "/suite/api/me").status == (200 if choice == "Cancel" else 401)
     idle.context.close()
     done("signing out other devices requires confirmation")
-    ana.get_by_role("link", name="Equipment").click(); expect(ana.locator("table tbody tr").first).to_be_visible(); shot(ana, "dashboard")
+    ana.get_by_role("link", name="Equipment").click(); expect(ana.locator(".table tbody tr").first).to_be_visible(); shot(ana, "dashboard")
     ana.get_by_role("link", name="New request").click(); ana.get_by_role("button", name="Send request").click()
     expect(ana.get_by_text("Title is required")).to_be_visible(); expect(ana.get_by_label("Title")).to_be_focused(); done("an empty form shows what is missing")
     title = f"Desks {TAG} <i>"
@@ -315,8 +315,8 @@ with sync_playwright() as p:
 
     ana.get_by_role("link", name="Requests", exact=True).click()
     status = ana.get_by_role("combobox", name="Status")
-    rejected = ana.get_by_role("row").filter(has_text="Standing desks")
-    approved = ana.get_by_role("row").filter(has_text=title)
+    rejected = ana.locator(".table tr").filter(has_text="Standing desks")
+    approved = ana.locator(".table tr").filter(has_text=title)
     expect(rejected).to_be_visible()
     expect(approved).to_be_visible()
     status.select_option(label="Rejected")
@@ -355,7 +355,7 @@ with sync_playwright() as p:
         ben.reload()
     done("the task email preference survives a reload")
 
-    phone = person("ana", width=390, height=844); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table")).to_be_visible()
+    phone = person("ana", width=390, height=844); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table.table").first).to_be_visible()
     assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the page is wider than a phone"; shot(phone, "phone"); done("it fits a phone")
 
     from star_plugin import stars

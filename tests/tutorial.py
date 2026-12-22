@@ -179,8 +179,8 @@ def tutorial(g, url, shot, prefix="FD"):
     g.goto(url + "/suite/")
     g.get_by_role("link", name=site, exact=True).click()
     g.reload()
-    expect(g.locator("tbody tr")).to_have_count(1)
-    expect(g.locator("tbody")).to_contain_text("Heron at the east pond")
+    expect(g.locator(".table tbody tr")).to_have_count(1)
+    expect(g.locator(".table tbody")).to_contain_text("Heron at the east pond")
     shot(g, "tutorial-result")
     # Extend the notebook in Designer. The saved note should still open from a custom grid.
     create("Record Type", prefix + " Station")

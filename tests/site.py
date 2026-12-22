@@ -41,7 +41,7 @@ with sync_playwright() as p:
 
     c = b.new_context(viewport={"width": 1500, "height": 900}, accept_downloads=True); g = page(c); t = time.time()
     tour(g, URL, sample=True); shot(g, "landing"); g.locator("a[href*='as=ana']").first.click(); ready(g); done(f"the sample starts ({time.time() - t:.1f}s)")
-    g.get_by_role("link", name="Equipment").click(); expect(g.locator("table tbody tr").first).to_be_visible(); at = g.url; shot(g, "dashboard")
+    g.get_by_role("link", name="Equipment").click(); expect(g.locator(".table tbody tr").first).to_be_visible(); at = g.url; shot(g, "dashboard")
     g.get_by_role("link", name="New request").click(); title = f"Desks {TAG}"
     g.get_by_label("Title").fill(title); g.get_by_label("Category").select_option(index=1); g.get_by_label("Quantity").fill("4"); g.get_by_label("Estimated cost").fill("2400"); g.get_by_label("Reason").fill("New team"); g.get_by_label("Needed by").fill("2030-01-15")
     g.get_by_role("button", name="Send request").click(); g.get_by_role("link", name=title).click(); expect(g.get_by_role("heading", name=title)).to_be_visible(); expect(g.get_by_text("Submitted")).to_be_visible(); record = g.url; done("a request becomes a record")
@@ -114,7 +114,7 @@ with sync_playwright() as p:
     bc.get_by_role("button", name="Schedule").click()
     expect(bc.get_by_role("button", name="Schedule")).to_have_count(0); done("an inspection is scheduled, choosing equipment that depends on the building")
     become(bc, "Ivan"); bc.goto(URL + "/suite/sites/compliance/page/dashboard"); ready(bc); expect(bc.get_by_role("link", name="Carry out the inspection").first).to_be_visible(timeout=30000); done("the inspector gets it")
-    become(bc, "Sam"); bc.goto(URL + "/suite/sites/compliance/page/buildings"); ready(bc); expect(bc.locator("table tbody tr")).to_have_count(3); done("a site manager sees only their three buildings")
+    become(bc, "Sam"); bc.goto(URL + "/suite/sites/compliance/page/buildings"); ready(bc); expect(bc.locator(".table tbody tr")).to_have_count(3); done("a site manager sees only their three buildings")
     bc.close()
     cm = page(b.new_context(viewport={"width": 1500, "height": 900}), "cases"); cm.goto(URL + "/"); cm.locator("a[href*='as=rita']").click(); ready(cm)
     cm.goto(URL + "/suite/sites/requests/page/new"); ready(cm)
@@ -133,7 +133,7 @@ with sync_playwright() as p:
     expect(g.get_by_role("link", name=defaults(g, URL)["designer"], exact=True)).to_be_visible()
     shot(g, "admin"); done("every admin page opens")
     phone = page(b.new_context(viewport={"width": 390, "height": 844}), "phone"); phone.goto(URL + "/"); assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the first page is wider than a phone"; shot(phone, "phone-landing")
-    phone.goto(URL + "/suite/?as=ana"); ready(phone); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table")).to_be_visible(); assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"); shot(phone, "phone"); done("it fits a phone")
+    phone.goto(URL + "/suite/?as=ana"); ready(phone); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table.table").first).to_be_visible(); assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"); shot(phone, "phone"); done("it fits a phone")
 
     # Run the built worker on its own database. Step the work timer and WASI
     # clock here so a cleanup regression doesn't require a five-minute test.
