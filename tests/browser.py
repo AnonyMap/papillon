@@ -647,7 +647,7 @@ with sync_playwright() as p:
     kept.evaluate("async p => (await import('/suite/static/core.js')).go(p)", f"/suite/design/object/{limit}")
     kept.get_by_label("Value").fill("4321"); kept.once("dialog", lambda d: d.dismiss()); kept.evaluate("history.back()"); kept.wait_for_timeout(300)
     expect(kept.get_by_label("Value")).to_have_value("4321"); assert kept.url.endswith(limit), kept.url
-    kept.once("dialog", lambda d: d.accept()); kept.evaluate("history.back()"); kept.wait_for_url("**/design/objects"); expect(kept.get_by_label("Value")).to_have_count(0)
+    kept.once("dialog", lambda d: d.accept()); kept.evaluate("history.back()"); kept.wait_for_url("**/design/objects"); expect(kept.get_by_role("heading", name="EQ_APPROVAL_LIMIT")).to_have_count(0); expect(kept.locator(".objects tbody tr").first).to_be_visible()
     done("Back asks before leaving unsaved design work")
     # A slow page must not replace the one opened after it
     slow = []

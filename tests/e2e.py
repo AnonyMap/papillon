@@ -5000,6 +5000,7 @@ def main():
     for m in adm("GET",S+"objects")[1]:
         if m["name"].startswith("CRW "): adm("DELETE",f"{S}objects/{m['uuid']}?force=1")
     empty_crew = model("CRW Remove",[("which","Text")],[step(0,"core.0","Start",[1]),step(1,"a!deleteGroup","Remove",[2],params=[P_("group","togroup(pv!which)")]),step(2,"core.1","End",[])])
+    gone = started(empty_crew,{"which":crew}); check("deleting an unused group runs",gone["status"]=="completed",(gone,sql_one(f"select string_agg(kind||' '||name,', ') from pp_object where not deleted and position('{crew}' in xml)>0")))
     eq("an unused group is deleted",(started(empty_crew,{"which":crew})["status"],sql_one(f"select deleted::text from pp_object where uuid='{crew}'")),("completed","true"))
     csvdoc = dee.upload("own.csv",b"id,label\n7,denied\n")
     denied = dee_model("PLG Restricted import",[step(0,"core.0","Start",[1]),step(1,"Import CSV to DB","Import",[2],params=[P_("Document",f'todocument("{csvdoc}")'),P_("TableName",'"unmapped_rows"')]),step(2,"core.1","End",[])])
@@ -5148,7 +5149,7 @@ def main():
         x.send("Save"); return find(x.ui, labelled("Out"))["value"]
     car_data = lambda id, seats: f'a!entityData(entity:cons!FLT_DSE_cars,data:a!map(id:{id},seats:{seats}))'
     eq("write to several entities at once", (str(many(car_data(1, 6) + "," + car_data(1, 7))), sql_one("select seats from appdata.flt_car where id=1")), ("7", "7"))
-    check("one bad value leaves all of them", "no: " in str(many(car_data(1, 8) + ',a!entityData(entity:cons!FLT_DSE_cars,data:a!map(id:1,wheels:"x"))'))
+    check("one bad value leaves all of them", "no: " in str(many(car_data(1, 8) + ',a!entityData(entity:cons!FLT_DSE_cars,data:a!map(id:1,seats:99999999999))'))
           and sql_one("select seats from appdata.flt_car where id=1") == "7")
     assert sql("update appdata.flt_car set seats=5 where id=1")
     eq("two data stores can't share a name", dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]})[0], 400)
