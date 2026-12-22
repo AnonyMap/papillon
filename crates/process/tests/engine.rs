@@ -670,6 +670,36 @@ fn first_gateway_rule_keeps_the_empty_list_settings() {
     assert_eq!((s.tokens.len(), s.tokens[0].state.as_str()), (1, "error"));
     assert_eq!(e.run(&mut s, &mut p), Flow::Failed);
 }
+#[test] fn retrying_failed_outputs_uses_what_already_came() {
+    // The wait is over: a retry must not wait for a second message, and a restart must
+    let mut t = n(1, "core.7", &[2]); t.outputs = vec![out("left", "if(pv!ok, ac!Body.total, error(\"not yet\"))")];
+    t.timers = vec![Timer { amounts: vec![("days".into(), "1".into())], ..Default::default() }];
+    let m = Model { pvs: vec![pv("left", "Integer"), pv("ok", "Boolean")], nodes: vec![n(0, "core.0", &[1]), t, n(2, "core.1", &[])], ..Default::default() };
+    let h = H::default(); let (mut s, mut p, _) = go(&m, &h, &[("ok", Value::Bool(false))]);
+    let e = eng(&m, &h); let t = s.tokens[0].clone(); let waits = h.timers.borrow().len();
+    e.arrive(&mut s, &mut p, &t, Fields::from([("Body".into(), Value::map(Fields::from([("total".into(), Value::Int(3))])))])).unwrap();
+    s = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+    e.retry(&mut s);
+    assert_eq!((e.run(&mut s, &mut p), s.tokens.len()), (Flow::Failed, 1));
+    let mut again = s.clone();
+    p.insert("ok".into(), Value::Bool(true)); e.retry(&mut s);
+    assert_eq!((e.run(&mut s, &mut p), p["left"].clone(), h.timers.borrow().len()), (Flow::Completed, Value::Int(3), waits));
+    let id = again.tokens[0].id; e.repair(&mut again, id, "restart", None).unwrap();
+    assert_eq!((e.run(&mut again, &mut p), h.timers.borrow().len()), (Flow::Active, waits + 1));
+}
+#[test] fn retrying_failed_subprocess_outputs_never_starts_it_again() {
+    let mut sub = n(1, "internal.38", &[2]);
+    sub.sub = Some(Sub { model: "child".into(), ..Default::default() });
+    sub.outputs = vec![out("small", "error(\"not yet\")")];
+    let m = Model { pvs: vec![pv("small", "Integer")], nodes: vec![n(0, "core.0", &[1]), sub, n(2, "core.1", &[])], ..Default::default() };
+    let h = H::default(); let e = eng(&m, &h);
+    let mut s = e.start(); let mut p = Engine::initial_pvs(&m, &Fields::new()).unwrap();
+    s.tokens[0].node = 1; s.tokens[0].state = "sub".into(); let t = s.tokens[0].clone();
+    e.arrive(&mut s, &mut p, &t, Fields::from([("answer".into(), Value::Int(4))])).unwrap();
+    assert_eq!(s.tokens[0].state, "error");
+    e.retry(&mut s); e.run(&mut s, &mut p);
+    assert!(h.subs.borrow().is_empty());
+}
 #[test] fn settings_missing_from_an_imported_step_are_saved() {
     let (_, xml) = blank("Bare", "", "");
     let mut m = parse(&xml).unwrap();

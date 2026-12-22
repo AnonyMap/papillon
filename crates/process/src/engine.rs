@@ -34,6 +34,8 @@ pub struct Token {
     #[serde(default, skip_serializing_if = "String::is_empty")] pub correlation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub deadline: Option<NaiveDateTime>,
     #[serde(default)] pub item: serde_json::Value,
+    /// What the step waited for came, but its outputs failed. Retrying uses this instead of waiting or starting a subprocess again.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub results: Option<serde_json::Value>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct State {
@@ -107,7 +109,7 @@ impl<'a> Engine<'a> {
         self.push(&mut s, node, -1);
         s
     }
-    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, chain: None, entered: Some(self.millis()), waiting: None, join_started: None, joined: false, alerted: false, deadline: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null }) }
+    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, chain: None, entered: Some(self.millis()), waiting: None, join_started: None, joined: false, alerted: false, deadline: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null, results: None }) }
     fn millis(&self) -> i64 { self.host.now().and_utc().timestamp_millis() }
     fn arrival(times: &mut BTreeMap<i64, VecDeque<i64>>, have: &[i64], t: &Token) {
         let round = have.iter().filter(|&&from| from == t.from).count();
@@ -221,6 +223,7 @@ impl<'a> Engine<'a> {
     /// Runs one token. True means the whole process ended.
     fn step(&self, s: &mut State, pvs: &mut Fields, t: &Token) -> R<bool> {
         let n = self.node(t.node)?;
+        if let Some(r) = &t.results { return self.outputs(s, pvs, t, &self.host.user(), Value::from_storage(r).fields().cloned().unwrap_or_default()) }
         let ctx = Ctx::new(self.host);
         if t.instance.is_none() {
             if let Some(m) = &n.multi {
@@ -534,6 +537,7 @@ impl<'a> Engine<'a> {
                     k.deadline = None;
                     k.exception_to = None;
                     k.correlation.clear();
+                    k.results = None;
                 }
                 k.state = "ready".into();
                 k.message.clear();
@@ -602,7 +606,7 @@ impl<'a> Engine<'a> {
         if let Err(e) = self.host.run_node(&self.model.uuid, t.node, &mut || self.finish(s, pvs, t, ac.clone())) {
             *pvs = before;
             s.tokens.retain(|x| x.id != t.id);
-            s.tokens.push(Token { state: "error".into(), message: e.message.clone(), ..t.clone() });
+            s.tokens.push(Token { state: "error".into(), message: e.message.clone(), results: Some(Value::map(ac).to_storage()), ..t.clone() });
             self.log(s, t.node, "error", &format!("{}: {}", n.name, e.message));
         }
         Ok(())
