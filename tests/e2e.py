@@ -3721,16 +3721,16 @@ def main():
     eq("publishing the draft clears it", adm("GET", f"{S}objects/{rv}/draft")[0], 404)
 
     section("Members of applications")
-    kit = adm("POST", S + "objects", {"kind": "application", "name": "Member Kit"})[1]["uuid"]
+    bag = adm("POST", S + "objects", {"kind": "application", "name": "Member Kit"})[1]["uuid"]
     parts = [adm("POST", S + "objects", {"kind": "rule", "name": n})[1]["uuid"] for n in ("MK_one", "MK_two")]
-    def in_kit(): return sorted(o["uuid"] for o in adm("GET", f"{S}objects?app={kit}")[1] if o["uuid"] in parts)
-    for p in parts: assert adm("POST", f"{S}apps/{kit}/members", {"uuid": p})[0] == 200
-    eq("deleting an application", adm("DELETE", f"{S}objects/{kit}?force=1")[0], 200)
-    eq("and restoring it brings back what Designer added", (adm("POST", f"{S}deleted/{kit}", {})[0], in_kit()), (200, sorted(parts)))
-    eq("removing an object its definition lists", adm("POST", f"{S}apps/{kit}/members", {"uuid": parts[0], "remove": True})[0], 200)
-    o = adm("GET", f"{S}objects/{kit}")[1]; c, r = adm("PUT", f"{S}objects/{kit}", {"version": o["version"], "change": {"description": "Changed"}})
+    def in_kit(): return sorted(o["uuid"] for o in adm("GET", f"{S}objects?app={bag}")[1] if o["uuid"] in parts)
+    for p in parts: assert adm("POST", f"{S}apps/{bag}/members", {"uuid": p})[0] == 200
+    eq("deleting an application", adm("DELETE", f"{S}objects/{bag}?force=1")[0], 200)
+    eq("and restoring it brings back what Designer added", (adm("POST", f"{S}deleted/{bag}", {})[0], in_kit()), (200, sorted(parts)))
+    eq("removing an object its definition lists", adm("POST", f"{S}apps/{bag}/members", {"uuid": parts[0], "remove": True})[0], 200)
+    o = adm("GET", f"{S}objects/{bag}")[1]; c, r = adm("PUT", f"{S}objects/{bag}", {"version": o["version"], "change": {"description": "Changed"}})
     eq("lasts past the next save", (c, in_kit()), (200, [parts[1]]))
-    for p in [kit, *parts]: adm("DELETE", f"{S}objects/{p}?force=1")
+    for p in [bag, *parts]: adm("DELETE", f"{S}objects/{p}?force=1")
 
     section("Plug-in stand-ins")
     def rule(name, expr, params):
@@ -4750,11 +4750,11 @@ def main():
     press = {"screen": lost.r["screen"], "revision": 0, "id": find(lost.ui, labelled("Add"))["#id"], "value": None}
     count = lambda r: find(r["ui"], labelled("Count"))["value"]
     eq("a press the server never got isn't made by asking about it", adm("POST", "/suite/api/event", {**press, "key": "k1", "replay": True}), (200, {"unseen": True}))
-    c, one = adm("POST", "/suite/api/event", {**press, "key": "k1"}); eq("the first press counts", (c, count(one), one["revision"]), (200, "1", 1))
-    c, again = adm("POST", "/suite/api/event", {**press, "key": "k1"}); eq("sent again, it counts once and shows the screen as it is", (c, count(again), again["revision"]), (200, "1", 1))
+    c, one = adm("POST", "/suite/api/event", {**press, "key": "k1"}); eq("the first press counts", (c, count(one), one["revision"]), (200, 1, 1))
+    c, again = adm("POST", "/suite/api/event", {**press, "key": "k1"}); eq("sent again, it counts once and shows the screen as it is", (c, count(again), again["revision"]), (200, 1, 1))
     eq("asking about it says the same", adm("POST", "/suite/api/event", {**press, "key": "k1", "replay": True})[1]["revision"], 1)
     eq("another press based on the old screen is refused", adm("POST", "/suite/api/event", {**press, "key": "k2"})[0], 409)
-    c, two = adm("POST", "/suite/api/event", {**press, "key": "k2", "revision": 1}); eq("and one based on the new screen counts", (c, count(two)), (200, "2"))
+    c, two = adm("POST", "/suite/api/event", {**press, "key": "k2", "revision": 1}); eq("and one based on the new screen counts", (c, count(two)), (200, 2))
     eq("a key has a limit", adm("POST", "/suite/api/event", {**press, "key": "k" * 65, "revision": 2})[0], 400)
     def expression20(who, expr):
         return who("POST", S+"test", {"expression":expr})[1]["value"]
@@ -4968,6 +4968,33 @@ def main():
         run = plugin_step(title,{"Document":f'todocument("{csvdoc}")',"TableName":'"unmapped_rows"'})
         check(title+" on unmapped table",run["status"]==status,run)
     eq("duplicate keys leave original data unchanged",sql_one("select string_agg(label,',') from appdata.unmapped_rows"),"original")
+    assert sql("create table appdata.strict_rows(id int primary key,amount numeric,paid boolean,due date)")
+    def strict(row):
+        doc = adm.upload("strict.csv",b"id,amount,paid,due\n"+row)
+        return plugin_step("ImportCSVToDatabase",{"Document":f'todocument("{doc}")',"TableName":'"strict_rows"'})["status"]
+    eq("negative amounts in brackets stay negative",(strict(b"1,(500.00),yes,2026-01-31\n"),sql_one("select (amount=-500 and paid and due='2026-01-31')::text from appdata.strict_rows where id=1")),("completed","true"))
+    for what, row in [("a word in a number column",b"2,N/A,yes,2026-01-31\n"),("an unknown word in a yes/no column",b"2,1,perhaps,2026-01-31\n"),("a date that doesn't exist",b"2,1,no,2026-02-31\n")]:
+        eq(what+" stops the import",strict(row),"paused")
+    eq("and nothing was imported from those files",sql_one("select count(*) from appdata.strict_rows"),"1")
+    section("Group steps")
+    def crew_step(kind, saver=None, **params):
+        nodes = [step(0,"core.0","Start",[1]),step(1,kind,kind,[2],params=[P_(k,v) for k,v in params.items()]),step(2,"core.1","End",[])]
+        if saver: return sql_one(f"select status from pp_process where id={dee_model('CRW '+kind,nodes)}")
+        return started(model("CRW "+kind,[],nodes),{})["status"]
+    crew = adm("POST",S+"objects",{"kind":"group","name":"Crew","app":app})[1]["uuid"]; ref = f'togroup("{crew}")'
+    named = lambda: adm("GET",S+"objects/"+crew)[1].get("name")
+    eq("a designer's process can't rename a group",(crew_step("a!editGroup",dee,group=ref,name='"Taken"'),named()),("paused","Crew"))
+    eq("an administrator's process can",(crew_step("a!editGroup",group=ref,name='"Night Crew"',description='"Late shift"'),named()),("completed","Night Crew"))
+    admins_of = lambda: sql_one(f"select coalesce(data->>'adminUsers','[]') from pp_object where uuid='{crew}'")
+    eq("add a group administrator",(crew_step("a!addAdminsToGroup",group=ref,newAdministrators='touser("ana")'),admins_of()),("completed",'["ana"]'))
+    eq("who doesn't become a member",sql_one(f"select count(*) from pp_group_member where grp='{crew}' and member='ana'"),"0")
+    eq("remove a group administrator",(crew_step("a!removeGroupAdmins",group=ref,administratorsToRemove='touser("ana")'),admins_of()),("completed","[]"))
+    eq("a group something refers to stays",crew_step("a!deleteGroup",group=f'togroup("{groups["EQ Users"]}")'),"paused")
+    eq("group functions are refused on screens",service20(adm,f'a!deleteGroup(group:{ref})')!=200,True)
+    for m in adm("GET",S+"objects")[1]:
+        if m["name"].startswith("CRW "): adm("DELETE",f"{S}objects/{m['uuid']}?force=1")
+    empty_crew = model("CRW Remove",[("which","Text")],[step(0,"core.0","Start",[1]),step(1,"a!deleteGroup","Remove",[2],params=[P_("group","togroup(pv!which)")]),step(2,"core.1","End",[])])
+    eq("an unused group is deleted",(started(empty_crew,{"which":crew})["status"],sql_one(f"select deleted::text from pp_object where uuid='{crew}'")),("completed","true"))
     csvdoc = dee.upload("own.csv",b"id,label\n7,denied\n")
     denied = dee_model("PLG Restricted import",[step(0,"core.0","Start",[1]),step(1,"Import CSV to DB","Import",[2],params=[P_("Document",f'todocument("{csvdoc}")'),P_("TableName",'"unmapped_rows"')]),step(2,"core.1","End",[])])
     eq("designer cannot import by physical table name",adm("GET",f"{S}process/{denied}")[1]["status"],"paused")
