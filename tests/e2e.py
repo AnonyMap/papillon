@@ -404,6 +404,99 @@ def exercise_grid_guidance(client, app):
     eq("changing a dependency clears both indirect warnings",len(warnings()),1)
 
 
+def exercise_model_functions(adm, dee, sql, sql_one):
+    section("Expression functions on records, groups and process models")
+    studio = "/suite/api/studio/"
+    def create(kind, name, **inputs):
+        c, obj = adm("POST", studio+"objects", dict(kind=kind, name=name, **inputs))
+        assert c == 200, obj
+        return obj["uuid"]
+    def test(expression, who=adm):
+        return who("POST", studio+"test", dict(expression=expression))
+    def value(expression, who=adm):
+        c, r = test(expression, who)
+        assert c == 200, r
+        return r["value"]
+    create("datatype", "BFR_Crate", fields=[dict(name="id", type="Integer", key=True), dict(name="label", type="Text")])
+    eq("read typed XML", value('torecord("<Crate><id>7</id></Crate>",type!BFR_Crate()).id'), 7)
+    eq("XML type reference", value('torecord(type:type!BFR_Crate,xml:"<Crate><label>A&amp;B</label></Crate>").label'), "A&B")
+    eq("reject repeated XML scalar", test('torecord("<Crate><id>3</id><id>4</id></Crate>",type!BFR_Crate())')[0], 400)
+    eq("reject malformed XML", test('torecord("<Crate>",type!BFR_Crate())')[0], 400)
+    eq("reject partially numeric XML", test('torecord("<Crate><id>7x</id></Crate>",type!BFR_Crate())')[0], 400)
+    eq("current locale", value("userlocale()"), value("userlocale(loggedInUser())"))
+    eq("other user's locale", value('userlocale("dee")'), (sql_one("select locale from pp_user where username='dee'") or "en_US").replace("-", "_"))
+    kind = create("groupType", "BFR Districts")
+    west = create("group", "BFR West", groupType=kind)
+    create("group", "BFR East", groupType=kind)
+    eq("descending group page", value(f'group(a!groupsByType("{kind}",a!pagingInfo(1,1,a!sortInfo("groupName",false))).data[1],"name")'), "BFR West")
+    eq("empty group page still counts groups", value(f'a!groupsByType("{kind}",a!pagingInfo(1,0)).totalCount'), 2)
+    eq("groups page in name order", value(f'group(a!groupsByType("{kind}",a!pagingInfo(2,1)).data[1],"name")'), "BFR West")
+    eq("group page bound", test(f'a!groupsByType("{kind}",a!pagingInfo(1,10001))')[0], 400)
+    assert sql("""create table appdata.bfr_boxes(id integer primary key, units integer);
+        insert into appdata.bfr_boxes values(1,4)""")
+    fields = adm("GET",studio+"tables/bfr_boxes")[1]
+    rt = create("recordType","BFR Boxes",table="bfr_boxes",importTable=True,fields=fields)
+    path = studio+"objects/"+rt
+    source = adm("GET",path)[1]
+    ref = "'recordType!BFR Boxes.fields.units'"
+    custom = [dict(name="twice",type="Integer",custom=True,expr=f"a!customFieldMultiply(value:{{{ref},2}})"),
+              dict(name="plusYear",type="Integer",custom=True,expr=f"a!customFieldSum({{{ref},year(today())}})")]
+    # Four units times three, less two, divided by two, plus one day.
+    def label(day):
+        return f"""a!customFieldMatch(value:{ref},
+            whenTrue:a!customFieldLogicalExpression("AND",{{
+                a!customFieldCondition(fv!value,">",0),a!customFieldCondition({ref},"not null")}}),
+            then:a!customFieldConcat({{"Box ",a!customFieldSum({{
+                a!customFieldDivide(a!customFieldSubtract(a!customFieldMultiply({{a!customFieldDefaultValue({ref},0),3}}),2),2),
+                a!customFieldDateDiff({day},{day}+1,"DAY")}})}}),default:"empty")"""
+    custom.extend([dict(name="savedLabel",type="Text",custom=True,expr=label("date(2028,2,28)")),
+                   dict(name="liveLabel",type="Text",custom=True,expr=label("today()"))])
+    c, r = adm("PUT",path,dict(version=source["version"],lists=dict(fields=source["data"]["fields"]+custom)))
+    assert c == 200, r
+    check("saved calculation", until(lambda: sql_one("select cf_twice from appdata.bfr_boxes") == "8"))
+    eq("nested saved calculation",sql_one("select cf_savedlabel from appdata.bfr_boxes"),"Box 6")
+    assert sql("update appdata.bfr_boxes set cf_plusyear=0,cf_livelabel='old'")
+    eq("nested live calculation",value("a!queryRecordByIdentifier(recordType:'recordType!BFR Boxes',identifier:1).liveLabel"),"Box 6")
+    eq("live calculation",value("a!queryRecordByIdentifier(recordType:'recordType!BFR Boxes',identifier:1).plusYear"), time.gmtime().tm_year+4)
+    eq("reader preserves snapshot",sql_one("select cf_plusyear from appdata.bfr_boxes"),"0")
+    eq("readable record field",value(f"a!doesUserHaveAccess({ref})"),True)
+    eq("record field sorts break ties before paging", value(f"""todatasubset(
+        {{a!map(units:2,id:1),a!map(units:1,id:2),a!map(units:1,id:3)}},
+        a!pagingInfo(1,1,{{a!sortInfo({ref},true),a!sortInfo('recordType!BFR Boxes.fields.id',false)}})
+    ).data[1].id"""),3)
+    obj = adm("GET",path)[1]
+    units = next(f["uuid"] for f in obj["data"]["fields"] if f["name"]=="units")
+    c,r = adm("PUT",path,dict(version=obj["version"],roles={"record_type_viewer":{"users":["dee"]}},lists=dict(fieldSecurity={units:[west]})))
+    assert c == 200, r
+    eq("visible key",value("a!doesUserHaveAccess('recordType!BFR Boxes.fields.id')",dee),True)
+    eq("one hidden field denies the set",value(f"a!doesUserHaveAccess({{'recordType!BFR Boxes.fields.id',{ref}}})",dee),False)
+    model = create("processModel", "BFR Review")
+    child = create("processModel", "BFR Subreview")
+    path = studio+"objects/"+model
+    assert adm("PUT",path,dict(version=1,roles={"VIEWER":{"users":["dee"]}}))[0]==200
+    assert sql(f"""insert into pp_process(id,model,model_version,name,status,pvs,state,initiator)
+        values(-778,'{model}',1,'Review','completed','{{}}','{{}}','admin');
+        insert into pp_process(id,model,model_version,name,status,pvs,state,initiator,parent)
+        values(-779,'{child}',1,'Child','completed','{{}}','{{}}','admin',-778);
+        insert into pp_task(process,token,node,name,status,inputs,created_at,completed_at,deadline)
+        values(-778,1,1,'Check','completed','{{}}','2024-01-01','2024-01-03','2024-01-02'),
+              (-778,2,2,'Sign','completed','{{}}','2024-01-01','2024-01-02',null)""")
+    try:
+        for call, expected in [
+            (f'numprocessesforprocessmodelforstatus(status:"completed",processModelId:"{model}")',1),
+            (f'numtasksforprocessmodelforstatus("{model}","completed")',2),
+            (f'numontimetasksforprocessmodel("{model}")',1),
+            (f'numoverduetasksforprocessmodel("{model}")',1),
+            (f'averagetaskcompletiontimeforprocessmodel("{model}")',1.5)]:
+            eq(call+" as model administrator",value(call),expected)
+            eq(call+" denied without instance access",test(call,dee)[0],400)
+        count = f'numprocessesforprocessmodelforstatus("{model}","completed",true)'
+        eq("include visible child",value(count),2)
+        assert adm("PUT",path,dict(version=2,roles={"ADMIN_OWNER":{"users":["admin","dee"]}}))[0]==200
+        eq("exclude child without instance access",value(count,dee),1)
+    finally:
+        assert sql("delete from pp_process where id in (-778,-779)")
+
 def exercise_record_designer(dee, ben, sql, sql_one):
     import hashlib
     section("Record designer, lookup choices, preview writes and related columns")
@@ -1784,10 +1877,12 @@ def main():
     c, inspection = pr.form(f"{DEP}/inspections",meta,[("p.zip",unsupported.read_bytes())])
     assert c == 200, inspection
     warnings = wait_for(pr,"inspections",inspection["uuid"])["summary"]["problems"]["warnings"]
-    for call, alternative in [("a!mapField()", "a!safeLink()"), ("regexextract()", "regexfirstmatch()"), ("a!exportDataStoreEntityToExcel()", "CSV")]:
+    for call, alternative in [("a!mapField()", "a!safeLink()"), ("regexextract()", "regexfirstmatch()")]:
         for title, entries, key, message in [("check",gaps,"name","message"),("inspection",warnings,"objectName","warningMessage")]:
             lines = [x[message] + " " + x.get("advice","") for x in entries if x[key]=="EQ_statusColor" and call in x[message]]
             check(title+" explains "+call, len(lines)==1 and alternative in lines[0], entries)
+    for title, entries, key, message in [("check",gaps,"name","message"),("inspection",warnings,"objectName","warningMessage")]:
+        check(title+" recognizes Excel export", all("exportdatastoreentitytoexcel" not in x[message].lower() for x in entries if x[key]=="EQ_statusColor"), entries)
     partial = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(zip1)) as source, zipfile.ZipFile(partial,"w") as out:
         fields = [k for k in source.namelist() if k.startswith("content/") and k.endswith(".xml")]
@@ -6603,6 +6698,7 @@ def main():
     sql_one("with d as (delete from pp_audit where username in ('admin','dee') and action='ai skill' returning 1) select count(*) from d")
     exercise_insights(Client(a,key=dk),Client(a,"dee",passwords["dee"]),Client(a,"ben",passwords["ben"]),b,sql,sql_one)
     sql_one("with d as (delete from pp_audit where username in ('admin','dee') and action='ai skill' returning 1) select count(*) from d")
+    exercise_model_functions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql, sql_one)
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_grid_permissions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_grid_downloads(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql_one)

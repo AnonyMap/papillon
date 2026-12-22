@@ -25,7 +25,10 @@ fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
 
 /// Names the host answers itself, which an uploaded component must not take. host_system_names_are_listed checks it.
-pub const SYSTEM_NAMES: &[&str] = &["getprocessmodelemail", "getgroupattribute", "a!doesdocumentexist", "a!doesuserexist", "a!isuseractive", "a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "documenttobase64", "encodebase64document", "getexcelsheetcount", "getexcelsheetnames", "hashdocument", "readtextfromfile", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
+pub const SYSTEM_NAMES: &[&str] = &[
+    "torecord", "a!doesuserhaveaccess", "a!groupsbytype", "numprocessesforprocessmodelforstatus", "numtasksforprocessmodelforstatus",
+    "numontimetasksforprocessmodel", "numoverduetasksforprocessmodel", "averagetaskcompletiontimeforprocessmodel",
+    "userlocale", "getprocessmodelemail", "getgroupattribute", "a!doesdocumentexist", "a!doesuserexist", "a!isuseractive", "a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "documenttobase64", "encodebase64document", "getexcelsheetcount", "getexcelsheetnames", "hashdocument", "readtextfromfile", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
 
 type RenderUsers = std::collections::HashMap<String, Option<Rc<postgres::Row>>>;
 
@@ -790,11 +793,77 @@ impl<'a> PHost<'a> {
         self.render_users.replace(previous);
         result
     }
+    fn model_statistic(&self, name: &str, model: &str, option: Value, children: Value) -> R<Value> {
+        // Being allowed to start a process or see one's own instance isn't model-wide access.
+        if !self.reg.get(model).is_some_and(|o| o.kind == "processModel") || !crate::proc::can_repair(self, model) {
+            return err("Choose a process model whose instances you can administer")
+        }
+        let by_status = name.ends_with("forstatus");
+        let include = if by_status { children.truthy() } else { option.truthy() };
+        let allowed: Vec<String> = if include {
+            self.reg.all().filter(|o| o.kind == "processModel" && crate::proc::can_repair(self, &o.uuid)).map(|o| o.uuid.clone()).collect()
+        } else { vec![] };
+        let mut status = option.to_text();
+        let query = match name {
+            "numprocessesforprocessmodelforstatus" => {
+                if status == "problem" { status = "paused".into() }
+                if !matches!(status.as_str(), "active" | "paused" | "completed" | "cancelled") { return err("Unknown process status") }
+                "select count(*) from instances where status=$3"
+            }
+            "numtasksforprocessmodelforstatus" => {
+                if !matches!(status.as_str(), "assigned" | "accepted" | "cancelled" | "completed" | "paused" | "problem") { return err("Unknown task status") }
+                "select count(*) from pp_task where process in (select id from instances) and status=$3"
+            }
+            "numontimetasksforprocessmodel" => "select count(*) from pp_task where process in (select id from instances)
+                and status in ('assigned','accepted','completed') and (deadline is null or coalesce(completed_at,now()) <= deadline)",
+            "numoverduetasksforprocessmodel" => "select count(*) from pp_task where process in (select id from instances)
+                and status in ('assigned','accepted','completed') and coalesce(completed_at,now()) > deadline",
+            _ => "select avg(extract(epoch from coalesce(completed_at,now()) - created_at)/86400)::float8 from pp_task
+                where process in (select id from instances) and status in ('assigned','accepted','completed')",
+        };
+        let sql = format!("with recursive instances(id,status) as (
+            select id,status from pp_process where model=$1
+            union select p.id,p.status from pp_process p join instances i on p.parent=i.id where p.model=any($2)
+        ) {query}");
+        let mut params: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&model, &allowed];
+        if by_status { params.push(&status) }
+        let row = self.c.borrow_mut().query_one(&sql, &params).map_err(records::db)?;
+        Ok(if name.starts_with("average") { row.get::<_, Option<f64>>(0).map_or(Value::Null, Value::Dec) } else { Value::Int(row.get(0)) })
+    }
+
+    fn groups_by_type(&self, ty: &str, page: Value) -> R<Value> {
+        let Some(kind) = self.reg.get(ty).filter(|o| o.kind == "groupType") else { return err("Choose a group type") };
+        let start = page.field("startIndex").and_then(Value::int).unwrap_or(1);
+        let batch = page.field("batchSize").and_then(Value::int).unwrap_or(1000);
+        if start < 1 || !(0..=10000).contains(&batch) { return err("Choose a positive start and a batch size from 0 to 10000") }
+        let mut groups: Vec<_> = self.reg.all().filter(|o| o.kind == "group" && o.data["groupType"] == kind.uuid).collect();
+        let sort = page.field("sort").cloned().unwrap_or(Value::Null);
+        let mut keys = vec![];
+        for key in sort.items() {
+            let field = key.field("field").map(Value::to_text).unwrap_or_default().to_lowercase();
+            if !matches!(field.as_str(), "groupname" | "id" | "description") { return err("Sort groups by groupName, id or description") }
+            if !keys.iter().any(|(name, _)| name == &field) {
+                keys.push((field, key.field("ascending").is_none_or(Value::truthy)));
+            }
+        }
+        groups.sort_by_cached_key(|o| (o.name.to_lowercase(), &o.uuid));
+        for (field, asc) in keys.iter().rev() {
+            let key = |o: &&Obj| match field.as_str() {
+                "groupname" => o.name.to_lowercase(), "id" => o.uuid.clone(), _ => o.description.to_lowercase(),
+            };
+            if *asc { groups.sort_by_cached_key(key) }
+            else { groups.sort_by_cached_key(|o| std::cmp::Reverse(key(o))) }
+        }
+        let total = groups.len() as i64;
+        let rows = groups.into_iter().skip((start-1) as usize).take(batch as usize).map(|o| Value::obj("group",&o.uuid)).collect();
+        Ok(papillon_expr::eval::subset(QueryResult { columns: vec![], rows, start, batch, total, ids: vec![], sort }))
+    }
+
     fn profile(&self, username: &str) -> R<Option<Rc<postgres::Row>>> {
         if let Some(row) = self.render_users.borrow().as_ref().and_then(|cache| cache.get(username)) {
             return Ok(row.clone())
         }
-        let row = self.c.borrow_mut().query_opt("select username,first_name,last_name,email,active,department,coalesce(nullif(zone,''), (select value #>> '{}' from pp_setting where key='time.zone'), 'GMT') from pp_user where lower(username)=lower($1)", &[&username]).map_err(records::db)?.map(Rc::new);
+        let row = self.c.borrow_mut().query_opt("select username,first_name,last_name,email,active,department,coalesce(nullif(zone,''), (select value #>> '{}' from pp_setting where key='time.zone'), 'GMT'),locale from pp_user where lower(username)=lower($1)", &[&username]).map_err(records::db)?.map(Rc::new);
         if let Some(cache) = self.render_users.borrow_mut().as_mut() {
             if cache.len() < 1024 { cache.insert(username.into(), row.clone()); }
         }
@@ -900,6 +969,37 @@ fn service_inputs_are_case_insensitive_and_report_typos() {
     assert!(e.message.contains("asignee"));
 }
 fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null; f.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map_or(&N, |x| x.1) }
+fn xml_record(xml: &str, ty: &str, fields: Vec<(String,String)>) -> R<Value> {
+    if fields.is_empty() { return err("Choose a custom data type with fields") }
+    let doc = roxmltree::Document::parse(xml).map_err(|_| ExprError::new("Invalid XML"))?;
+    let root = doc.root_element();
+    if root.attributes().len() != 0 || root.children().any(|n| n.is_text() && !n.text().unwrap_or_default().trim().is_empty()) {
+        return err("Use a record containing only field elements")
+    }
+    let mut out = Fields::new();
+    for node in root.children().filter(|n| n.is_element()) {
+        let Some((key, field)) = fields.iter().find(|(name,_)| name == node.tag_name().name()) else { return err("Unknown XML field") };
+        if node.children().any(|c| c.is_element()) || node.attributes().len() != 0 { return err("Use simple XML elements without attributes") }
+        let base = field.trim_end_matches("?list").trim_start_matches("{http://www.w3.org/2001/XMLSchema}");
+        let text: String = node.children().filter(|n| n.is_text()).filter_map(|n| n.text()).collect();
+        // Ordinary expression casts tolerate stray characters in numbers.
+        let v = match base.to_lowercase().as_str() {
+            "text" | "string" => Value::text(&text),
+            "int" | "long" | "integer" => text.trim().parse().map_or(Value::Null, Value::Int),
+            "decimal" | "double" => text.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map_or(Value::Null, Value::Dec),
+            "boolean" => match text.trim() { "true" | "1" => Value::Bool(true), "false" | "0" => Value::Bool(false), _ => Value::Null },
+            "date" | "datetime" | "time" => Value::text(text.trim()).cast(base)?,
+            _ => return err("Unsupported XML field type"),
+        };
+        if v.is_null() && !text.is_empty() { return err("Invalid XML field value") }
+        if field.ends_with("?list") {
+            let entry = out.entry(key.clone()).or_insert_with(|| Value::list(vec![]));
+            if let Value::List(items) = entry { Arc::make_mut(items).push(v) }
+        } else if out.insert(key.clone(), v).is_some() { return err("Repeated scalar XML field") }
+    }
+    Ok(Value::Typed(Arc::from(ty), Arc::new(out)))
+}
+
 fn process_info(r: Started) -> Value {
     Value::map([("pp".into(), one("id", Value::Int(r.id))), ("pv".into(), r.finished.map_or(Value::Null, Value::map))].into())
 }
@@ -912,6 +1012,7 @@ impl PHost<'_> { pub(crate) fn reader(&self) -> Reader<'_> { Reader(self, self.n
 impl Host for Reader<'_> {
     fn eval_rule(&self, id: &str, eval: &mut dyn FnMut() -> R<Value>) -> R<Value> { self.0.eval_rule(id, eval) }
     fn now(&self) -> chrono::NaiveDateTime { self.1 }
+    fn zone(&self) -> &str { self.0.zone() }
     fn type_fields(&self, id: &str) -> Vec<(String, String)> { self.0.type_fields(id) }
     fn user(&self) -> String { self.0.user() }
     fn rule_by_id(&self, id: &str) -> Option<Arc<RuleDef>> { self.0.rule_by_id(id) }
@@ -1283,13 +1384,50 @@ impl Host for PHost<'_> {
                 Ok(Value::list(rows.iter().map(|r| Value::obj("group",r.get::<_,String>(0))).collect()))
             })(),
             "group" => Ok(self.reg.get(&id(&g(0))).map_or(Value::Null, |o| Value::text(if g(1).to_text().eq_ignore_ascii_case("description") { &o.description } else { &o.name }))),
-            // The value of an attribute defined by the group's type, or null
+            "numprocessesforprocessmodelforstatus" | "numtasksforprocessmodelforstatus" | "numontimetasksforprocessmodel" | "numoverduetasksforprocessmodel" | "averagetaskcompletiontimeforprocessmodel" => {
+                self.model_statistic(name, &id(&g(0)), g(1), g(2))
+            }
+            "a!groupsbytype" => self.groups_by_type(&id(&g(0)), g(1)),
+            "a!doesuserhaveaccess" => (|| {
+                let fields = g(0).items();
+                for v in &fields {
+                    let Value::Obj(field) = v else { return err("Choose record fields") };
+                    if field.kind != "recordField" { return err("Choose record fields") }
+                    let Some((root, rels, Some(col))) = self.reg.field(&field.id) else { return Ok(Value::Bool(false)) };
+                    let mut rt = root.uuid.clone();
+                    for rel in rels {
+                        if self.readable_record(&Value::obj("recordType",&rt)).is_err() { return Ok(Value::Bool(false)) }
+                        rt = rel["target"].as_str().unwrap_or_default().to_owned();
+                    }
+                    let Ok(table) = self.record_table(&Value::obj("recordType",&rt)) else { return Ok(Value::Bool(false)) };
+                    if !table.cols.iter().any(|c| col["uuid"] == c.uuid) { return Ok(Value::Bool(false)) }
+                }
+                Ok(Value::Bool(!fields.is_empty()))
+            })(),
+            "torecord" => (|| {
+                let ty = match g(1) {
+                    Value::Typed(ty, _) => ty.to_string(),
+                    Value::Obj(o) if o.kind == "type" => o.id.clone(),
+                    _ => return err("Choose a custom data type"),
+                };
+                xml_record(&g(0).to_text(), &ty, self.type_fields(&ty))
+            })(),
+            "userlocale" => (|| {
+                let user = id(&g(0));
+                let locale = if user.is_empty() || user.eq_ignore_ascii_case(&self.user.username) {
+                    self.user.locale.clone()
+                } else {
+                    self.profile(&user)?.ok_or_else(|| ExprError::new("Unknown user"))?.get(7)
+                };
+                Ok(Value::text(if locale.is_empty() { "en_US".into() } else { locale.replace('-', "_") }))
+            })(),
             "getprocessmodelemail" => {
                 let model = id(&g(0));
                 if self.reg.get(&model).is_some_and(|o| o.kind == "processModel" && self.can(&o) >= Level::Viewer) {
                     model_address(&model, self.app.cfg.get("smtp.from")).map(Value::text)
                 } else { err("Choose a process model you can access") }
             }
+            // The value of an attribute defined by the group's type, or null
             "getgroupattribute" => (|| {
                 let group = id(&g(0));
                 let key = g(1).to_text();

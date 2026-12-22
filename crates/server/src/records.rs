@@ -1606,6 +1606,7 @@ mod tests {
             field("last", "rv!record.middle + 1"),
             field("middle", r#"rv!record["first"] + 1"#),
             field("first", "year(today())"),
+            field("custom", "a!customFieldSum(value: {'recordType!Box.fields.first', 5})"),
             field("byRule", "rule!Outer()"),
             field("byName", "rv!record['recordType!Box.fields.first']"),
             field("stored", r##"rv!record[#"urn:appian:record-field:v1:Box/first"]"##),
@@ -1619,7 +1620,7 @@ mod tests {
         let reg = Registry::test(vec![record.clone(), rule("Outer", r##"#"Inner"()"##), rule("Inner", "year(now())"), rule("Cycle", "rule!Cycle()")]);
         let t = Table::record(&reg, &record).unwrap();
         let live: Vec<_> = t.cols.iter().filter(|c| c.live.is_some()).map(|c| c.name.as_str()).collect();
-        assert_eq!(live, ["last","middle","first","byRule","byName","stored","indexed","cycle","fails"]);
+        assert_eq!(live, ["last","middle","first","custom","byRule","byName","stored","indexed","cycle","fails"]);
         let mut rows = [Fields::from_iter([("first".into(), Value::Int(1)), ("plain".into(), Value::Int(12)), ("cycle".into(), Value::Int(7)), ("fails".into(), Value::Int(8))])];
         struct Reader(Registry);
         impl papillon_expr::Host for Reader {
@@ -1639,6 +1640,7 @@ mod tests {
         t.refresh(&ctx, &mut rows).unwrap();
         let year = rows[0]["first"].int().unwrap();
         assert_eq!(year, 2026);
+        assert_eq!(rows[0]["custom"], Value::Int(2031));
         for key in ["byRule", "byName", "stored"] { assert_eq!(rows[0][key], Value::Int(2026), "{key}") }
         assert_eq!(rows[0]["indexed"], Value::Int(2028));
         // What can't be worked out while reading keeps the value from the last save
