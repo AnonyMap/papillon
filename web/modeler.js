@@ -124,23 +124,33 @@ export async function modeler(st, body) {
   const laneOf = n => n.lane != null && m.lanes[n.lane] ? m.lanes[n.lane] : null;
   // Which draft and which published version these edits began from
   let draftAt = draft?.at ?? null, base = draft?.base ?? st.o.version;
+  // Publishing an old draft must compare against its original model.
+  let oldDraft = draft && base !== st.o.version;
+  st.beforeSave = async () => {
+    const current = await api('GET', 'studio/objects/' + enc(st.o.uuid));
+    if ((current.draft?.at ?? null) === draftAt) return true;
+    dialog('Draft changed', 'Copy your edits, then reload to see the latest draft or published model.', [['Keep editing', () => {}]]);
+    return false;
+  };
   async function saveDraft() {
     if (!st.dirty) return toast('There are no changes to keep as a draft');
     if (st.savingDraft || st.publishing()) return toast('A save is already in progress');
     const submitted = st.editNumber();
     st.savingDraft = true;
     let r;
-    try { r = await api('PUT', `studio/objects/${enc(st.o.uuid)}/draft`, { ...collectModel(), base, draft: draftAt }); }
-    finally { st.savingDraft = false; }
+    try {
+      if (!await st.beforeSave()) return;
+      r = await api('PUT', `studio/objects/${enc(st.o.uuid)}/draft`, { ...collectModel(), base, draft: draftAt });
+    } finally { st.savingDraft = false; }
     draftAt = r.at;
     st.o.draft = true; st.drafted = st.editNumber() === submitted; st.status();
     toast(st.drafted ? `Draft saved. Processes still start from version ${st.o.version}` : 'Draft saved, but newer edits are still unsaved'); draftNote({ by: 'you', at: r.at, base });
   }
   function discardDraft() {
     if (st.savingDraft || st.publishing()) return toast('Wait for the save to finish', true);
-    dialog('Discard the draft?', h('p', {}, `The model goes back to version ${st.o.version}, the one processes start from.`), [['Cancel', () => {}], ['Discard', async () => { await api('DELETE', `studio/objects/${enc(st.o.uuid)}/draft`); toast('Draft discarded'); st.again(); }, 'danger']]);
+    dialog('Discard the draft?', h('p', {}, `The model goes back to version ${st.o.version}, the one processes start from.`), [['Cancel', () => {}], ['Discard', async () => { if (!await st.beforeSave()) return false; await api('DELETE', `studio/objects/${enc(st.o.uuid)}/draft`); toast('Draft discarded'); st.again(); }, 'danger']]);
   }
-  const draftNote = d => fill(st.newer, h('div', { class: 'notice info row', role: 'status' }, h('span', { class: 'grow' }, `This is a draft saved by ${d.by} on ${new Date(d.at).toLocaleString(undefined, { timeZone: timeZone() })}. Processes start from version ${st.o.version} until it’s published.` + (d.base !== st.o.version ? ` Version ${st.o.version} was published after the draft was started from version ${d.base}; publishing the draft replaces it.` : '')), !ro && btn('Discard Draft', discardDraft, 'small')));
+  const draftNote = d => fill(st.newer, h('div', { class: 'notice info row', role: 'status' }, h('span', { class: 'grow' }, `This is a draft saved by ${d.by} on ${new Date(d.at).toLocaleString(undefined, { timeZone: timeZone() })}. Processes start from version ${st.o.version} until it’s published.` + (d.base !== st.o.version ? ` Version ${st.o.version} was published after the draft was started from version ${d.base}; publishing will check for conflicting edits.` : '')), !ro && btn('Discard Draft', discardDraft, 'small')));
   if (draft) { draftNote(draft); st.dirty = true; st.drafted = true; st.status(); }
   // Conditions have no package identifier. Keep a local key through moves,
   // dialog copies and undo. A draft still refers to the last published XML.
@@ -164,8 +174,8 @@ export async function modeler(st, body) {
   st.collect = () => {
     const submitted = new Map();
     for (const n of m.nodes) n.rules.forEach((r, i) => submitted.set(r.key, i));
-    st.published = () => { published = submitted; mapped = true; draftAt = null; base = st.o.version; };
-    return { ...collectModel(), draft: draftAt };
+    st.published = () => { published = submitted; mapped = true; oldDraft = false; draftAt = null; base = st.o.version; };
+    return { ...collectModel(), draft: draftAt, ...(oldDraft && { version: base }) };
   };
   st.failed = () => validate().catch(() => {});
   // Retain selection with each edit so a restored step is ready for keyboard edits.
@@ -528,9 +538,9 @@ export async function modeler(st, body) {
   }
   function who(l, again) { const q = input('', { placeholder: 'Type a name', 'aria-label': 'Person or group' }), out = h('div', { class: 'pal switch' }), d = dialog('Assign to', [q, out]), find = async () => { const r = await api('GET', 'people?q=' + enc(q.value)); fill(out, r.map(x => h('button', { type: 'button', onclick: () => { l.push({ kind: x.$obj === 'group' ? 'group' : 'user', value: x.id }); d.close(); again(); } }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))); }; q.oninput = act(find); find().catch(() => {}); q.focus(); }
   function props(first = 0, problem) {
-    const w = structuredClone({ cleanup: m.cleanup || null, alerts: m.alerts || [], pvs: m.pvs, startForm: m.startForm, processName: m.processName }), uses = n => JSON.stringify({ ...m, pvs: [] }).toLowerCase().split(new RegExp(`pv!${n.toLowerCase()}\\b`)).length - 1 + m.nodes.filter(x => [...x.outputs, ...(x.sub?.outputs || [])].some(y => y.target === n) || x.params.some(p => p.saveTo === n)).length;
+    const w = structuredClone({ cleanup: m.cleanup || null, alerts: m.alerts || [], pvs: m.pvs, startForm: m.startForm, priority: m.priority, processName: m.processName }), uses = n => JSON.stringify({ ...m, pvs: [] }).toLowerCase().split(new RegExp(`pv!${n.toLowerCase()}\\b`)).length - 1 + m.nodes.filter(x => [...x.outputs, ...(x.sub?.outputs || [])].some(y => y.target === n) || x.params.some(p => p.saveTo === n)).length;
     const pv = async (p, again) => { const n = input(p?.name || '', { readonly: !!p }), t = await typeBox(p?.type || 'Text'), g = h('input', { type: 'checkbox', checked: p ? p.parameter : true }), r = h('input', { type: 'checkbox', checked: p?.required }); dialog(p ? p.name : 'New process variable', [field('Name', n, p ? 'Names stay fixed, because steps use them' : null), t.el, h('label', { class: 'one f' }, g, 'Can be given when the process starts'), h('label', { class: 'one' }, r, 'Must be given')], [['Cancel', () => {}], [p ? 'Done' : 'Add', () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if (w.pvs.some(x => x !== p && x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken'); const v = { name: n.value, type: t.type, parameter: g.checked, required: r.checked }; p ? Object.assign(p, v, p.type !== t.type && { value: null }) : w.pvs.push({ ...v, hidden: false, value: null }); again(); }, 'primary']]); n.focus(); };
-    const pages = [['General', b => fill(b, field('Name of each process', input(w.processName, { readonly: ro, oninput: e => { w.processName = e.target.value; } }), 'Text, or = and an expression: ="Order " & pv!id'), h('p', { class: 'muted' }, 'The model’s own name and description are under its settings, at the top right.'))],
+    const pages = [['General', b => fill(b, field('Name of each process', input(w.processName, { readonly: ro, oninput: e => { w.processName = e.target.value; } }), 'Text, or = and an expression: ="Order " & pv!id'), field('Process priority', select([['0', 'High'], ['1', 'Normal'], ['2', 'Low']], String(w.priority ?? 1), { disabled: ro, onchange: e => { w.priority = e.target.value === '1' ? null : +e.target.value; } }), 'Sets pp!priority. Each task has its own priority under Assignment.'), h('p', { class: 'muted' }, 'The model’s own name and description are under its settings, at the top right.'))],
       ['Variables', function page(b) { const again = () => page(b); fill(b, grid(['Name', 'Type', 'Given at start', 'Used', ''], w.pvs.map((p, i) => [ro ? p.name : h('button', { type: 'button', class: 'linkish', onclick: act(() => pv(p, again)) }, p.name), typeName(p.type), p.parameter ? (p.required ? 'Required' : 'Yes') : '–', uses(p.name) ? `${uses(p.name)} times` : 'No', drop(w.pvs, i, again, p.name)]), 'None yet. Variables hold the data a process works with.'), more('Add variable', act(() => pv(null, again)))); }], ['Start form', formTab(w, 'startForm', 'pv')],
       ['Clean-up', function page(b) {
         const disabled = ro || st.o.level !== 'admin';

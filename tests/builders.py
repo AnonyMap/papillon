@@ -198,6 +198,7 @@ def charts(g, url):
     expect(g.get_by_role("heading", name="Home")).to_be_visible()
     parameter_preview(g)
     form_controls(g)
+    typed_entries(g)
     quick_presses(g)
     direct = preview(g, 'a!orgChartField(value: "dee")')
     expect(direct.locator(".branch-node[aria-current]")).to_contain_text("1 direct report")
@@ -1260,6 +1261,8 @@ def form_controls(g):
         expect(ui.get_by_role("button", name="Move row 2 up")).to_be_focused()
         g.keyboard.press("ArrowDown")
         expect(ui.locator(".edit input").last).to_have_value("Ash")
+        # The order changes immediately, but the drop target stays inert until the save returns.
+        expect(ui.locator(".edit tbody td[inert]")).to_have_count(0)
         ui.locator(".row-handle").last.drag_to(ui.locator(".edit tbody tr").first)
         expect(ui.locator(".edit input").first).to_have_value("Ash")
         east = ui.get_by_role("button", name="East")
@@ -1311,3 +1314,169 @@ def quick_presses(g):
         saved("1Birch 2Oak 3Elm")
     finally:
         g.evaluate("window.fetch = window.real")
+
+
+def typed_entries(g):
+    ui = preview(g, """a!localVariables(local!day,local!at,local!cost,local!n,{
+        a!dateField(label:"Day",value:local!day,saveInto:local!day),
+        a!dateTimeField(label:"Meeting",value:local!at,saveInto:local!at),
+        a!floatingPointField(label:"Price",value:local!cost,saveInto:local!cost),
+        a!integerField(label:"Count",value:local!n,saveInto:local!n),
+        a!buttonWidget(label:"Other",validationGroup:"other",saveInto:a!save(local!n,7)),
+        a!buttonWidget(label:"Review",validate:true)})""")
+    def enter(label, value):
+        x = ui.get_by_label(label, exact=True)
+        x.fill(value)
+        x.press("Tab")
+    day = ui.get_by_label("Day", exact=True)
+    enter("Day", "2028-02-31")
+    expect(day).to_have_attribute("aria-invalid", "true")
+    enter("Meeting", "2028-02-29 25:00")
+    expect(ui.get_by_text("Enter a time", exact=False)).to_be_visible()
+    with g.expect_response(lambda r: r.url.endswith("/event")):
+        enter("Count", " 1 234 ")
+    expect(ui.get_by_label("Count")).to_have_value("1234")
+    ui.get_by_role("button", name="Other").press("Enter")
+    expect(ui.get_by_label("Count")).to_have_value("7")
+    expect(day).to_have_value("2028-02-31")
+    ui.get_by_role("button", name="Review").press("Enter")
+    expect(day).to_be_focused()
+    enter("Day", "2028-02-29")
+    enter("Meeting", "2028-02-29 23:59")
+    expect(ui.get_by_role("alert")).to_have_count(0)
+    locale = g.evaluate("async () => (await import('/suite/static/core.js')).session.user.locale")
+    def language(value):
+        g.evaluate("async value => { (await import('/suite/static/core.js')).session.user.locale = value; }", value)
+    try:
+        language("de_DE")
+        with g.expect_response(lambda r: r.url.endswith("/event") and r.request.post_data_json.get("value") == "1234.56") as saved:
+            enter("Price", " 1.234,56 ")
+        assert saved.value.ok
+        expect(ui.get_by_label("Price")).to_have_value("1234,56")
+    finally:
+        language(locale)
+
+
+def stale_screen(g):
+    ui = preview(g, 'a!localVariables(local!note,a!textField(label:"Note",value:local!note,saveInto:local!note))')
+    # A second editor advances the very same revision first.
+    def advance(route):
+        body = route.request.post_data_json
+        body["value"] = "first editor"
+        body["key"] += "other"
+        assert route.fetch(post_data=body).ok
+        route.continue_()
+    g.route("**/suite/api/event", advance, times=1)
+    note = ui.get_by_label("Note")
+    note.fill("second editor")
+    note.press("Tab")
+    expect(ui.get_by_role("alert")).to_contain_text("Copy any unsaved")
+    expect(note).to_have_value("second editor")
+
+
+def concurrent_editors(g, url):
+    tag, create, _ = application(g)
+    model = create("processModel")
+    path = "studio/objects/" + model
+    obj = api(g, "GET", path)
+    graph = obj["model"]
+    graph["nodes"][0].update(to=[dict(to=2)])
+    graph["nodes"].append(dict(id=2, kind="internal.17", name=tag, x=240, y=150,
+        form=dict(expression='a!formLayout(label:"Process priority " & pp!priority,buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))', interface=None, inputs=[]),
+        assignees=[dict(kind="expression", value="pp!initiator")], to=[dict(to=1)]))
+    api(g, "PUT", path, dict(version=obj["version"], model=graph))
+
+    def priority(page, value, action="Done"):
+        page.get_by_role("button", name="Process Properties", exact=True).press("Enter")
+        d = page.get_by_role("dialog")
+        control = d.get_by_label("Process priority", exact=True)
+        expect(control).to_have_value("1")
+        control.select_option(value)
+        d.get_by_role("button", name=action, exact=True).press("Enter")
+
+    # Keep the expected 409 responses on the second page.
+    other = g.context.new_page()
+    errors = []
+    other.on("pageerror", lambda e: errors.append(str(e)))
+    try:
+        for page in (g, other):
+            page.goto(url + "/suite/design/object/" + model)
+        priority(g, "2", "Cancel")
+        priority(g, "0")
+        g.locator(".modeler").press("Control+z")
+        priority(g, "2", "Cancel")
+        g.locator(".modeler").press("Control+Shift+z")
+        priority(other, "2")
+        for page, status in ((g, 200), (other, 409)):
+            with page.expect_response(lambda r: path in r.url and r.request.method == "PUT") as result:
+                page.locator(".toolbar").get_by_role("button", name="Save & Publish").press("Enter")
+            assert result.value.status == status, result.value.text()
+        expect(other.get_by_role("dialog")).to_contain_text("Copy")
+        assert api(g, "GET", path)["model"]["priority"] == 0
+        other.get_by_role("button", name="Keep editing").click()
+        pid = api(g, "POST", path + "/start", dict(inputs={}))["id"]
+        task = next(x["id"] for x in api(g, "GET", "tasks") if x["name"] == tag)
+        for page in (g, other):
+            page.goto(url + "/suite/tasks/" + str(task))
+            expect(page.get_by_text("Process priority High", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="Done", exact=True)).to_be_visible()
+        g.get_by_role("button", name="Done", exact=True).press("Enter")
+        expect(g).to_have_url(url + "/suite/")
+        other.get_by_role("button", name="Done", exact=True).press("Enter")
+        expect(other.locator(".screen [role=alert]")).to_contain_text("return Home")
+        assert api(g, "GET", f"studio/process/{pid}")["status"] == "completed"
+        stale_screen(other)
+        assert not errors, errors
+    finally:
+        other.close()
+
+
+def daily_pages(g, url):
+    # Synthetic responses keep the layout test independent of installed apps.
+    page = g.context.new_page()
+    page.set_viewport_size({"width": 360, "height": 720})
+    long = "Long" * 34
+    at = "2026-01-01T00:00:00Z"
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    def fits():
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), page.url
+    def home(route):
+        tasks = [dict(id=i, name=long + str(i), process="Review", at=at, priority=1) for i in range(300)]
+        route.fulfill(json=dict(tasks=tasks, sites=[], reports=[], mentions=[]))
+    def news(route):
+        items = [dict(id=1, message=long, author=long, feed=long, at=at, tags=[], comments=[])]
+        route.fulfill(json=dict(feeds=[dict(uuid="one", name=long), dict(uuid="two", name="Other")], entries=items))
+    def record(route):
+        views = [dict(name=long, url="first"), dict(name="Details", url="details")]
+        route.fulfill(json=dict(screen="test", title=long, record=dict(type="trial", views=views, actions=[]), ui=[]))
+    try:
+        page.route("**/suite/api/home", home)
+        page.route("**/suite/api/news?*", news)
+        page.route("**/suite/api/news", news)
+        page.route("**/suite/api/screen", record)
+        page.goto(url + "/suite/")
+        search = page.get_by_placeholder("Filter rows")
+        search.fill("missing")
+        expect(page.get_by_text("0 results", exact=True)).to_be_visible()
+        search.fill("299")
+        expect(page.get_by_role("link", name=long + "299")).to_be_visible()
+        fits()
+        page.goto(url + "/suite/news")
+        feed = page.get_by_label("Feed", exact=True)
+        feed.select_option("one")
+        note = page.get_by_label("New post")
+        note.fill("For the first feed")
+        feed.select_option("two")
+        expect(note).to_have_value("")
+        feed.select_option("one")
+        expect(note).to_have_value("For the first feed")
+        expect(page.locator(".entry")).to_be_visible()
+        fits()
+        page.goto(url + "/suite/records/trial/1")
+        page.get_by_role("tab", name=long).press("End")
+        expect(page.get_by_role("tab", name="Details")).to_be_focused()
+        fits()
+        assert not errors, errors
+    finally:
+        page.close()
