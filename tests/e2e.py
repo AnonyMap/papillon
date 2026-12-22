@@ -7157,6 +7157,7 @@ def main():
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_grid_parameters(Client(a,key=dk), sql)
     exercise_chart_formats(Client(a,key=dk))
+    exercise_form_controls(Client(a,key=dk))
     exercise_grid_permissions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_grid_downloads(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql_one)
     exercise_archive_pages(Client(a, key=dk), Client(a,"dee",passwords["dee"]), sql)
@@ -7714,6 +7715,54 @@ def exercise_chart_formats(adm):
         eq(kind + " links keep their numeric values", sorted(points, key=lambda p:p[1]), [({"$dec":n}, f"{n} kg", {"$dec":n}) for n in (1, 2, 3)])
         if kind != "pie":
             eq(kind + " axis", chart["tickDisplay"], ["0 kg", "1 kg", "2 kg", "3 kg"])
+
+def exercise_form_controls(adm):
+    section("Form controls after a redraw")
+    x = Screen(adm, kind="preview", expression="""a!localVariables(
+      local!items:{a!map(rank:1,title:"Oak"),a!map(rank:2,title:"Elm")},local!picked:{},local!phone:null,{
+      a!gridLayout(label:"Trees",allowRowReordering:true,rowOrderTooltip:false,
+        rowOrderData:local!items,rowOrderField:"rank",selectable:true,
+        selectionValue:local!picked,selectionSaveInto:local!picked,
+        rows:a!forEach(local!items,a!gridRowLayout(id:fv!item.rank,contents:
+          a!textField(value:fv!item.title,saveInto:fv!item.title)))),
+      a!textField(label:"Contact",inputPurpose:"PHONE_NUMBER",required:true,value:local!phone,saveInto:local!phone),
+      a!columnChartField(label:"Growth",allowImageDownload:true,allowLegendFiltering:false,
+        series:{a!chartSeries(label:"Old",data:{1}),a!chartSeries(label:"New",data:{2})}),
+      a!buttonWidget(label:"Review",validate:true)})""")
+    assert x.status == 200, x.r
+    grid = lambda: find(x.ui, labelled("Trees"))
+    eq("editable grid options", [grid()[k] for k in ("allowRowReordering","rowOrderTooltip","rowOrderField")], [True,False,"rank"])
+    eq("pick by identity", x.send("Trees",[2])[0], 200)
+    eq("edit the second row", x.event(grid()["rows"][1]["contents"]["#id"],"Ash")[0], 200)
+    eq("editing keeps the selected identity", (grid()["selectionValue"], [r["title"] for r in grid()["rowOrderData"]]), ([2],["Oak","Ash"]))
+    chart = find(x.ui, labelled("Growth"))
+    eq("chart options survive edits", (chart["allowImageDownload"],chart["allowLegendFiltering"]), (True,False))
+    contact = find(x.ui, labelled("Contact"))
+    eq("phone input purpose", contact["inputPurpose"], "PHONE_NUMBER")
+    eq("review identifies the field in error", x.send("Review")[1]["problems"][0]["id"], contact["#id"])
+
+    # The three rows in exercise_grid_parameters have distinct values in other.
+    path = "/suite/api/studio/objects"
+    obj = next(o for o in adm("GET",path)[1] if o["name"] == "XPA Batch")
+    path += "/" + obj["uuid"]
+    o = adm("GET",path)[1]
+    field = next(f["uuid"] for f in o["data"]["fields"] if f["name"] == "other")
+    code, r = adm("PUT",path,dict(version=o["version"],lists=dict(filters=[dict(name="Tone",label="Tone",field=field)])))
+    assert code == 200, r
+    g = Screen(adm,kind="preview",expression="""a!gridField(data:'recordType!XPA Batch',pageSize:1,
+      showSearchBox:true,showManageFiltersMenu:false,userFilters:'recordType!XPA Batch.filters.Tone',
+      searchFields:'recordType!XPA Batch.fields.memo',columns:a!gridColumn(value:fv!row['recordType!XPA Batch.fields.other']))""")
+    assert g.status == 200, g.r
+    eq("manage menu can be hidden",g.ui["showManageFiltersMenu"],False)
+    fid = g.ui["filterChoices"][0]["id"]
+    def apply(**opts):
+        code, r = adm("POST","/suite/api/event",dict(screen=g.r["screen"],revision=g.r.get("revision",0),id=g.ui["#id"],grid=opts))
+        assert code == 200, r
+        g.r["revision"], g.ui = r["revision"], r["ui"]
+        return g.ui["startIndex"], g.ui["totalCount"]
+    eq("open a later page",apply(start=2),(2,3))
+    eq("restore search and filter together",apply(search="red",filters={fid:["blue"]}),(1,1))
+    eq("clear both in one event",apply(search="",filters={fid:[]}),(1,3))
 
 if __name__ == "__main__":
     name = f"papillon-e2e-{os.getpid()}"

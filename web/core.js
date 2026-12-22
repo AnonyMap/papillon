@@ -110,12 +110,24 @@ function signInAgain() {
   })().finally(() => { locked = null; });
 }
 export function toast(m, bad) {
-  let t = $('#toasts') || document.body.appendChild(h('div', { id: 'toasts', role: 'status' }));
-  const e = h('div', { class: 'toast' + (bad ? ' bad' : '') }, m);
+  const modal = bad && [...document.querySelectorAll('dialog[open]')].at(-1);
+  const t = modal ? modal.querySelector('.dialog-messages') || modal.appendChild(h('div', { class: 'dialog-messages' }))
+    : $('#toasts') || document.body.appendChild(h('div', { id: 'toasts' }));
+  const e = h('div', { class: 'toast' + (bad ? ' bad' : ''), role: bad ? 'alert' : 'status' }, m);
   t.append(e); setTimeout(() => e.remove(), bad ? 9000 : 3500);
 }
 /** Runs an action from a button, showing any problem. */
-export const act = f => async ev => { const b = ev?.currentTarget; if (b?.tagName === 'BUTTON') b.disabled = true; try { return await f(ev); } catch (e) { if (!(e instanceof Left)) toast(e.message, true); } finally { if (b?.tagName === 'BUTTON') b.disabled = false; } };
+const running = new WeakMap();
+export const act = f => async ev => {
+  const b = ev?.currentTarget, button = b?.tagName === 'BUTTON';
+  // Native disabled drops keyboard focus before an async action can show
+  // its dialog. Keep the opener focusable and guard repeat activation.
+  if (button && running.has(b)) return running.get(b) === ev ? f(ev) : undefined;
+  if (button) { running.set(b, ev); b.setAttribute('aria-disabled', 'true'); }
+  try { return await f(ev); }
+  catch (e) { if (!(e instanceof Left)) toast(e.message, true); }
+  finally { if (button) { running.delete(b); b.removeAttribute('aria-disabled'); } }
+};
 /** Thrown by a page that finished loading after the person went to another one. Nothing is shown for it. */
 export class Left extends Error {}
 
@@ -201,6 +213,57 @@ export const ago = t => { if (!t) return 'never'; const s = (Date.now() - new Da
 export function table(heads, rows, empty = 'Nothing here yet.') {
   if (!rows.length) return h('p', { class: 'empty' }, empty);
   return h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, heads.map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))));
+}
+
+// Administrative lists are snapshots. Filter the entire result before
+// paging and reuse the original controls, including their event handlers.
+export function listTable(heads, rows, empty) {
+  const box = h('div', { class: 'list-table' }), size = 50;
+  const pageTable = (slice, message) => {
+    const view = table(heads, slice, message);
+    if (slice.length && !view.querySelector('a,button,input,select,summary')) {
+      view.tabIndex = 0;
+      view.setAttribute('role', 'region');
+      view.setAttribute('aria-label', heads.filter(Boolean).join(', '));
+    }
+    return view;
+  };
+  if (rows.length <= size) {
+    fill(box, pageTable(rows, empty));
+    return box;
+  }
+  const index = rows.map(row => row.flat(9).map(c => c instanceof Node ? c.textContent : c ?? '').join(' ').toLowerCase());
+  const search = input('', { type: 'search', placeholder: 'Filter rows', 'aria-label': 'Filter rows by ' + heads.filter(Boolean).join(', ') });
+  const results = h('div', {}), count = h('span', { role: 'status' });
+  let page = 0, matches = rows;
+  const prev = btn('Previous', () => draw(page - 1), 'small'), next = btn('Next', () => draw(page + 1), 'small');
+  function draw(n) {
+    page = n;
+    const start = page * size, slice = matches.slice(start, start + size);
+    const focused = document.activeElement;
+    prev.disabled = !page; next.disabled = start + size >= matches.length;
+    if (focused === prev && prev.disabled) next.focus();
+    if (focused === next && next.disabled) prev.focus();
+    count.textContent = matches.length ? `${start + 1}–${start + slice.length} of ${matches.length}` : '0 results';
+    fill(results, pageTable(slice, 'No matching rows. Change or clear the filter.'));
+  }
+  search.oninput = () => {
+    const term = search.value.trim().toLowerCase();
+    matches = rows.filter((_, i) => index[i].includes(term));
+    draw(0);
+  };
+  draw(0);
+  fill(box, h('div', { class: 'row wrap' }, search, count, prev, next), results);
+  return box;
+}
+
+export function problemDetails(message, summary = 'Error details') {
+  return message && h('details', { class: 'problem-details' }, h('summary', { class: 'down' }, summary),
+    h('pre', { class: 'out', tabindex: 0 }, message));
+}
+
+export function loadProblem(name, retry) {
+  return h('section', { class: 'block' }, h('p', { role: 'alert' }, 'Could not load ' + name + '. Check your connection and access, then try again.'), btn('Try again', retry));
 }
 
 // Line icons drawn for Papillon, 24 x 24

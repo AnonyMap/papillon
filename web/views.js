@@ -1,7 +1,7 @@
 import { describe } from './plan.js';
 import { product, term } from './terms.js';
 // Designer's own pages: applications, Explore, Build, Packages, Deploy, Monitor, and application settings.
-import { timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, upgradeButton, repairButton, session, popMenu } from './core.js';
+import { timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, listTable, loadProblem, problemDetails, visit, confirmBox, upgradeButton, repairButton, session, popMenu } from './core.js';
 import { KIND, MAKE, enc, objects, kindIcon, canCopy, pathOf, openObj, objLink, frame, createBox, duplicateBox, importBox, removeBox, usesBox, propertiesBox, securityBox, versionsBox, tagChooser } from './studio.js';
 import { reportPage, insightsTitle } from './insights.js';
 import { forgetNames } from './expr.js';
@@ -162,7 +162,10 @@ function changesBetween(a, b) {
     changed('permissions', a.data.roles, b.data.roles);
     const settings = ({ name, description, ...rest }) => rest;
     compare(settings(a.model), settings(b.model));
-  } else compare(a.data, b.data);
+  } else {
+    compare(a.data, b.data);
+    changed('decision table', a.table, b.table);
+  }
   return parts;
 }
 
@@ -192,7 +195,7 @@ function comparisonRows({ x, y }) {
     const del = next(a, i, b[j]), add = next(b, j, a[i]);
     const left = i < a.length && (add < 0 || del >= 0 && del <= add), right = j < b.length && (del < 0 || add >= 0 && add < del);
     rows.push(h('div', { style: { display: 'flex', flexWrap: 'wrap', padding: 0 } },
-      cell(left ? a[i++] : null, 'del', '−'), cell(right ? b[j++] : null, 'add', '+')));
+      cell(left ? a[i++] : null, 'del', '-'), cell(right ? b[j++] : null, 'add', '+')));
   }
   flush();
   return rows;
@@ -202,6 +205,10 @@ async function compareVersions(o) {
   const path = 'studio/objects/' + enc(o.uuid), [current, history] = await Promise.all([api('GET', path), api('GET', path + '/versions')]);
   const choices = [...new Set([current.version, ...history.map(v => v.version)])].map(n => [String(n), 'Version ' + n]);
   if (choices.length < 2) return dialog('Compare versions', h('p', {}, 'Only one version is available. Save another version to compare changes.'));
+  dialog('Compare versions of ' + o.name, versionComparison(path, choices), [], 'big');
+}
+
+export function versionComparison(path, choices) {
   const from = select(choices, choices[1][0]), to = select(choices, choices[0][0]);
   const out = h('section', { tabindex: 0, 'aria-label': 'Version changes', class: 'diff' });
   let request = 0;
@@ -220,8 +227,8 @@ async function compareVersions(o) {
     }
   };
   from.onchange = to.onchange = compare;
-  dialog('Compare versions of ' + o.name, [h('div', { class: 'row wrap' }, field('From', from), field('To', to), btn('Compare', async () => { await compare(); out.focus(); })), out], [], 'big');
-  await compare();
+  compare();
+  return [h('div', { class: 'row wrap' }, field('From', from), field('To', to), btn('Compare', async () => { await compare(); out.focus(); })), out];
 }
 
 export async function build(app) {
@@ -327,7 +334,16 @@ export function insights(app) {
 }
 
 export async function monitor(app) {
-  const scope = app ? '?app=' + enc(app.uuid) : '', [m, d] = await Promise.all([api('GET', 'studio/health' + scope), api('GET', 'studio/monitor' + scope)]), id = app?.uuid, box = h('div', {}), bar = h('div', {}), stored = sessionStorage.getItem('pp-monitor') || 'health'; let level = '', group = '';
+  const here = visit(), scope = app ? '?app=' + enc(app.uuid) : '';
+  let m, d;
+  try { [m, d] = await Promise.all([api('GET', 'studio/health' + scope), api('GET', 'studio/monitor' + scope)]); }
+  catch (e) {
+    here();
+    if (!session.user || e.code == null) throw e;
+    return frame({ ...shared(app), on: 'monitor', body: loadProblem('Monitor', () => monitor(app)) });
+  }
+  here();
+  const id = app?.uuid, box = h('div', {}), bar = h('div', {}), stored = sessionStorage.getItem('pp-monitor') || 'health'; let level = '', group = '';
   const bytes = n => n == null ? '–' : n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`, secs = s => s == null ? '–' : s < 1 ? `${Math.round(s * 1000)} ms` : s < 90 ? `${s.toFixed(1)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`;
   const sum = k => d.models.reduce((n, x) => n + (x.runs[k] || 0), 0), warn = m.findings.filter(f => f.level === 'warning'), stat = (t, rows, go1) => h('section', { class: 'mon-card' }, h('h2', {}, go1 ? h('button', { type: 'button', class: 'linkish strong', onclick: go1 }, t) : t), h('dl', {}, rows.map(([k, v, c]) => [h('dt', {}, k), h('dd', { class: c || '' }, v)])));
   const ST = { active: ['', 'Active'], paused: ['down', 'Stopped on an error'], completed: ['up', 'Completed'], cancelled: ['muted', 'Cancelled'] };
@@ -336,7 +352,7 @@ export async function monitor(app) {
       const { hours, routes, rules } = d.timings, max = Math.max(1, ...hours.map(x => x.mean));
       const ms = n => n.toFixed(2) + ' ms';
       const ranked = (title, rows) => h('section', { class: 'block' }, h('h2', {}, title),
-        table(['Name', 'Calls', 'Average', 'Slowest'], rows.map(x => [x.uuid ? objLink(x, id) : x.name, x.calls, ms(x.mean), ms(x.max)]), 'No measurements yet.'));
+        listTable(['Name', 'Calls', 'Average', 'Slowest'], rows.map(x => [x.uuid ? objLink(x, id) : x.name, x.calls, ms(x.mean), ms(x.max)]), 'No measurements yet.'));
       fill(box, h('section', { class: 'block' }, h('h2', {}, 'Average response time'),
         h('p', { class: 'muted' }, 'All requests on this server since restart, up to six hours. The last hour is in progress.'),
         hours.map(x => h('div', { class: 'row' }, h('time', {}, new Date(x.hour * 3600000).toLocaleTimeString([], { timeZone: timeZone(), hour: '2-digit', minute: '2-digit' })),
@@ -357,7 +373,12 @@ export async function monitor(app) {
       const load = async (page, term) => {
         const n = ++seq, query = new URLSearchParams({ archiveOnly: true, archivePage: page, archiveSearch: term });
         if (id) query.set('app', id);
-        const data = await api('GET', 'studio/monitor?' + query);
+        let data;
+        try { data = await api('GET', 'studio/monitor?' + query); }
+        catch {
+          if (n === seq) fill(results, loadProblem('archived processes', () => load(page, term)));
+          return;
+        }
         if (n === seq) drawPage(data, page, term);
       };
       const drawPage = (data, page, term) => fill(results,
@@ -382,10 +403,11 @@ export async function monitor(app) {
       else load(0, '').catch(e => toast(e.message, true));
       d.archives = null;
     },
-    activity: () => fill(box, table(['Process', 'Process Model', 'Status', 'Tasks', 'Started', 'Ended', ''], d.processes.map(p => [p.name ?? h('span', { class: 'muted' }, `Process ${p.id}`), objLink({ uuid: p.model, kind: 'processModel', name: p.modelName }, id), p.stuck ? h('div', {}, h('strong', { class: 'down' }, 'Stuck'), h('div', {}, p.stuck)) : h('span', { class: ST[p.status]?.[0] }, ST[p.status]?.[1] || p.status), p.tasks || '–', `${when(p.startedAt)} by ${p.by}`, when(p.endedAt), h('div', { class: 'row tight' }, p.open && btn('View Details', e => processBox(p, e.currentTarget), 'small'), p.repair && repairButton(p, () => go(location.pathname, true)), admin() && upgradeButton(p, () => go(location.pathname, true)), admin() && p.status === 'paused' && btn('Try Again', async () => { await api('POST', `admin/processes/${p.id}/retry`); go(location.pathname, true); }, 'small'), admin() && ['active', 'paused'].includes(p.status) && btn('Cancel', async () => { if (!await confirmBox('Cancel this process?', 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/cancel`); go(location.pathname, true); }, 'small'))]), 'No process has run yet.')),
-    models: () => fill(box, table(['Process Model', 'Active', 'Stopped', 'Completed', 'Cancelled', 'Average Time', 'Last Started'], d.models.map(x => [h('span', { class: 'nm' }, kindIcon('processModel'), objLink(x, id)), x.runs.active, h('span', { class: x.runs.paused ? 'down' : '' }, x.runs.paused), x.runs.completed, x.runs.cancelled, secs(x.runs.seconds), x.runs.last ? when(x.runs.last) : 'Never']), 'There are no process models.')),
-    records: () => fill(box, h('p', { class: 'muted sub' }, 'Row counts are PostgreSQL’s own estimates. Papillon reads tables directly, so there is nothing to sync.'), table(['Record Type', 'Table', 'Rows', 'Size'], d.records.map(r => [h('span', { class: 'nm' }, kindIcon('recordType'), objLink(r, id)), h('code', {}, r.table || '–'), r.rows == null ? h('span', { class: 'down' }, 'No table') : r.rows.toLocaleString(), bytes(r.bytes)]), 'There are no record types.')),
-  }, show = k => { if (k === 'insights') return go('/suite/design/' + (id ? 'app/' + enc(id) + '/' : '') + 'insights'); if (!PAGES[k]) k = 'health'; sessionStorage.setItem('pp-monitor', k); fill(bar, tabBar([['health', 'gauge', 'Health Dashboard'], ['activity', 'list', 'Process Activity'], ['insights', 'gauge', insightsTitle()], ['archives', 'drawer', 'Archived Processes'], ['models', 'flow', 'Process Model Metrics'], ['records', 'drawer', 'Record Types'], ['timings', 'gauge', 'Response Times']], k, show)); PAGES[k](); }, draw = () => PAGES.health();
+    activity: () => fill(box, listTable(['Process', 'Process Model', 'Status', 'Tasks', 'Started', 'Ended', ''], d.processes.map(p => [p.name ?? h('span', { class: 'muted' }, `Process ${p.id}`), objLink({ uuid: p.model, kind: 'processModel', name: p.modelName }, id), p.stuck ? problemDetails(p.stuck, 'Stuck') : h('span', { class: ST[p.status]?.[0] }, ST[p.status]?.[1] || p.status), p.tasks || '–', `${when(p.startedAt)} by ${p.by}`, when(p.endedAt), h('div', { class: 'row tight' }, p.open && btn('View Details', e => processBox(p, e.currentTarget), 'small'), p.repair && repairButton(p, () => go(location.pathname, true)), admin() && upgradeButton(p, () => go(location.pathname, true)), admin() && p.status === 'paused' && btn('Try Again', async () => { await api('POST', `admin/processes/${p.id}/retry`); go(location.pathname, true); }, 'small'), admin() && ['active', 'paused'].includes(p.status) && btn('Cancel', async () => { if (!await confirmBox('Cancel this process?', 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/cancel`); go(location.pathname, true); }, 'small'))]), 'No process has run yet.')),
+    models: () => fill(box, listTable(['Process Model', 'Active', 'Stopped', 'Completed', 'Cancelled', 'Average Time', 'Last Started'], d.models.map(x => [h('span', { class: 'nm' }, kindIcon('processModel'), objLink(x, id)), x.runs.active, h('span', { class: x.runs.paused ? 'down' : '' }, x.runs.paused), x.runs.completed, x.runs.cancelled, secs(x.runs.seconds), x.runs.last ? when(x.runs.last) : 'Never']), 'There are no process models.')),
+    records: () => fill(box, h('p', { class: 'muted sub' }, 'Row counts are PostgreSQL’s own estimates. Papillon reads tables directly, so there is nothing to sync.'), listTable(['Record Type', 'Table', 'Rows', 'Size'], d.records.map(r => [h('span', { class: 'nm' }, kindIcon('recordType'), objLink(r, id)), h('code', {}, r.table || '–'), r.rows == null ? h('span', { class: 'down' }, 'No table') : r.rows.toLocaleString(), bytes(r.bytes)]), 'There are no record types.')),
+  }, show = k => { if (k === 'insights') return go('/suite/design/' + (id ? 'app/' + enc(id) + '/' : '') + 'insights'); if (!PAGES[k]) k = 'health'; const focused = bar.contains(document.activeElement) || box.contains(document.activeElement); sessionStorage.setItem('pp-monitor', k); fill(bar, tabBar([['health', 'gauge', 'Health Dashboard'], ['activity', 'list', 'Process Activity'], ['insights', 'gauge', insightsTitle()], ['archives', 'drawer', 'Archived Processes'], ['models', 'flow', 'Process Model Metrics'], ['records', 'drawer', 'Record Types'], ['timings', 'gauge', 'Response Times']], k, show)); PAGES[k]();
+    if (focused) bar.querySelector('[aria-pressed=true]')?.focus(); }, draw = () => PAGES.health();
   frame({ ...shared(app), on: 'monitor', full: true, body: h('div', { class: 'dz-build' }, bar, h('div', { class: 'dz-scroll' }, box)) }); show(stored);
 }
 function processDetails(opener, x, summary, label, columns, rows) {
@@ -405,7 +427,6 @@ function processDetails(opener, x, summary, label, columns, rows) {
   const vars = 'Process variables';
   const { el } = dialog(x.name, [summary, h('h3', { class: 'menu-h' }, label), history,
     h('h3', { class: 'menu-h' }, vars), region(h('pre', { class: 'out' }, JSON.stringify(x.variables, null, 2)), vars)], [], 'big');
-  // act() disables the opener during the request, so native focus return misses it.
   el.addEventListener('close', () => opener.focus(), { once: true });
   el.style.overflowWrap = 'anywhere';
   const title = el.querySelector('header h2');
@@ -418,7 +439,7 @@ async function processBox(p, opener) {
   processDetails(opener, x, [h('p', { class: 'muted' }, `Process ${p.id}, ${x.status}`),
     x.status === 'active' && p.stuck && h('p', { class: 'down' }, p.stuck)],
     'Steps so far', ['Step', 'Result'], (x.state.log || []).map(l => [
-      String(l[2]).split(':')[0], l[1] === 'error' ? h('span', { class: 'down' }, String(l[2])) : l[1]
+      String(l[2]).split(':')[0], l[1] === 'error' ? problemDetails(String(l[2]), 'Step failed') : l[1]
     ]));
 }
 

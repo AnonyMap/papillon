@@ -318,37 +318,10 @@ export async function securityBox(id, st, title, after) {
   const add = v => { const q = input('', { placeholder: 'Type a name', 'aria-label': 'Person or group' }), out = h('div', { class: 'pal switch' }), d = dialog('Add to role', [q, out]); const find = async () => { const r = await api('GET', 'people?q=' + enc(q.value)); fill(out, r.map(x => h('button', { type: 'button', onclick: () => { const k = x.$obj === 'group' ? 'groups' : 'users'; if (!v[k].includes(x.id)) v[k].push(x.id); changed = true; d.close(); draw(); } }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))); }; q.oninput = act(find); q.focus(); };
   draw(); const d = dialog(title || 'Security of ' + o.name, box, can ? [['Cancel', () => {}], ['Save', async () => { if (!changed) return; const r = await api('PUT', 'studio/objects/' + enc(id), { version: st?.o.version ?? o.version, roles: Object.fromEntries(Object.entries(roles).map(([r, v]) => [r, { users: v.users, groups: v.groups }])) }); if (st) { st.o.version = r.version; st.o.data.roles = roles; } toast('Security saved'); }, 'primary']] : [], 'big'); if (after) d.el.addEventListener('close', after);
 }
-/** An object as text people can compare. */
-function readable(o) {
-  const d = { ...o.data }, main = d.definition ?? d.expression, access = [];
-  for (const role of Object.keys(d.roles || {}).sort()) {
-    const grants = d.roles[role], who = [];
-    if (grants.all) who.push('Everyone');
-    if (grants.inherit) who.push('Inherited from ' + (o.parent || 'parent'));
-    for (const key of ['users', 'groups']) for (const id of [...(grants[key] || [])].sort()) who.push((key === 'users' ? 'User ' : 'Group ') + id);
-    for (const principal of who.length ? who : ['No one']) access.push(role + ' · ' + principal);
-  }
-  const security = access.length ? ['Security', ...access] : [];
-  if (o.table) return [...security, JSON.stringify({ name: o.name, description: o.description, ...o.table }, null, 2)].join('\n');
-  const rest = o.kind === 'processModel' ? { ...o.model } : d; for (const k of ['definition', 'expression', 'roles', 'nodes', 'published', 'uuid', 'outputs']) if (!(o.kind === 'processModel' && k === 'nodes')) delete rest[k];
-  const t = [`Name: ${o.name}`, `Description: ${o.description}`, ...security]; if (d.params) { t.push('Inputs:', ...d.params.map(p => `  ${p.name}: ${typeName(p.type)}`)); delete rest.params; }
-  if (Object.keys(rest).length) t.push(JSON.stringify(rest, null, 2)); if (main != null) t.push('', main); return t.join('\n');
-}
-function diff(a, b) {
-  const x = a.split('\n'), y = b.split('\n'); let s = 0; while (s < x.length && s < y.length && x[s] === y[s]) s++; let e = 0; while (e < x.length - s && e < y.length - s && x.at(-1 - e) === y.at(-1 - e)) e++;
-  const p = x.slice(s, x.length - e), q = y.slice(s, y.length - e), out = x.slice(0, s).map(t => [' ', t]);
-  if (p.length * q.length > 4e6) out.push(...p.map(t => ['-', t]), ...q.map(t => ['+', t]));
-  else { const m = Array.from({ length: p.length + 1 }, () => new Uint32Array(q.length + 1)); for (let i = p.length - 1; i >= 0; i--) for (let j = q.length - 1; j >= 0; j--) m[i][j] = p[i] === q[j] ? m[i + 1][j + 1] + 1 : Math.max(m[i + 1][j], m[i][j + 1]); let i = 0, j = 0; while (i < p.length || j < q.length) { if (i < p.length && j < q.length && p[i] === q[j]) { out.push([' ', p[i++]]); j++; } else if (j >= q.length || (i < p.length && m[i + 1][j] >= m[i][j + 1])) out.push(['-', p[i++]]); else out.push(['+', q[j++]]); } }
-  return out.concat(x.slice(x.length - e).map(t => [' ', t]));
-}
 export async function versionsBox(id, done, st) {
-  const u = 'studio/objects/' + enc(id), [o, r] = await Promise.all([api('GET', u), api('GET', u + '/versions')]), all = [{ version: o.version, at: null, by: '' }, ...r.filter(v => v.version !== o.version)], from = select(all.map(v => [String(v.version), `Version ${v.version}${v.version === o.version ? ' (latest)' : ''}`]), String(all[1]?.version ?? o.version), { 'aria-label': 'Compare from', class: 'slim' }), to = select(all.map(v => [String(v.version), `Version ${v.version}${v.version === o.version ? ' (latest)' : ''}`]), String(o.version), { 'aria-label': 'Compare to', class: 'slim' }), out = h('div', {});
-  const compare = async () => {
-    const [a, b] = await Promise.all([api('GET', `${u}/versions/${from.value}`), api('GET', `${u}/versions/${to.value}`)]), l = diff(readable(a), readable(b)), near = l.map((x, i) => l.slice(Math.max(0, i - 3), i + 4).some(y => y[0] !== ' '));
-    if (!near.some(Boolean)) return fill(out, h('p', { class: 'empty' }, `No differences in what ${term('designer')} reads.`));
-    const rows = []; let gap = 0; l.forEach((x, i) => { if (!near[i]) { gap++; return; } if (gap) rows.push(h('div', { class: 'skip' }, `${gap} unchanged line${gap === 1 ? '' : 's'}`)); gap = 0; rows.push(h('div', { class: x[0] === '+' ? 'add' : x[0] === '-' ? 'del' : '' }, x[0] + ' ' + x[1])); }); if (gap) rows.push(h('div', { class: 'skip' }, `${gap} unchanged line${gap === 1 ? '' : 's'}`)); fill(out, h('pre', { class: 'diff' }, rows));
-  };
-  const d = dialog('Versions of ' + o.name, [table(['Version', 'Replaced', 'Saved by', ''], all.map(v => [v.version === o.version ? h('strong', {}, `${v.version}, latest`) : String(v.version), v.at ? new Date(v.at).toLocaleString(undefined, { timeZone: timeZone() }) : '–', v.by, v.version !== o.version && o.level !== 'viewer' && btn('Restore', async () => { if (!await confirmBox('Restore version ' + v.version + '?', (st?.dirty ? 'Your unsaved changes will be lost. ' : '') + 'It becomes the newest version. The current one stays in this list.', 'Restore')) return; await api('POST', u + '/restore', { version: v.version }); d.close(); setGuard(null); forgetNames(); toast('Restored'); done?.(); }, 'small')])), all.length > 1 && h('section', { class: 'block' }, h('div', { class: 'row' }, h('strong', {}, 'Compare'), from, 'with', to, btn('Compare', compare, 'small')), h('div', { style: { marginTop: '12px' } }, out))], [], 'big');
+  const u = 'studio/objects/' + enc(id), [o, r] = await Promise.all([api('GET', u), api('GET', u + '/versions')]), all = [{ version: o.version, at: null, by: '' }, ...r.filter(v => v.version !== o.version)];
+  const choices = all.map(v => [String(v.version), 'Version ' + v.version + (v.version === o.version ? ' (latest)' : '')]);
+  const d = dialog('Versions of ' + o.name, [table(['Version', 'Replaced', 'Saved by', ''], all.map(v => [v.version === o.version ? h('strong', {}, `${v.version}, latest`) : String(v.version), v.at ? new Date(v.at).toLocaleString(undefined, { timeZone: timeZone() }) : '–', v.by, v.version !== o.version && o.level !== 'viewer' && btn('Restore', async () => { if (!await confirmBox('Restore version ' + v.version + '?', (st?.dirty ? 'Your unsaved changes will be lost. ' : '') + 'It becomes the newest version. The current one stays in this list.', 'Restore')) return; await api('POST', u + '/restore', { version: v.version }); d.close(); setGuard(null); forgetNames(); toast('Restored'); done?.(); }, 'small')])), all.length > 1 ? h('section', { class: 'block' }, h('h3', {}, 'Compare versions'), V.versionComparison(u, choices)) : h('p', { class: 'muted' }, 'Save another version to compare changes.')], [], 'big');
 }
 
 // ---- Object editor ----

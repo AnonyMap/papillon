@@ -60,6 +60,10 @@ test('grid, field and button settings use the matching property editors', () => 
 test('grid, chart, choice, tab and KPI properties write the expected arguments', () => {
   for (const [name, key, value] of [
     ['gridLayout', 'selectionDisabled', 'true'],
+    ['gridLayout', 'allowRowReordering', 'true'],
+    ['gridLayout', 'rowOrderField', 'local!order'],
+    ['gridField', 'showManageFiltersMenu', 'false'],
+    ['gridField', 'smartSearchType', '"LEXICAL"'],
     ['gridField', 'searchFields', 'local!fields'],
     ['gridColumn', 'exportWhen', 'false'],
     ['lineChartConfig', 'showIntervalsWithNoData', 'true'],
@@ -75,5 +79,13 @@ test('grid, chart, choice, tab and KPI properties write the expected arguments',
     const src = 'a!' + name + '()';
     const result = setArg(src, [0, src.length], key, value);
     assert.equal(args(result, [0, result.length])[key], value);
+  }
+});
+
+test('chart legends and downloads are boolean settings', () => {
+  for (const type of ['line', 'area', 'bar', 'column', 'pie']) {
+    const options = PARAMS[type + 'ChartField'];
+    assert.equal(options.allowLegendFiltering, PARAMS.gridField.showRefreshButton);
+    assert.equal(options.allowImageDownload, PARAMS.gridField.showRefreshButton);
   }
 });
