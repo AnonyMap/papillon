@@ -4839,6 +4839,11 @@ def main():
         if title == "Printed": check("Word PDF includes merged box text", b"Box A & <B>".hex().upper().encode() in pdf)
     text_id = adm.upload("letter.txt","For ###name### — €5".encode())
     text_pdf = generated(generate("pdf","Text letter",[P_("Template",f'todocument("{text_id}")'),args[1]]))
+    assert adm("PUT","/suite/api/admin/settings/marking.text",{"value":"CUI"})[0]==200
+    try:
+        marked = generated(generate("pdf","Marked letter",[P_("Template",f'todocument("{text_id}")'),args[1]]))
+        eq("a PDF prints the system marking at the top and bottom",(marked.count(b"<435549> Tj"),text_pdf.count(b"<435549> Tj")),(2,0))
+    finally: adm("DELETE","/suite/api/admin/settings/marking.text")
     check("text template prints punctuation", "For A & <B> — €5".encode("cp1252").hex().upper().encode() in text_pdf)
     page_id = adm.upload("letter.html",b"<p>For {{name}}</p>")
     eq("text documents keep the template's words", generated(generate("text","Plain letter",[P_("Template",f'todocument("{text_id}")'),args[1]])), "For A & <B> — €5".encode())

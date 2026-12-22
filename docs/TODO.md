@@ -49,7 +49,7 @@ Order within a section is roughly by value.
 - [ ] Field-level security for record types backed by an expression rule, and in packages exported to Appian
 - [ ] SAML single logout and IdP-started sign-in
 - [ ] Signed release artifacts (cosign or Sigstore) and SLSA provenance
-- [ ] Marking on portals, per-record markings in exports, and the system marking in CSV and PDF exports (Excel downloads and merged workbooks print it)
+- [ ] Marking on portals, per-record markings in exports, and the system marking in CSV exports and generated Word files (Excel downloads, merged workbooks and generated PDF files print it)
 - [ ] SBOM scopes (runtime, build, dev) and the full dependency graph; licences for every crate in an offline build
 
 ## Data

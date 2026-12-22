@@ -76,7 +76,7 @@ fn word_explains_unsupported_templates() {
         ("doc", "WordDocument", "save it as .docx"),
         ("docx", "WordDocument", "save it as .docx"),
     ] {
-        for as_pdf in [false, true] {
+        for as_pdf in [None, Some("")] {
             let err = template_bytes(ext, &compound(stream), &Value::Null, as_pdf).unwrap_err();
             assert!(err.to_string().contains(hint), "{err}");
         }
@@ -91,21 +91,23 @@ pub fn xml(bytes: &[u8]) -> Result<roxmltree::Document<'_>> {
     Ok(roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions{nodes_limit:500_000,..Default::default()})?)
 }
 
+/// `as_pdf` below holds the system marking for the PDF's pages, or nothing for a file of the template's own kind.
 pub fn generate(h: &PHost, ext: &str, name: &str, folder: Option<&str>, template: &Value, data: &Value, interface: &Value) -> Result<Value> {
+    let marking = if ext == "pdf" { Some(crate::ui::marking(h)?) } else { None };
     let bytes = if !interface.is_null() {
         ensure!(template.is_empty() && ext == "pdf", "Use either a PDF interface or a template");
         let mut out = String::new();
         printable(interface, &mut out, 0)?;
-        pdf(&out)?
+        pdf(&out, marking.as_deref().unwrap_or(""))?
     } else {
         let (kind, bytes) = input(h, template)?;
-        template_bytes(&kind, &bytes, data, ext == "pdf")?
+        template_bytes(&kind, &bytes, data, marking.as_deref())?
     };
     save(h,ext,name,folder,&bytes)
 }
 
-fn template_bytes(ext: &str, bytes: &[u8], data: &Value, as_pdf: bool) -> Result<Vec<u8>> {
-    if ext == "txt" && as_pdf { return pdf(&merge(std::str::from_utf8(bytes)?, data)?) }
+fn template_bytes(ext: &str, bytes: &[u8], data: &Value, as_pdf: Option<&str>) -> Result<Vec<u8>> {
+    if let ("txt", Some(marking)) = (ext, as_pdf) { return pdf(&merge(std::str::from_utf8(bytes)?, data)?, marking) }
     if matches!(ext, "doc" | "docx") {
         ensure!(!ole_stream(bytes, "EncryptionInfo"), "This document is password protected, save it without a password");
         ensure!(!ole_stream(bytes, "WordDocument"), "This is an old .doc document, save it as .docx");
@@ -222,11 +224,11 @@ fn template_substitutions_are_literal_and_html_safe() {
     assert!(email_template("txt", b"###absent###", &args).is_err());
 }
 
-fn word(bytes: &[u8], data: &Value, as_pdf: bool) -> Result<Vec<u8>> {
+fn word(bytes: &[u8], data: &Value, as_pdf: Option<&str>) -> Result<Vec<u8>> {
     let mut parts = unpack(bytes)?;
     let body = parts.get_mut("word/document.xml").context("Missing Word document body")?;
     let result = word_part(body, "document", data, as_pdf)?;
-    if as_pdf { return Ok(result) }
+    if as_pdf.is_some() { return Ok(result) }
     *body = result;
     let mut total = 0;
     for (path, bytes) in &mut parts {
@@ -234,7 +236,7 @@ fn word(bytes: &[u8], data: &Value, as_pdf: bool) -> Result<Vec<u8>> {
         if let Some(name) = path.strip_prefix("word/").and_then(|n| n.strip_suffix(".xml")).filter(|n| !n.contains('/')) {
             for (prefix, root) in [("header","hdr"),("footer","ftr")] {
                 if name.strip_prefix(prefix).is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit())) {
-                    *bytes = word_part(bytes,root,data,false)?;
+                    *bytes = word_part(bytes,root,data,None)?;
                 }
             }
         }
@@ -249,7 +251,7 @@ fn word(bytes: &[u8], data: &Value, as_pdf: bool) -> Result<Vec<u8>> {
     Ok(zip.finish()?.into_inner())
 }
 
-fn word_part(body: &[u8], root: &str, data: &Value, as_pdf: bool) -> Result<Vec<u8>> {
+fn word_part(body: &[u8], root: &str, data: &Value, as_pdf: Option<&str>) -> Result<Vec<u8>> {
     const LIMIT: usize = 16 << 20;
     let doc = xml(body)?;
     ensure!(doc.root_element().has_tag_name(root), "Invalid Word {root}");
@@ -263,7 +265,7 @@ fn word_part(body: &[u8], root: &str, data: &Value, as_pdf: bool) -> Result<Vec<
             if parent.has_tag_name("p") { continue }
         }
         // Word often supplies the same drawing twice, once as a legacy fallback.
-        if as_pdf && p.ancestors().filter(|n| n.has_tag_name("Fallback") || n.has_tag_name("Choice")).any(|branch| {
+        if as_pdf.is_some() && p.ancestors().filter(|n| n.has_tag_name("Fallback") || n.has_tag_name("Choice")).any(|branch| {
             let Some(alt) = branch.parent().filter(|a| a.has_tag_name("AlternateContent")) else { return false };
             alt.children().find(|c| c.has_tag_name("Choice") && c.descendants().any(|d| d.has_tag_name("txbxContent")))
                 .is_some_and(|chosen| chosen != branch)
@@ -272,7 +274,7 @@ fn word_part(body: &[u8], root: &str, data: &Value, as_pdf: bool) -> Result<Vec<
             .filter(|n| !n.ancestors().take_while(|a| *a != p).any(|a| a.has_tag_name("p") || a.has_tag_name("txbxContent")))
             .filter_map(|n| n.first_child().filter(|t| t.is_text())).collect();
         let text: String = nodes.iter().filter_map(|n| n.text()).collect();
-        if as_pdf {
+        if as_pdf.is_some() {
             out.push_str(&merge(&text, data)?);
             out.push('\n');
             ensure!(out.len() <= LIMIT, "Generated document is too large");
@@ -296,7 +298,7 @@ fn word_part(body: &[u8], root: &str, data: &Value, as_pdf: bool) -> Result<Vec<
             }
         }
     }
-    if as_pdf { return pdf(&out) }
+    if let Some(marking) = as_pdf { return pdf(&out, marking) }
     // Runs of the host paragraph can fall on both sides of a text box.
     changes.sort_unstable_by_key(|(range,_)| range.start);
     let mut at = 0;
@@ -312,48 +314,67 @@ fn word_part(body: &[u8], root: &str, data: &Value, as_pdf: bool) -> Result<Vec<
     Ok(out.into_bytes())
 }
 
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::from("<"), |mut s, b| { let _ = write!(s, "{b:02X}"); s }) + ">"
+}
+/// The bytes the PDF's built-in fonts use for this text.
+fn win_ansi(text: &str) -> Result<Vec<u8>> {
+    let mut bytes = vec![];
+    for c in text.chars() {
+        match c {
+            '\t' => bytes.extend_from_slice(b"    "),
+            ' '..='~' | '\u{a0}'..='\u{ff}' => bytes.push(c as u8),
+            '€' => bytes.push(128), '…' => bytes.push(133),
+            '‘' => bytes.push(145), '’' => bytes.push(146),
+            '“' => bytes.push(147), '”' => bytes.push(148),
+            '•' => bytes.push(149), '–' => bytes.push(150), '—' => bytes.push(151),
+            _ => bail!("PDF files can't hold the character {c} (U+{:04X}). Use a Word document for this text", c as u32),
+        }
+    }
+    Ok(bytes)
+}
+
 // Courier at 10pt fits 84 characters between the margins. Hex strings keep all
 // user text separate from PDF instructions. Offsets are byte positions.
-fn pdf(text: &str) -> Result<Vec<u8>> {
+fn pdf(text: &str, marking: &str) -> Result<Vec<u8>> {
     ensure!(!text.trim().is_empty() && text.len() <= 500_000, "Choose printable text up to 500 KB");
     if let Some(c) = text.chars().find(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t')) {
         bail!("Unsupported control character U+{:04X} in PDF text", c as u32)
     }
     let mut lines = vec![];
     for line in text.lines() {
-        let mut bytes = vec![];
-        for c in line.chars() {
-            match c {
-                '\t' => bytes.extend_from_slice(b"    "),
-                ' '..='~' | '\u{a0}'..='\u{ff}' => bytes.push(c as u8),
-                '€' => bytes.push(128), '…' => bytes.push(133),
-                '‘' => bytes.push(145), '’' => bytes.push(146),
-                '“' => bytes.push(147), '”' => bytes.push(148),
-                '•' => bytes.push(149), '–' => bytes.push(150), '—' => bytes.push(151),
-                _ => bail!("PDF files can't hold the character {c} (U+{:04X}). Use a Word document for this text", c as u32),
-            }
-        }
+        let bytes = win_ansi(line)?;
         if bytes.is_empty() { lines.push(vec![]) }
         lines.extend(bytes.chunks(84).map(|s| s.to_vec()));
         ensure!(lines.len() <= 10000, "Too many lines for a PDF");
     }
+    // At the top and bottom of every page. A long one gets smaller, because part of a marking would be wrong.
+    let marking = win_ansi(marking.trim()).context("The system marking can't be printed")?;
+    let mut bars = String::new();
+    if !marking.is_empty() {
+        let size = (540.0 / (0.6 * marking.len() as f64)).min(11.0);
+        let left = (612.0 - 0.6 * size * marking.len() as f64) / 2.0;
+        for y in [766, 26] { bars.push_str(&format!("BT /F2 {size:.2} Tf {left:.2} {y} Td {} Tj ET\n", hex(&marking))) }
+    }
     let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(),String::new(),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_string()];
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>".to_string()];
     let mut kids = String::new();
     for page in lines.chunks(50) {
         let id = objects.len()+1;
         kids.push_str(&format!("{id} 0 R "));
         let mut stream = String::from("BT /F1 10 Tf 14 TL 54 738 Td\n");
         for line in page {
-            stream.push('<');
-            for b in line { use std::fmt::Write; write!(stream,"{b:02X}")?; }
-            stream.push_str("> Tj T*\n");
+            stream.push_str(&hex(line));
+            stream.push_str(" Tj T*\n");
         }
         stream.push_str("ET\n");
-        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",id+1));
+        stream.push_str(&bars);
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {} 0 R >>",id+1));
         objects.push(format!("<< /Length {} >>\nstream\n{stream}endstream",stream.len()));
     }
-    objects[1] = format!("<< /Type /Pages /Count {} /Kids [{kids}] >>",(objects.len()-3)/2);
+    objects[1] = format!("<< /Type /Pages /Count {} /Kids [{kids}] >>",(objects.len()-4)/2);
     let mut out = b"%PDF-1.4\n".to_vec();
     let n = objects.len()+1;
     let mut offsets = format!("xref\n0 {n}\n0000000000 65535 f \n");
@@ -373,9 +394,9 @@ fn markers_are_single_pass_and_required() {
     assert_eq!(merge("#1 ###Name### {{other}}", &data).unwrap(), "#1 {{other}} X");
     assert!(merge("{{missing}}", &data).is_err());
     assert!(merge("{{name", &data).is_err());
-    assert!(pdf(" ").is_err());
-    assert!(pdf("a\0b").is_err());
-    assert!(pdf("水").unwrap_err().to_string().contains("U+6C34"));
+    assert!(pdf(" ", "").is_err());
+    assert!(pdf("a\0b", "").is_err());
+    assert!(pdf("水", "").unwrap_err().to_string().contains("U+6C34"));
 }
 #[test]
 fn deeply_nested_documents_are_refused() {
@@ -405,7 +426,7 @@ fn word_fills_text_boxes_separately_from_their_paragraphs() {
     let header = format!("<w:p>{shape}</w:p>");
     let template = word_template(&body, &header);
     let data = Value::from_json(&serde_json::json!({"name":"A & <B>", "item":"{{name}}"}));
-    let parts = unpack(&word(&template, &data, false).unwrap()).unwrap();
+    let parts = unpack(&word(&template, &data, None).unwrap()).unwrap();
     for (path, original) in [("word/document.xml",body), ("word/header1.xml",header)] {
         let doc = xml(&parts[path]).unwrap();
         let expected = original.replace("{{na","A &amp; &lt;B&gt;").replace("me}}","").replace("###item###","{{name}}");
@@ -416,19 +437,19 @@ fn word_fills_text_boxes_separately_from_their_paragraphs() {
 #[test]
 fn word_and_pdf_require_and_print_box_fields() {
     let template = word_template("<w:body><w:p><w:r><w:t>Hi</w:t><w:txbxContent><w:p><w:r><w:t>{{absent}}</w:t></w:r></w:p></w:txbxContent></w:r></w:p></w:body>", "");
-    assert_eq!(template_bytes("docx", &template, &Value::Null, true).unwrap_err().to_string(), "Missing template field absent");
+    assert_eq!(template_bytes("docx", &template, &Value::Null, Some("")).unwrap_err().to_string(), "Missing template field absent");
     let data = Value::from_json(&serde_json::json!({"absent":"In the box"}));
-    assert_eq!(template_bytes("docx", &template, &data, true).unwrap(), pdf("Hi\nIn the box\n").unwrap());
-    assert_eq!(template_bytes("txt", b"Hi", &Value::Null, true).unwrap(), pdf("Hi").unwrap());
-    assert!(template_bytes("txt", b"Hi", &Value::Null, false).is_err());
-    assert_eq!(word(&template, &Value::Null, false).unwrap_err().to_string(), "Missing template field absent");
+    assert_eq!(template_bytes("docx", &template, &data, Some("")).unwrap(), pdf("Hi\nIn the box\n", "").unwrap());
+    assert_eq!(template_bytes("txt", b"Hi", &Value::Null, Some("")).unwrap(), pdf("Hi", "").unwrap());
+    assert!(template_bytes("txt", b"Hi", &Value::Null, None).is_err());
+    assert_eq!(word(&template, &Value::Null, None).unwrap_err().to_string(), "Missing template field absent");
 }
 
 #[test]
 fn pdf_uses_one_copy_of_an_alternate_drawing() {
     let shape = "<w:txbxContent><w:p><w:r><w:t>Box</w:t></w:r></w:p></w:txbxContent>";
     let body = format!("<w:p><w:r><w:t>Hi</w:t><w:AlternateContent><w:Choice>{shape}</w:Choice><w:Fallback>{shape}</w:Fallback></w:AlternateContent></w:r></w:p>");
-    assert_eq!(word(&word_template(&body, ""), &Value::Null, true).unwrap(), pdf("Hi\nBox\n").unwrap());
+    assert_eq!(word(&word_template(&body, ""), &Value::Null, Some("")).unwrap(), pdf("Hi\nBox\n", "").unwrap());
 }
 
 #[test]
@@ -441,7 +462,20 @@ fn nested_word_boxes_share_the_document_depth_limit() {
         "<w:sdt>".repeat(extra), "</w:sdt>".repeat(extra)), "");
     let data = Value::from_json(&serde_json::json!({"item":"inside"}));
     let padding = DEEPEST - 5 - 3*boxes;
-    let parts = unpack(&word(&template(padding), &data, false).unwrap()).unwrap();
+    let parts = unpack(&word(&template(padding), &data, None).unwrap()).unwrap();
     assert!(std::str::from_utf8(&parts["word/document.xml"]).unwrap().contains("<w:t>inside</w:t>"));
-    assert!(word(&template(padding+1), &data, false).unwrap_err().to_string().contains("nest at most"));
+    assert!(word(&template(padding+1), &data, None).unwrap_err().to_string().contains("nest at most"));
+}
+
+#[test]
+fn the_system_marking_prints_on_every_pdf_page() {
+    let count = |bytes: &[u8], what: &str| String::from_utf8_lossy(bytes).matches(what).count();
+    let three = "line\n".repeat(101);
+    assert_eq!(count(&pdf(&three, "").unwrap(), "/F2 "), 3); // only each page's font list
+    let marked = pdf(&three, " CUI//SP ").unwrap();
+    assert_eq!(count(&marked, &format!("{} Tj ET", hex(b"CUI//SP"))), 6);
+    // A long marking is kept whole and within the page
+    let long = pdf("Hi", &"X".repeat(200)).unwrap();
+    assert_eq!((count(&long, &hex(&[b'X'; 200])), count(&long, "/F2 4.50 Tf 36.00 ")), (2, 2));
+    assert!(format!("{:#}", pdf("Hi", "机密").unwrap_err()).contains("system marking"));
 }
