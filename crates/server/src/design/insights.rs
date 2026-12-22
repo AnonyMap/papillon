@@ -73,15 +73,15 @@ struct Step {
     ages: Vec<f64>,
     aged: Vec<usize>,
     runs: BTreeSet<usize>,
-    loops: Vec<usize>,
+    loops: Count,
     extra: i64,
     timed: BTreeSet<usize>,
     elapsed: Vec<f64>,
     waits: Vec<f64>,
 }
 impl Step {
-    fn sample(&mut self, i: usize, elapsed: f64, wait: f64) {
-        self.timed.insert(i);
+    fn sample(&mut self, i: usize, elapsed: f64, wait: f64, visible: bool) {
+        if visible { self.timed.insert(i); }
         self.elapsed.push(elapsed);
         self.waits.push(wait);
     }
@@ -92,9 +92,9 @@ struct Count {
     runs: BTreeSet<usize>,
 }
 impl Count {
-    fn add(&mut self, i: usize, n: usize) {
+    fn add(&mut self, i: usize, n: usize, visible: bool) {
         self.n += n;
-        self.runs.insert(i);
+        if visible { self.runs.insert(i); }
     }
     fn value(&self, drill: &Drill) -> J {
         json!({"count":self.n,"runs":drill.refs(&self.runs)})
@@ -183,6 +183,7 @@ fn explain_page(app: &App, u: &User, page: &J) -> Result<J> {
 }
 
 const MAX_GROUPS: usize = 3000;
+const MAX_DETAILS: usize = 5000;
 
 fn narrow() -> anyhow::Error {
     anyhow!(Http(413, "Too much history. Choose fewer models or a shorter date range.".into()))
@@ -226,7 +227,8 @@ fn report(h: &PHost, j: &J, deadline: &Deadline) -> Result<J> {
     let managed: Vec<_> = ids.iter().filter(|id| crate::proc::can_repair(h, id)).map(String::as_str).collect();
     deadline.before_query(h)?;
     // Separate index scans: completions include runs that started before the window.
-    let rows = h.c.borrow_mut().query("
+    h.c.borrow_mut().execute("declare insight_runs no scroll cursor for
+        select matches.*,count(*) over () from (
         select id,model,model_version,status,started_at,ended_at,false,initiator from pp_process
             where model=any($1) and started_at >= $2 and started_at < $3
         union all select id,model,model_version,status,started_at,ended_at,false,initiator from pp_process
@@ -237,61 +239,73 @@ fn report(h: &PHost, j: &J, deadline: &Deadline) -> Result<J> {
         union all select id,model,model_version,summary->>'status',(summary->>'startedAt')::timestamptz,ended_at,true,initiator from pp_process_archive
             where model=any($1) and (model=any($6) or lower(initiator)=lower($7)) and ended_at >= $2 and ended_at < $3 and summary->>'status'='completed'
             and coalesce((summary->>'startedAt')::timestamptz < $2,true)
-        limit 5001", &[&ids,&lo,&hi,&(first-Duration::days(1)).to_string(),&(last+Duration::days(1)).to_string(),&managed,&h.user.username])?;
-    if rows.len() > 5000 {
-        return Err(narrow());
-    }
-    let mut days = BTreeMap::<_, (Vec<usize>, Vec<usize>)>::new();
+        limit 50001) matches order by started_at desc nulls last, id desc", &[&ids,&lo,&hi,&(first-Duration::days(1)).to_string(),&(last+Duration::days(1)).to_string(),&managed,&h.user.username])?;
+    let mut days = BTreeMap::<_, (Count, Count)>::new();
     for n in 0..=(last - first).num_days() {
         days.insert(first + Duration::days(n), Default::default());
     }
-    let (mut runs, mut started, mut completed, mut cycles, mut measured) = (vec![], vec![], vec![], vec![], vec![]);
+    let (mut runs, mut cycles, mut measured) = (vec![], vec![], vec![]);
+    let (mut started, mut completed) = (Count::default(), Count::default());
     let mut drill = Drill::default();
-    let mut live = vec![];
-    let mut archived = vec![];
-    let mut index = HashMap::new();
-    for (i, r) in rows.iter().enumerate() {
-        let (id, m, v): (i64, String, i32) = (r.get(0), r.get(1), r.get(2));
-        let status: Option<&str> = r.get(3);
-        let (start, end, old): (Option<Time>, Option<Time>, bool) = (r.get(4), r.get(5), r.get(6));
-        let cycle = start.zip(end).filter(|(s, e)| status == Some("completed") && s <= e).map(|(s, e)| (e - s).as_seconds_f64());
-        let open = managed.contains(&m.as_str()) || r.get::<_, &str>(7).eq_ignore_ascii_case(&h.user.username);
-        drill.0.push(open.then_some(runs.len()));
-        if open {
-            runs.push(json!({"id":id.to_string(),"model":m,"version":v,"status":status,"start":start,"end":end,"archive":old,"cycle":cycle}));
+    let mut details_limited = false;
+    let mut totals = Totals::default();
+    let now = chrono::Utc::now().timestamp_millis();
+    // Keep the run index and task deduplication local to one fetch. Only numeric
+    // samples, offsets and a bounded set of visible details survive each batch.
+    loop {
+        deadline.before_query(h)?;
+        let rows = h.c.borrow_mut().query("fetch 500 from insight_runs", &[])?;
+        if rows.is_empty() { break }
+        if rows[0].get::<_, i64>(8) > 50_000 {
+            return deny(413, "More than 50,000 matching processes. Choose fewer models or a shorter date range.");
         }
-        if let Some(s) = start.filter(|s| (lo..hi).contains(s)) {
-            days.get_mut(&s.date_naive()).unwrap().0.push(i);
-            started.push(i);
-            if old {
-                archived.push(id)
-            } else {
-                live.push(id)
+        let mut batch = Batch::default();
+        for r in rows {
+            let i = drill.0.len();
+            let (id, m, v): (i64, String, i32) = (r.get(0), r.get(1), r.get(2));
+            let status: Option<&str> = r.get(3);
+            let (start, end, old): (Option<Time>, Option<Time>, bool) = (r.get(4), r.get(5), r.get(6));
+            let cycle = start.zip(end).filter(|(s, e)| status == Some("completed") && s <= e).map(|(s, e)| (e - s).as_seconds_f64());
+            let accessible = managed.contains(&m.as_str()) || r.get::<_, &str>(7).eq_ignore_ascii_case(&h.user.username);
+            details_limited |= accessible && runs.len() == MAX_DETAILS;
+            let open = accessible && runs.len() < MAX_DETAILS;
+            drill.0.push(open.then_some(runs.len()));
+            if open {
+                runs.push(json!({"id":id.to_string(),"model":m,"version":v,"status":status,"start":start,"end":end,"archive":old,"cycle":cycle}));
             }
-            index.insert(id, (i, (m, v)));
-        }
-        if let Some(e) = end.filter(|e| status == Some("completed") && (lo..hi).contains(e)) {
-            days.get_mut(&e.date_naive()).unwrap().1.push(i);
-            completed.push(i);
-            if let Some(seconds) = cycle {
-                measured.push(i);
-                cycles.push(seconds);
+            if let Some(s) = start.filter(|s| (lo..hi).contains(s)) {
+                days.get_mut(&s.date_naive()).unwrap().0.add(i, 1, open);
+                started.add(i, 1, open);
+                if old {
+                    batch.archived.push(id)
+                } else {
+                    batch.live.push(id)
+                }
+                batch.index.insert(id, (i, (m, v)));
+            }
+            if let Some(e) = end.filter(|e| status == Some("completed") && (lo..hi).contains(e)) {
+                days.get_mut(&e.date_naive()).unwrap().1.add(i, 1, open);
+                completed.add(i, 1, open);
+                if let Some(seconds) = cycle {
+                    if open { measured.push(i) }
+                    cycles.push(seconds);
+                }
             }
         }
+        history(h, &ids, &mut batch, deadline, &mut totals, &drill, now)?;
+        deadline.before_query(h)?;
+        assignments(h, &batch, &managed, &mut totals, &drill)?;
     }
-    let (mut steps, paths, trimmed) = history(h, &ids, &index, &live, &archived, deadline)?;
-    deadline.before_query(h)?;
-    let (owners, tasks, late) = assignments(h, &live, &archived, &index, &mut steps, &managed, &drill)?;
-    if steps.len() + paths.len() + owners.len() > MAX_GROUPS {
-        return Err(narrow());
-    }
+    h.c.borrow_mut().batch_execute("close insight_runs")?;
+    let Totals { steps, paths, trimmed, people, tasks: TaskTotals { all: tasks, late, .. }, .. } = totals;
+    let owners = owners(h, people, &drill);
     let names = step_names(h, &models, &steps, &paths, deadline)?;
     let (ranked, routes) = rank(&names, steps, paths, &drill);
     let daily: Vec<_> = days.into_iter().map(|(day, (a, b))| {
-        json!({"day":day,"startedCount":a.len(),"completedCount":b.len(),"started":drill.refs(&a),"completed":drill.refs(&b)})
+        json!({"day":day,"startedCount":a.n,"completedCount":b.n,"started":drill.refs(&a.runs),"completed":drill.refs(&b.runs)})
     }).collect();
-    Ok(json!({"trimmedHistories":trimmed,"runs":runs,"startedCount":started.len(),"completedCount":completed.len(),
-        "started":drill.refs(&started),"completed":drill.refs(&completed),"cycle":stats(&mut cycles),"measured":drill.refs(&measured),
+    Ok(json!({"detailsLimited":details_limited,"trimmedHistories":trimmed,"runs":runs,"startedCount":started.n,"completedCount":completed.n,
+        "started":drill.refs(&started.runs),"completed":drill.refs(&completed.runs),"cycle":stats(&mut cycles),"measured":drill.refs(&measured),
         "days":daily,"steps":ranked,"paths":routes,"people":owners,"taskCount":tasks.n,"lateCount":late.n,
         "taskRuns":drill.refs(&tasks.runs),"lateRuns":drill.refs(&late.runs)}))
 }
@@ -302,13 +316,34 @@ type Index = HashMap<i64, (usize, Version)>;
 type Steps = BTreeMap<(Version, i64), Step>;
 type Paths = BTreeMap<(Version, i64, i64), Count>;
 
-fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i64], deadline: &Deadline) -> Result<(Steps, Paths, usize)> {
-    let mut trimmed = 0;
-    let mut steps = Steps::new();
-    let mut paths = Paths::new();
-    let mut samples = 0;
+type People = BTreeMap<(String, String), (Count, Count, Count)>;
+
+#[derive(Default)]
+struct Totals {
+    steps: Steps,
+    paths: Paths,
+    trimmed: usize,
+    samples: usize,
+    references: usize,
+    tasks: TaskTotals,
+    people: People,
+    assignments: usize,
+}
+
+// A completed task supplies fallback timing only for a step with no samples.
+// Keep that distinction for aggregate-only runs without putting them in drill-downs.
+#[derive(Default)]
+struct Batch {
+    index: Index,
+    live: Vec<i64>,
+    archived: Vec<i64>,
+    done: HashSet<(usize, i64)>,
+    timed: HashSet<(usize, i64)>,
+}
+
+fn history(h: &PHost, ids: &[String], batch: &mut Batch, deadline: &Deadline, totals: &mut Totals, drill: &Drill, now: i64) -> Result<()> {
+    let Totals { steps, paths, trimmed, samples, references, .. } = totals;
     // Count each outstanding multi-instance batch once. Its oldest blocked token sets its age.
-    let now = chrono::Utc::now().timestamp_millis();
     let pending = "coalesce((select jsonb_agg(jsonb_build_array(node,n,age)) from (
         select (t->>'node')::bigint node,count(distinct coalesce(t->>'batch',t->>'id')) n,
             min((t->>'waiting')::bigint) age
@@ -317,7 +352,7 @@ fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i
     ) batches),'[]')";
     // Only fetch numeric telemetry. For pre-instrumentation archives count completed log entries.
     for (table, col, log, keys) in
-        [("pp_process", "state", "log", &live), ("pp_process_archive", "summary", "history", &archived)]
+        [("pp_process", "state", "log", &batch.live), ("pp_process_archive", "summary", "history", &batch.archived)]
     {
         let open = if col == "state" { pending } else { "'[]'::jsonb" };
         let query = format!("select id, coalesce(nullif({col}->'done','null'),(select jsonb_object_agg(node,n) from
@@ -327,7 +362,8 @@ fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i
         for chunk in keys.chunks(100) {
             deadline.before_query(h)?;
             for r in h.c.borrow_mut().query(&query, &[&chunk, &ids])? {
-                let (i, m) = &index[&r.get::<_, i64>(0)];
+                let (i, m) = &batch.index[&r.get::<_, i64>(0)];
+                let visible = drill.0[*i].is_some();
                 let mut done: BTreeMap<i64, i64> = serde_json::from_value(r.get(1))?;
                 let visits: Vec<(i64, i64, i64)> = serde_json::from_value(r.get(2))?;
                 // Older processes have no flag. Only infer rollover for a full history
@@ -335,38 +371,44 @@ fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i
                 if r.get::<_, Option<bool>>(5).unwrap_or_else(|| {
                     visits.len() == papillon_process::engine::VISIT_LIMIT && done.values().sum::<i64>() > visits.len() as i64
                 }) {
-                    trimmed += 1;
+                    *trimmed += 1;
                 }
                 let edges: BTreeMap<i64, BTreeMap<i64, usize>> = serde_json::from_value(r.get(3))?;
                 let open: Vec<(i64, usize, Option<i64>)> = serde_json::from_value(r.get(4))?;
-                samples += open.len() + done.len() + visits.len() + edges.values().map(BTreeMap::len).sum::<usize>();
-                if samples > 250_000 {
+                // Bound retained data, not counters discarded after this batch.
+                *samples += open.len() + visits.len();
+                if visible {
+                    *references += open.len() + done.len() + visits.len() + edges.values().map(BTreeMap::len).sum::<usize>();
+                }
+                if *samples > 500_000 || *references > 250_000 {
                     return Err(narrow());
                 }
                 for (node, n, since) in open {
                     let step = steps.entry((m.clone(), node)).or_default();
-                    step.open.add(*i, n);
+                    step.open.add(*i, n, visible);
                     *done.entry(node).or_default() += n as i64;
                     if let Some(ms) = since {
                         step.ages.push(now.saturating_sub(ms).max(0) as f64 / 1000.);
-                        step.aged.push(*i);
+                        if visible { step.aged.push(*i) }
                     }
                 }
                 for (node, n) in done {
                     let step = steps.entry((m.clone(), node)).or_default();
-                    step.runs.insert(*i);
+                    batch.done.insert((*i, node));
+                    if visible { step.runs.insert(*i); }
                     step.count += n;
                     if n > 1 {
-                        step.loops.push(*i);
+                        step.loops.add(*i, 1, visible);
                         step.extra += n - 1;
                     }
                 }
                 for (node, ms, wait) in visits {
-                    steps.entry((m.clone(), node)).or_default().sample(*i, ms as f64 / 1000., wait as f64 / 1000.);
+                    batch.timed.insert((*i, node));
+                    steps.entry((m.clone(), node)).or_default().sample(*i, ms as f64 / 1000., wait as f64 / 1000., visible);
                 }
                 for (from, targets) in edges {
                     for (to, n) in targets {
-                        paths.entry((m.clone(), from, to)).or_default().add(*i, n);
+                        paths.entry((m.clone(), from, to)).or_default().add(*i, n, visible);
                     }
                 }
                 if steps.len() + paths.len() > MAX_GROUPS {
@@ -375,7 +417,7 @@ fn history(h: &PHost, ids: &[String], index: &Index, live: &[i64], archived: &[i
             }
         }
     }
-    Ok((steps, paths, trimmed))
+    Ok(())
 }
 
 #[derive(Default)]
@@ -387,21 +429,22 @@ struct TaskTotals {
 
 impl TaskTotals {
     // A task may contribute several assignment rows. Its ID can recur in a different archive.
-    fn first(&mut self, run: usize, task: i64, overdue: bool) -> bool {
+    fn first(&mut self, run: usize, task: i64, overdue: bool, visible: bool) -> bool {
         if !self.seen.insert((run, task)) {
             return false;
         }
-        self.all.add(run, 1);
+        self.all.add(run, 1, visible);
         if overdue {
-            self.late.add(run, 1);
+            self.late.add(run, 1, visible);
         }
         true
     }
 }
 
-fn assignments(h: &PHost, live: &[i64], archived: &[i64], index: &Index, steps: &mut Steps, managed: &[&str], drill: &Drill) -> Result<(Vec<J>, Count, Count)> {
-    let mut people = BTreeMap::<(String, String), (Count, Count, Count)>::new();
-    let mut tasks = TaskTotals::default();
+fn assignments(h: &PHost, batch: &Batch, managed: &[&str], totals: &mut Totals, drill: &Drill) -> Result<()> {
+    let index = &batch.index;
+    let Totals { tasks, people, steps, .. } = totals;
+    tasks.seen.clear();
     let mut fallback = BTreeMap::<(i64, i64), Vec<f64>>::new();
     let assignments = h.c.borrow_mut().query(
         "select t.id,t.process,t.node,t.status,
@@ -410,33 +453,35 @@ fn assignments(h: &PHost, live: &[i64], archived: &[i64], index: &Index, steps: 
         from pp_task t left join pp_task_assignee a on a.task=t.id where t.process=any($1)
         union all select task,process,null,'closed',false,kind,id,null from pp_archive_assignment
         where process=any($2) limit 50001",
-        &[&live, &archived],
+        &[&batch.live, &batch.archived],
     )?;
-    if assignments.len() > 50000 {
+    totals.assignments += assignments.len();
+    if totals.assignments > 50000 {
         return Err(narrow());
     }
     for r in assignments {
         let (i, m) = &index[&r.get::<_, i64>(1)];
+        let visible = drill.0[*i].is_some();
         let status: &str = r.get(3);
         let overdue: bool = r.get(4);
         let kind: &str = r.get(5);
         if kind == "group" || managed.contains(&m.0.as_str()) {
             let (all, open, due) = people.entry((kind.to_owned(), r.get(6))).or_default();
-            all.add(*i, 1);
+            all.add(*i, 1, visible);
             if matches!(status, "assigned" | "accepted") {
-                open.add(*i, 1);
+                open.add(*i, 1, visible);
             }
             if overdue {
-                due.add(*i, 1);
+                due.add(*i, 1, visible);
             }
             if people.len() > MAX_GROUPS {
                 return Err(narrow());
             }
         }
-        if tasks.first(*i, r.get(0), overdue) {
+        if tasks.first(*i, r.get(0), overdue, visible) {
             if let Some(sec) = r.get::<_, Option<f64>>(7).filter(|_| status == "completed") {
                 let node = r.get::<_, i64>(2);
-                if !steps.get(&(m.clone(), node)).is_some_and(|s| s.timed.contains(i)) {
+                if !batch.timed.contains(&(*i, node)) {
                     fallback.entry((r.get(1), node)).or_default().push(sec.max(0.));
                 }
             }
@@ -446,25 +491,33 @@ fn assignments(h: &PHost, live: &[i64], archived: &[i64], index: &Index, steps: 
     for ((pid, node), seconds) in fallback {
         let (i, model) = index[&pid].clone();
         let step = steps.entry((model, node)).or_default();
-        if step.runs.insert(i) {
+        let visible = drill.0[i].is_some();
+        if !batch.done.contains(&(i, node)) {
+            if visible { step.runs.insert(i); }
             step.count += seconds.len() as i64;
             if seconds.len() > 1 {
-                step.loops.push(i);
+                step.loops.add(i, 1, visible);
                 step.extra += seconds.len() as i64 - 1;
             }
         }
         for sec in seconds {
-            step.sample(i, sec, sec);
+            step.sample(i, sec, sec, visible);
         }
     }
-    let owners: Vec<_> = people
+    if steps.len() + totals.paths.len() + people.len() > MAX_GROUPS {
+        return Err(narrow());
+    }
+    Ok(())
+}
+
+fn owners(h: &PHost, people: People, drill: &Drill) -> Vec<J> {
+    people
         .into_iter()
         .map(|((kind, id), (a, b, c))| {
             let name = if kind == "group" { h.reg.get(&id).filter(|g| g.kind == "group").map(|g| g.name.clone()) } else { None };
             json!({"kind":kind,"id":id,"name":name.unwrap_or(id),"all":a.value(drill),"open":b.value(drill),"overdue":c.value(drill)})
         })
-        .collect();
-    Ok((owners, tasks.all, tasks.late))
+        .collect()
 }
 
 type Names = BTreeMap<Version, HashMap<i64, String>>;
@@ -516,7 +569,7 @@ fn step_names(h: &PHost, models: &HashMap<String, Obj>, steps: &Steps, paths: &P
 
 fn rank(names: &Names, steps: Steps, paths: Paths, drill: &Drill) -> (Vec<J>, Vec<J>) {
     let mut ranked: Vec<_> = steps.into_iter().map(|((m,node),mut s)| json!({
-        "model":m.0,"version":m.1,"node":node,"name":names[&m][&node],"runs":drill.refs(&s.runs),"count":s.count,"loopCount":s.loops.len(),"loops":drill.refs(&s.loops),"extra":s.extra,
+        "model":m.0,"version":m.1,"node":node,"name":names[&m][&node],"runs":drill.refs(&s.runs),"count":s.count,"loopCount":s.loops.n,"loops":drill.refs(&s.loops.runs),"extra":s.extra,
         "open":s.open.value(drill),"age":stats(&mut s.ages),"aged":drill.refs(&s.aged),"timed":drill.refs(&s.timed),"duration":stats(&mut s.elapsed),"wait":stats(&mut s.waits)
     })).collect();
     let mean = |s: &J| s["duration"]["mean"].as_f64().unwrap_or(-1.);
@@ -541,7 +594,7 @@ mod tests {
             let key = ("model".to_owned(), i as i32 + 1);
             names.insert(key.clone(), HashMap::from([(1, label.into()), (2, "Done".into())]));
             steps.entry((key.clone(), 1)).or_default().runs.insert(i);
-            paths.entry((key, 1, 2)).or_default().add(i, 1);
+            paths.entry((key, 1, 2)).or_default().add(i, 1, true);
         }
         let (rows, edges) = rank(&names, steps, paths, &Drill(vec![Some(0), Some(1)]));
         assert_eq!(rows[0]["name"], "Review");
@@ -554,10 +607,10 @@ mod tests {
     #[test]
     fn shared_tasks_count_once_per_process_across_live_and_archived_history() {
         let mut tasks = TaskTotals::default();
-        assert!(tasks.first(0, 7, true));
-        assert!(!tasks.first(0, 7, true));
-        assert!(tasks.first(1, 7, false));
-        assert!(tasks.first(1, 8, false));
+        assert!(tasks.first(0, 7, true, false));
+        assert!(!tasks.first(0, 7, true, false));
+        assert!(tasks.first(1, 7, false, true));
+        assert!(tasks.first(1, 8, false, true));
         let drill = Drill(vec![None, Some(0)]);
         assert_eq!(tasks.all.value(&drill), json!({"count":3,"runs":[0]}));
         assert_eq!(tasks.late.value(&drill), json!({"count":1,"runs":[]}));

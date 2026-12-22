@@ -341,7 +341,8 @@ def exercise_insights(adm, viewer, user, ai, sql, sql_one):
     assert sql(f"""delete from pp_process_archive where id=-326; delete from pp_process where id between -325 and -321;
         insert into pp_process(id,model,model_version,name,status,initiator,pvs,state,started_at)
         select -40000-i,'{m}',1,'','active','admin','{{}}','{{}}','2031-02-01 00:00Z' from generate_series(1,5001) i""")
-    eq("never silently truncate big reports",report()[0],413)
+    big_ = report()[1]
+    eq("a big report counts every run and says its details are limited",(big_["startedCount"],len(big_["runs"]),big_["detailsLimited"]),(5001,5000,True))
     assert sql("delete from pp_process where id between -45001 and -40001")
     eq("empty range",report()[1]["runs"],[])
 
@@ -7097,6 +7098,8 @@ def main():
     exercise_grid_downloads(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql_one)
     exercise_archive_pages(Client(a, key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_saved_tests(Client(a, key=dk), pr, a, dk)
+    exercise_palette(Client(a, key=dk), Client(a,"dee",passwords["dee"]), sql, sql_one)
+    exercise_large_insights(Client(a, key=dk), sql)
     exercise_insight_versions(Client(a, key=dk), sql)
     exercise_archived_timings(Client(a, key=dk), sql)
     exercise_special_repair(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
@@ -7297,6 +7300,148 @@ def exercise_record_edges(adm, dee, sql):
             result = query(f"{start},{batch}",extra)
             eq(f"empty page keeps count and offset ({start},{batch}, grouped {bool(extra)})",
                [result.get(k) for k in ("data","identifiers","totalCount","startIndex","batchSize")],[[],[],4,start,batch])
+
+def exercise_large_insights(adm, sql):
+    section("Batched process insights")
+    base = "/suite/api/studio/"
+    uid = adm("POST", base+"objects", dict(kind="processModel", name="Volume checks"))[1]["uuid"]
+    def report():
+        return adm("POST", base+"insights", {"models":[uid], "from":"2032-05-01", "to":"2032-05-01"})
+    try:
+        assert sql(f"""insert into pp_process(id,model,model_version,name,status,initiator,pvs,state,started_at,ended_at)
+            select -100000-i,'{uid}',1,'','completed','admin','{{}}',
+                '{{"done":{{"0":1,"1":2,"2":1}},"visits":[[0,0,0],[1,2000,1000],[2,0,0]],"paths":{{"0":{{"1":1}}}}}}',
+                '2032-05-01 00:00Z','2032-05-01 00:00:06Z' from generate_series(1,50000) i""")
+        c, p = report()
+        assert c == 200, str(p)[:200]
+        eq("all batches counted", (p["startedCount"], p["completedCount"], p["days"][0]["completedCount"]), (50000,50000,50000))
+        eq("cycle percentiles across batches", (p["cycle"]["n"],p["cycle"]["median"],p["cycle"]["p90"]), (50000,6,6))
+        step = p["steps"][0]
+        eq("all repeats, samples and routes", (step["count"],step["loopCount"],step["wait"]["n"],p["paths"][0]["taken"]["count"]), (100000,50000,50000,50000))
+        eq("bounded and disclosed drill", (p["detailsLimited"],len(p["runs"]),len(step["loops"])), (True,5000,5000))
+        assert sql(f"""insert into pp_process_archive(id,model,model_version,initiator,ended_at,summary)
+            values (-150001,'{uid}',1,'admin','2032-05-01 00:01Z','{{"startedAt":"2032-05-01T00:00:00Z"}}')""")
+        c, p = report()
+        check("one extra archived run exceeds the stated limit", c == 413 and "50,000" in str(p), p)
+    finally:
+        assert sql(f"delete from pp_process_archive where model='{uid}'; delete from pp_process where model='{uid}'")
+
+
+def exercise_palette(adm, designer, sql, sql_one):
+    section("Process palette services")
+    base = "/suite/api/studio/objects"
+    def create(kind, name, **fields):
+        c, r = adm("POST", base, dict(kind=kind, name=name, **fields))
+        assert c == 200, r
+        return r["uuid"]
+    def model(name, kind, **params):
+        uid = create("processModel", "Palette " + name)
+        path = base + "/" + uid
+        graph = adm("GET", path)[1]["model"]
+        graph["nodes"][0]["to"] = [dict(to=2)]
+        node = dict(id=2, kind=kind, name=name, x=140, y=120, to=[dict(to=1)],
+                    params=[dict(name=k, type="Any Type", expr=v) for k,v in params.items()])
+        if kind == "internal.17":
+            node["assignees"] = [dict(kind="user", value="admin")]
+        graph["nodes"].append(node)
+        c, r = adm("PUT", path, dict(version=1, model=graph))
+        assert c == 200, r
+        return uid
+    def start(uid, expected="completed"):
+        c, r = adm("POST", base+"/"+uid+"/start", {"inputs":{}})
+        assert c == 200, r
+        pid = r["id"]
+        data = adm("GET", "/suite/api/studio/process/"+str(pid))[1]
+        check("service "+data["name"]+" "+expected, data["status"] == expected, data)
+        return pid
+    g = create("group", "Palette team")
+    group = 'getgroupbyname("Palette team")'
+    start(model("change description", "a!editGroup", Group=group, Description='"Ready"'))
+    eq("group change persisted", adm("GET",base+"/"+g)[1]["description"], "Ready")
+    def group_xml(): return adm.raw("GET",base+"/"+g+"/xml")[1]
+    start(model("add admin", "a!addAdminsToGroup", Group=group, NewAdministrators='touser("dee")'))
+    check("added the selected administrator", b"<userUuid>dee</userUuid>" in group_xml())
+    start(model("remove admin", "a!removeGroupAdmins", Group=group, AdministratorsToRemove='touser("dee")'))
+    check("removed the selected administrator", b"<userUuid>dee</userUuid>" not in group_xml())
+    start(model("delete group", "a!deleteGroup", Group=group))
+    eq("group removed", adm("GET",base+"/"+g)[0], 404)
+
+    key = create("constant", "PAL_LIMIT", type="Integer", value=["7"])
+    update = model("set limit", "appian.system.smart-services.constant-update", Constant=json.dumps(key), NewValue="12")
+    def value(): return adm("GET",base+"/"+key)[1]["data"]["value"]
+    start(update, "paused")
+    eq("ordinary constant unchanged", value(), 7)
+    def mark_environment(uid):
+        assert sql(f"""update pp_object set xml=replace(xml,'<isEnvironmentSpecific>false','<isEnvironmentSpecific>true') where uuid='{uid}'""")
+    mark_environment(key)
+    start(update)
+    eq("environment value saved", value(), 12)
+    wrong = model("wrong type", "appian.system.smart-services.constant-update", Constant=json.dumps(key), NewValue='"13"')
+    start(wrong, "paused")
+    eq("type mismatch leaves value intact", value(), 12)
+    path = base+"/"+update
+    assert adm("PUT",path,dict(version=2,roles={"ADMIN_OWNER":{"users":["admin","dee"]}}))[0] == 200
+    c, run = designer("POST",path+"/start",{"inputs":{}})
+    assert c == 200, run
+    eq("non-admin runner blocked", adm("GET", "/suite/api/studio/process/"+str(run["id"]))[1]["status"], "paused")
+    obj = designer("GET",path)[1]
+    service = next(n for n in obj["model"]["nodes"] if n["kind"].endswith("constant-update"))
+    next(p for p in service["params"] if p["name"]=="NewValue")["expr"] = "19"
+    c, r = designer("PUT",path,dict(version=obj["version"],model=obj["model"]))
+    assert c == 200, r
+    start(update, "paused")
+    eq("admin runner cannot use a designer-published update", value(), 12)
+
+    for kind, initial, expr, expected in [("Boolean","false","true()",True), ("Text","old",'"a&b"',"a&b")]:
+        target = create("constant", "PAL_"+kind.upper(), type=kind, value=[initial])
+        mark_environment(target)
+        start(model("update "+kind, "appian.system.smart-services.constant-update", Constant=json.dumps(target), NewValue=expr))
+        eq(kind+" value round trips", adm("GET",base+"/"+target)[1]["data"]["value"], expected)
+
+    waiting = model("wait", "internal.17")
+    pid = start(waiting, "active")
+    task = sql_one(f"select id from pp_task where process={pid}")
+    finish = model("complete", "appian.system.smart-services.complete-task-2", TaskId=task)
+    start(finish)
+    eq("other process completed", sql_one(f"select status from pp_process where id={pid}"), "completed")
+    start(finish, "paused")
+    pid = start(waiting, "active")
+    start(model("no self cancel", "a!cancelProcess", ProcessId="pp!id"), "paused")
+    start(model("cancel", "a!cancelProcess", ProcessId=str(pid)))
+    eq("other process cancelled", sql_one(f"select status from pp_process where id={pid}"), "cancelled")
+    assert sql("""insert into pp_folder(id,name,created_by) values ('f-pal-a','First','admin'),('f-pal-b','Second','admin')""")
+    start(model("move folder","a!moveFolder", Folder='"f-pal-a"', DestinationFolder='"f-pal-b"'))
+    start(model("rename","a!editFolderProperties", Folder='"f-pal-a"', Name='"Filed"'))
+    eq("renamed under new parent", sql_one("select name||parent from pp_folder where id='f-pal-a'"), "Filedf-pal-b")
+    start(model("reject cycle","a!moveFolder", Folder='"f-pal-b"', DestinationFolder='"f-pal-a"'), "paused")
+    for fmt in ("Excel","CSV"):
+        start(model("report "+fmt, "a!exportProcessReportTo"+fmt, Report='"My Tasks"', SaveInFolder='"f-pal-a"', DocumentName='"Summary"'))
+    eq("both report files saved", sql_one("select count(*) from pp_document where folder='f-pal-a'"), "2")
+    doc = adm.upload("notes.txt", b"local note")
+    start(model("move upload", "internal2.movedocument", Content=json.dumps(doc), Destination='"f-pal-b"'))
+    start(model("lock upload", "internal2.lockdocument", Document=json.dumps(doc)))
+    eq("lock belongs to runner", sql_one(f"select locked_by from pp_document where id='{doc}'"), "admin")
+    start(model("unlock upload", "internal2.unlockdocument", Document=json.dumps(doc)))
+    start(model("edit upload", "papillon.edit-document-properties", Document=json.dumps(doc), Name='"Filed"'))
+    eq("new name and folder", sql_one(f"select name||folder from pp_document where id='{doc}' and locked_by is null"), "Filedf-pal-b")
+
+    fields = [dict(name="id", type="Integer", key=True), dict(name="item", type="Text")]
+    part = create("datatype", "PAL_Part", fields=fields)
+    store = create("dataStore", "Palette parts")
+    path = base+"/"+store
+    c, r = adm("PUT", path, dict(version=1, lists=dict(entities=[dict(name="parts", type=part)])))
+    assert c == 200, r
+    entity = adm("GET", path)[1]["data"]["entities"][0]["uuid"]
+    create("constant", "PAL_PARTS", type="DataStoreEntity", value=[entity+"@"+store])
+    data = 'a!entityData(entity:cons!PAL_PARTS,data:a!map(id:1,item:"lamp"))'
+    start(model("write parts", "a!writeToMultipleDataStoreEntities", ValuesToStore=data))
+    eq("stored the row", sql_one("select item from appdata.pal_part where id=1"), "lamp")
+    create("recordType", "Palette stock", table="pal_stock", fields=fields)
+    assert sql("insert into appdata.pal_stock(id,item) values (1,'lamp')")
+    start(model("sync stock", "a!syncRecords", RecordType="'recordType!Palette stock'", Identifiers="{1,2}"))
+    start(model("missing identifiers", "a!syncRecords"), "paused")
+    start(model("missing entity", "a!writeToMultipleDataStoreEntities", ValuesToStore="a!map(data: 1)"), "paused")
+
 
 if __name__ == "__main__":
     name = f"papillon-e2e-{os.getpid()}"

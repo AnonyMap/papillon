@@ -248,11 +248,11 @@ export async function monitor(app) {
         h('div', { class: 'row' }, btn('Previous', () => load(page - 1, term), 'small', { disabled: !page }),
           'Page ' + (page + 1), btn('Next', () => load(page + 1, term), 'small', { disabled: !data.archiveMore })),
         table(['Process', 'Process Model', 'Version', 'Ended', ''], data.archives.map(p => [
-          p.name, p.modelName, String(p.version), when(p.endedAt), h('div', { class: 'row tight' }, btn('View summary', async () => {
+          p.name, p.modelName, String(p.version), when(p.endedAt), h('div', { class: 'row tight' }, btn('View summary', async e => {
+            const opener = e.currentTarget;
             const x = await api('GET', 'studio/archive/' + p.id);
-            dialog(x.name, [h('p', {}, `Process ${p.id}, ${x.status}. Started ${when(x.startedAt)}. Ended ${when(p.endedAt)}.`),
-              h('h3', {}, 'History'), table(['Step', 'Result', 'Details'], x.history.map(row => row.map(String))),
-              h('h3', {}, 'Process variables'), h('pre', { class: 'out' }, JSON.stringify(x.variables, null, 2))], [], 'big');
+            processDetails(opener, x, [h('p', {}, `Process ${p.id}, ${x.status}. Started ${when(x.startedAt)}. Ended ${when(x.endedAt)}.`)],
+              'History', ['Step', 'Result', 'Details'], x.history.map(row => row.map(String)));
           }, 'small'), admin() && btn('Delete', async () => {
             if (!await confirmBox('Delete archived process?', `Permanently delete the summary for ${p.name} (process ${p.id})? This can’t be undone.`, 'Delete')) return;
             await api('DELETE', 'studio/archive/' + p.id);
@@ -266,13 +266,45 @@ export async function monitor(app) {
       else load(0, '').catch(e => toast(e.message, true));
       d.archives = null;
     },
-    activity: () => fill(box, table(['Process', 'Process Model', 'Status', 'Tasks', 'Started', 'Ended', ''], d.processes.map(p => [p.name ?? h('span', { class: 'muted' }, `Process ${p.id}`), objLink({ uuid: p.model, kind: 'processModel', name: p.modelName }, id), p.stuck ? h('div', {}, h('strong', { class: 'down' }, 'Stuck'), h('div', {}, p.stuck)) : h('span', { class: ST[p.status]?.[0] }, ST[p.status]?.[1] || p.status), p.tasks || '–', `${when(p.startedAt)} by ${p.by}`, when(p.endedAt), h('div', { class: 'row tight' }, p.open && btn('View Details', () => processBox(p), 'small'), p.repair && repairButton(p, () => go(location.pathname, true)), admin() && upgradeButton(p, () => go(location.pathname, true)), admin() && p.status === 'paused' && btn('Try Again', async () => { await api('POST', `admin/processes/${p.id}/retry`); go(location.pathname, true); }, 'small'), admin() && ['active', 'paused'].includes(p.status) && btn('Cancel', async () => { if (!await confirmBox('Cancel this process?', 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/cancel`); go(location.pathname, true); }, 'small'))]), 'No process has run yet.')),
+    activity: () => fill(box, table(['Process', 'Process Model', 'Status', 'Tasks', 'Started', 'Ended', ''], d.processes.map(p => [p.name ?? h('span', { class: 'muted' }, `Process ${p.id}`), objLink({ uuid: p.model, kind: 'processModel', name: p.modelName }, id), p.stuck ? h('div', {}, h('strong', { class: 'down' }, 'Stuck'), h('div', {}, p.stuck)) : h('span', { class: ST[p.status]?.[0] }, ST[p.status]?.[1] || p.status), p.tasks || '–', `${when(p.startedAt)} by ${p.by}`, when(p.endedAt), h('div', { class: 'row tight' }, p.open && btn('View Details', e => processBox(p, e.currentTarget), 'small'), p.repair && repairButton(p, () => go(location.pathname, true)), admin() && upgradeButton(p, () => go(location.pathname, true)), admin() && p.status === 'paused' && btn('Try Again', async () => { await api('POST', `admin/processes/${p.id}/retry`); go(location.pathname, true); }, 'small'), admin() && ['active', 'paused'].includes(p.status) && btn('Cancel', async () => { if (!await confirmBox('Cancel this process?', 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/cancel`); go(location.pathname, true); }, 'small'))]), 'No process has run yet.')),
     models: () => fill(box, table(['Process Model', 'Active', 'Stopped', 'Completed', 'Cancelled', 'Average Time', 'Last Started'], d.models.map(x => [h('span', { class: 'nm' }, kindIcon('processModel'), objLink(x, id)), x.runs.active, h('span', { class: x.runs.paused ? 'down' : '' }, x.runs.paused), x.runs.completed, x.runs.cancelled, secs(x.runs.seconds), x.runs.last ? when(x.runs.last) : 'Never']), 'There are no process models.')),
     records: () => fill(box, h('p', { class: 'muted sub' }, 'Row counts are PostgreSQL’s own estimates. Papillon reads tables directly, so there is nothing to sync.'), table(['Record Type', 'Table', 'Rows', 'Size'], d.records.map(r => [h('span', { class: 'nm' }, kindIcon('recordType'), objLink(r, id)), h('code', {}, r.table || '–'), r.rows == null ? h('span', { class: 'down' }, 'No table') : r.rows.toLocaleString(), bytes(r.bytes)]), 'There are no record types.')),
   }, show = k => { if (k === 'insights') return go('/suite/design/' + (id ? 'app/' + enc(id) + '/' : '') + 'insights'); if (!PAGES[k]) k = 'health'; sessionStorage.setItem('pp-monitor', k); fill(bar, tabBar([['health', 'gauge', 'Health Dashboard'], ['activity', 'list', 'Process Activity'], ['insights', 'gauge', insightsTitle()], ['archives', 'drawer', 'Archived Processes'], ['models', 'flow', 'Process Model Metrics'], ['records', 'drawer', 'Record Types'], ['timings', 'gauge', 'Response Times']], k, show)); PAGES[k](); }, draw = () => PAGES.health();
   frame({ ...shared(app), on: 'monitor', full: true, body: h('div', { class: 'dz-build' }, bar, h('div', { class: 'dz-scroll' }, box)) }); show(stored);
 }
-async function processBox(p) { const x = await api('GET', 'studio/process/' + p.id); dialog(x.name, [h('p', { class: 'muted' }, `Process ${p.id}, ${x.status}`), x.status === 'active' && p.stuck && h('p', { class: 'down' }, p.stuck), h('h3', { class: 'menu-h' }, 'Steps so far'), table(['Step', 'Result'], (x.state.log || []).map(l => [String(l[2]).split(':')[0], l[1] === 'error' ? h('span', { class: 'down' }, String(l[2])) : l[1]])), h('h3', { class: 'menu-h' }, 'Process variables'), h('pre', { class: 'out' }, JSON.stringify(x.variables, null, 2))], [], 'big'); }
+function processDetails(opener, x, summary, label, columns, rows) {
+  const history = table(columns, rows);
+  const region = (el, name) => {
+    el.tabIndex = 0;
+    el.setAttribute('role', 'region');
+    el.setAttribute('aria-label', name);
+    Object.assign(el.style, { maxHeight: '32vh', overflow: 'auto', overflowWrap: 'anywhere', scrollMarginTop: '20vh' });
+    return el;
+  };
+  if (rows.length) {
+    region(history, label);
+    history.querySelector('table').style.tableLayout = 'fixed';
+    for (const th of history.querySelectorAll('th')) th.style.whiteSpace = 'normal';
+  }
+  const vars = 'Process variables';
+  const { el } = dialog(x.name, [summary, h('h3', { class: 'menu-h' }, label), history,
+    h('h3', { class: 'menu-h' }, vars), region(h('pre', { class: 'out' }, JSON.stringify(x.variables, null, 2)), vars)], [], 'big');
+  // act() disables the opener during the request, so native focus return misses it.
+  el.addEventListener('close', () => opener.focus(), { once: true });
+  el.style.overflowWrap = 'anywhere';
+  const title = el.querySelector('header h2');
+  Object.assign(title.style, { minWidth: '0', maxHeight: '15vh', overflow: 'auto' });
+  if (title.scrollHeight > title.clientHeight) title.tabIndex = 0;
+}
+
+async function processBox(p, opener) {
+  const x = await api('GET', 'studio/process/' + p.id);
+  processDetails(opener, x, [h('p', { class: 'muted' }, `Process ${p.id}, ${x.status}`),
+    x.status === 'active' && p.stuck && h('p', { class: 'down' }, p.stuck)],
+    'Steps so far', ['Step', 'Result'], (x.state.log || []).map(l => [
+      String(l[2]).split(':')[0], l[1] === 'error' ? h('span', { class: 'down' }, String(l[2])) : l[1]
+    ]));
+}
 
 // ---- Tags and deleted objects ----
 
