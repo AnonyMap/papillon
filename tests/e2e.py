@@ -3274,7 +3274,7 @@ def main():
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "rule", "name": "PRO_Twice", "app": app, "expression": "1"}); assert c == 200, r
     twice = r["uuid"]; eq("a first promotion", send_package(twice)["status"], "COMPLETED")
     o = adm("GET", f"/suite/api/studio/objects/{twice}")[1]
-    c, r = adm("PUT", f"/suite/api/studio/objects/{twice}", {"version": o["version"], "expression": "2"}); assert c == 200, r
+    c, r = adm("PUT", f"/suite/api/studio/objects/{twice}", {"version": o["version"], "change": {"expression": "2"}}); assert c == 200, r
     eq("a second promotion of an edited object", (send_package(twice)["status"], sql_one_prod(f"select xml like '%>2<%' or data::text like '%\"2\"%' from pp_object where uuid='{twice}'")), ("COMPLETED", "t"))
     d = send_package(lim_); check("a value set for this environment survives an import without a customization file", d["status"] == "COMPLETED" and "901" in json.dumps(there(lim_)["data"]["value"]), (d, there(lim_)["data"]))
     d = send_package(twice, custom=f"content.{lim_}.VALUE=5\n"); check("a customization line for nothing in the package is a warning", d["status"] == "COMPLETED" and lim_ in d["log"], d)
