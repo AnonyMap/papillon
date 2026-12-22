@@ -2501,6 +2501,8 @@ def main():
         i = mac[-1] & 15
         return "%06d" % ((int.from_bytes(mac[i:i+4], "big") & 0x7fffffff) % 1000000)
     eq("wrong code", otp(code="wrong")[0], 401)
+    # The code of the step before is used on purpose, so don't start just before a step ends
+    if time.time() % 30 > 24: time.sleep(31 - time.time() % 30)
     now = int(time.time())//30
     status, enrolled = otp(code=digits(now-1))
     check("confirm on another node", status == 200 and len(enrolled["recovery"]) == 8, status)
