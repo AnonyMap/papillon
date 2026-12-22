@@ -1,7 +1,7 @@
 import { term } from './terms.js';
 // Where people use apps: home, sites, records, tasks and start forms.
-import { where, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
-import { plain, runScreen, eventHistory } from './render.js';
+import { visit, where, listTable, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { plain, runScreen, historyPages, downloads } from './render.js';
 
 let live = null;
 const enc = encodeURIComponent;
@@ -17,15 +17,30 @@ export async function open(seg) {
   if (a === 'records' && r[0]) return lone({ kind: 'recordList', type: r[0] }, 'home', 'Done');
   return home();
 }
-const taskList = t => t.length ? h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['Task', 'From', 'Waiting since', ...(t.some(x => x.deadline) ? ['Due'] : [])].map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, t.map(x => h('tr', {}, h('td', {}, link('/papillon/suite/tasks/' + x.id, x.name)), h('td', {}, x.process), h('td', {}, ago(x.at)), t.some(y => y.deadline) && h('td', {}, x.deadline ? h('span', { class: new Date(x.deadline) < new Date() ? 'overdue' : '', title: new Date(x.deadline).toLocaleString(undefined, { timeZone: timeZone() }) }, new Date(x.deadline) < new Date() ? 'Overdue' : new Date(x.deadline).toLocaleString(undefined, { timeZone: timeZone(), dateStyle: 'medium', timeStyle: 'short' })) : '–')))))) : h('p', { class: 'muted' }, 'Nothing is waiting for you.');
+function taskList(tasks) {
+  const due = tasks.some(x => x.deadline);
+  const deadline = x => {
+    if (!x) return '–';
+    const date = new Date(x), late = date < new Date(), title = date.toLocaleString(undefined, { timeZone: timeZone() });
+    return h('time', { datetime: x, class: late ? 'overdue' : '', title }, (late ? 'Overdue · ' : '') +
+      date.toLocaleString(undefined, { timeZone: timeZone(), dateStyle: 'medium', timeStyle: 'short' }));
+  };
+  return listTable(['Task', 'From', 'Waiting since', ...(due ? ['Due'] : [])], tasks.map(x => [
+    [link('/papillon/suite/tasks/' + x.id, x.name), x.priority === 1 ? null : h('span', { class: 'badge' + (x.priority === 0 ? ' warn' : ''), style: { marginLeft: '8px' } }, x.priority === 0 ? 'High priority' : 'Low priority')],
+    x.process, ago(x.at), ...(due ? [deadline(x.deadline)] : [])
+  ]), 'Nothing is waiting for you.');
+}
 function processAlerts(d) {
   return (d.processAlerts || []).map(a => h('div', { class: 'row block' }, h('strong', {}, a.message),
     btn('Dismiss', async ev => { const row = ev.currentTarget.closest('.block'); await api('POST', 'process-alerts/' + a.id + '/dismiss', {}); row.remove(); }, 'small')));
 }
 async function home() {
-  const d = await api('GET', 'home');
+  const here = visit(), d = await api('GET', 'home');
+  here();
   shell('home', [h('div', { class: 'head' }, h('h1', {}, 'Home')),
     processAlerts(d),
+    (d.replyAlerts || []).map(a => h('div', { class: 'row block' }, h('strong', {}, a.actor + ' replied in event history'), h('span', {}, a.comment),
+      btn('Dismiss', async ev => { const row = ev.currentTarget.closest('.block'); await api('POST', 'reply-alerts/' + a.id + '/dismiss', {}); row.remove(); }, 'small'))),
     d.mentions.map(m => h('div', { class: 'row block' }, link('/papillon/suite/news?entry=' + m.entry, 'You were mentioned in ' + m.feed),
       btn('Dismiss', async ev => { await api('POST', 'mentions/' + m.id + '/dismiss', {}); ev.target.closest('.block').remove(); }, 'small'))),
     h('section', { class: 'block' }, h('h2', {}, `Your tasks${d.tasks.length ? ` (${d.tasks.length})` : ''}`), taskList(d.tasks)),
@@ -101,24 +116,35 @@ async function news(record = null, panel = null) {
   const prompt = h('p', { class: 'muted', hidden: true }, 'Choose a feed to write a post.');
   const message = h('textarea', { rows: 3, maxlength: 10000, placeholder: 'Write a post. Mention someone with @username', 'aria-label': 'New post' });
   const send = h('button', { class: 'btn primary', type: 'submit' }, 'Post');
+  const posts = new Map();
   const composer = h('form', { class: 'block', hidden: true, onsubmit: async ev => {
     ev.preventDefault();
     if (!feed || !message.value.trim() || send.disabled) return;
-    send.disabled = true;
+    send.disabled = message.readOnly = pickF.disabled = true;
     try {
       await api('POST', 'news', { feed, message: message.value, tags: record ? [{ recordType: record.type, identifier: record.id }] : [] });
-      message.value = '';
+      posts.delete(feed); message.value = '';
       await load(true);
-    } catch (e) { toast(e.message, true); } finally { send.disabled = false; }
+    } catch (e) { toast(e.message, true); } finally { send.disabled = message.readOnly = pickF.disabled = false; }
   } }, message, send);
   const pickF = h('select', { 'aria-label': 'Feed' }), list = h('div', { class: 'news' }), more = h('div', {});
   let feed = record ? '' : query.get('feed') || '', last = null, revision = 0;
-  const entry = e => { const c = h('textarea', { rows: 1, placeholder: 'Write a comment', 'aria-label': 'Comment on this entry' });
-    return h('article', { class: 'block entry' }, h('div', { class: 'row muted' }, h('strong', {}, e.author), h('span', {}, '·'), h('span', {}, e.feed), h('span', { class: 'grow' }), h('time', { datetime: e.at, title: new Date(e.at).toLocaleString(undefined, { timeZone: timeZone() }) }, ago(e.at))),
+  const drafts = new Map();
+  const entry = e => { const c = h('textarea', { rows: 1, value: drafts.get(e.id) || '', oninput: () => drafts.set(e.id, c.value), placeholder: 'Write a comment', 'aria-label': 'Comment on this entry' });
+    return h('article', { class: 'block entry', tabindex: -1 }, h('div', { class: 'row muted' }, h('strong', {}, e.author), h('span', {}, '·'), h('span', {}, e.feed), h('span', { class: 'grow' }), h('time', { datetime: e.at, title: new Date(e.at).toLocaleString(undefined, { timeZone: timeZone() }) }, ago(e.at))),
       h('p', { class: 'msg' }, e.message),
       e.tags.map(t => link('/papillon/suite/records/' + enc(t.recordType) + '/' + enc(t.identifier), 'Record ' + t.identifier)),
       e.comments.length > 0 && h('ul', { class: 'comments' }, e.comments.map(x => h('li', {}, h('strong', {}, x.author), ' ', x.message, ' ', h('span', { class: 'muted' }, ago(x.at))))),
-      h('form', { class: 'row', onsubmit: async ev => { ev.preventDefault(); if (!c.value.trim()) return; try { await api('POST', `news/${e.id}/comments`, { message: c.value }); toast('Comment added'); await load(true); } catch (x) { toast(x.message, true); } } }, c, h('button', { type: 'submit', class: 'btn small' }, 'Comment'))); };
+      h('form', { class: 'row', onsubmit: async ev => {
+        ev.preventDefault();
+        if (!c.value.trim() || c.readOnly) return;
+        c.readOnly = true;
+        try {
+          await api('POST', `news/${e.id}/comments`, { message: c.value });
+          drafts.delete(e.id); c.value = ''; toast('Comment added'); await load(true);
+        } catch (x) { toast(x.message, true); } finally { c.readOnly = false; }
+      } }, c, h('button', { type: 'submit', class: 'btn small' }, 'Comment')));
+  };
   const load = async (fresh) => {
     if (fresh) last = null;
     const current = ++revision;
@@ -126,34 +152,53 @@ async function news(record = null, panel = null) {
     if (revision !== current) return;
     prompt.hidden = !!feed || !d.feeds.length;
     composer.hidden = !feed || !d.feeds.some(f => f.uuid === feed);
+    pickF.disabled = send.disabled || !d.feeds.length;
     if (!last) fill(pickF, h('option', { value: '' }, 'All feeds'), d.feeds.map(f => h('option', { value: f.uuid, selected: f.uuid === feed }, f.name)));
     const items = d.entries.map(entry);
     if (fresh || !last) fill(list, items.length ? items : h('p', { class: 'muted' }, 'No posts here.')); else list.append(...items);
+    if (!fresh && more.contains(document.activeElement)) (items[0] || list.lastElementChild)?.focus();
     last = d.next; fill(more, d.more && btn('Show older', () => load(false), 'small'));
   };
-  pickF.onchange = () => { feed = pickF.value; if (!record) history.replaceState({}, '', '/papillon/suite/news' + (feed ? '?feed=' + enc(feed) : '')); load(true); };
+  pickF.onchange = async () => {
+    posts.set(feed, message.value);
+    feed = pickF.value;
+    message.value = posts.get(feed) || '';
+    composer.hidden = true;
+    fill(more); fill(list);
+    if (!record) history.replaceState({}, '', '/papillon/suite/news' + (feed ? '?feed=' + enc(feed) : ''));
+    try { await load(true); } catch (e) { toast(e.message, true); }
+  };
   const body = [h('div', { class: 'head row' }, h(record ? 'h2' : 'h1', { class: 'grow' }, 'News'), target ? link('/papillon/suite/news', 'All news') : pickF), !target && prompt, !target && composer, list, more];
   if (panel) fill(panel, body); else shell('news', body, 'News');
   await load(true);
 }
 /** Links inside a screen, relative to the site it runs in. */
 const nav = (base, extra = {}) => ({ to: go, recordPath: (t, id) => `${base}/record/${enc(t ?? '')}/${enc(id ?? '')}`.replace('/papillon/suite/records/record/', '/papillon/suite/records/'), ...extra });
+function listDownloads(o) {
+  return o.record && downloads('/papillon/suite/api/records/' + enc(o.record.type) + '/export?screen=' + enc(o.screen));
+}
 async function lone(src, active, done) {
   const box = h('div', { class: 'screen' });
-  const o = await api('POST', 'screen', src);
+  const here = visit(), o = await api('POST', 'screen', src);
+  here();
   const change = async (action, username) => {
-    await api('POST', 'tasks/' + src.id + '/' + action, { username });
+    try { await api('POST', 'tasks/' + src.id + '/' + action, { username }); }
+    catch (e) {
+      if (e.code !== 409 && !/isn.t assigned to you/.test(e.message)) throw e;
+      dialog('Task changed', [h('p', {}, e.message), h('p', {}, 'Copy any unsaved entries, then return Home and check your tasks.')]);
+      return false;
+    }
     go(action === 'accept' ? location.pathname : '/papillon/suite/', true);
   };
   const reassign = () => {
     const user = h('input', { autofocus: true });
-    dialog('Reassign task', h('label', {}, 'Username', user), [['Cancel', () => {}], ['Reassign', () => change('reassign', user.value), 'primary']]);
+    dialog('Reassign task', [h('label', {}, 'Username', user), o.task.pool && h('p', { class: 'muted' }, 'Choose someone this task was first given to, also through a group.')], [['Cancel', () => {}], ['Reassign', () => change('reassign', user.value), 'primary']]);
   };
   const actions = src.kind === 'recordList' ? actionBar(o.record?.actions, { recordType: src.type }, () => go(location.pathname, true)) : o.task && h('div', { class: 'head' }, h('h1', {}, o.title),
     o.task.shared && btn('Accept task', () => change('accept')),
     o.task.reassign && btn('Reassign', reassign),
-    o.task.return && btn('Return to group', () => change('return')));
-  shell(active, [actions, box], o.title);
+    o.task.return && btn(o.task.returnAll ? 'Return to everyone' : 'Return to group', () => change('return')));
+  shell(active, [src.kind === 'recordList' ? h('div', { class: 'btn-row' }, actions, listDownloads(o)) : actions, box], o.title);
   live = runScreen(box, o, { go: nav('/papillon/suite/records'), done: next => { toast(done); go(next ? '/papillon/suite/tasks/' + next : '/papillon/suite/'); } });
 }
 function actionBar(list, src, after) {
@@ -165,11 +210,12 @@ function actionBar(list, src, after) {
 }
 async function record([type, id, view], base) {
   const b = base || '/papillon/suite/records', key = type !== 'papillon-user' && /^\d+$/.test(id) ? +id : id, box = h('div', { class: 'screen' });
-  const o = await api('POST', 'screen', { kind: 'record', type, id: key, view });
+  const left = visit(), o = await api('POST', 'screen', { kind: 'record', type, id: key, view });
+  left();
   const vs = o.record.views, here = `${base ? base + '/record' : b}/${enc(type)}/${enc(id)}`;
   const history = h('section', {}), update = record => {
     history.hidden = !record.history;
-    fill(history, record.history && h('h2', {}, 'History'), record.history && eventHistory(record.history));
+    fill(history, record.history && h('h2', {}, 'History'), record.history && historyPages({ events: record.history, more: record.more }, page => screen.history('', page)));
   };
   update(o.record);
   const panel = h('div', {}), discussion = h('details', { ontoggle: () => {
@@ -178,9 +224,18 @@ async function record([type, id, view], base) {
   const { hex, dark } = brand(), color = hex(o.record.headerColor);
   const style = color ? { backgroundColor: color, padding: '1rem', color: dark(color) ? '#fff' : '#111' } : {};
   const body = [h('div', { class: 'head', style }, h('h1', { style: { color: 'inherit' } }, o.title), actionBar(o.record.actions, { recordType: type, id: key }, result => go(result.recordGone ? (base || b + '/' + enc(type)) : location.pathname, true))),
-    vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history, type !== 'papillon-user' && discussion];
+    vs.length > 1 && h('div', { class: 'tabs record-views' }, h('div', { role: 'tablist', 'aria-label': 'Record views', onkeydown: e => {
+      const i = [...e.currentTarget.children].indexOf(e.target);
+      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: vs.length - 1 }[e.key];
+      if (next == null) return;
+      e.preventDefault();
+      e.target.tabIndex = -1;
+      const tab = e.currentTarget.children[(next + vs.length) % vs.length];
+      tab.tabIndex = 0; tab.focus();
+    } }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', tabindex: (view ? v.url === view : !i) ? 0 : -1, 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history, type !== 'papillon-user' && discussion];
   if (!base) shell('home', body, o.title);
-  live = runScreen(box, o, { go: nav(b), record: update, done: () => {} });
+  const screen = runScreen(box, o, { go: nav(b), record: update, done: () => {} });
+  live = screen;
   return { body, title: o.title };
 }
 /**
@@ -214,8 +269,9 @@ export function siteFrame(s, o, body) {
 }
 const fill2 = (e, ...k) => e.replaceChildren(...k.flat().filter(Boolean));
 async function site([stub, ...r]) {
-  const s = await api('GET', 'site/' + enc(stub)), base = '/papillon/suite/sites/' + enc(stub), leaves = pages => pages.flatMap(p => p.children ? leaves(p.children) : [p]);
+  const here = visit(), s = await api('GET', 'site/' + enc(stub)), base = '/papillon/suite/sites/' + enc(stub), leaves = pages => pages.flatMap(p => p.children ? leaves(p.children) : [p]);
   const flat = leaves(s.pages), all = flat.concat(s.unlisted || []), me = all.find(p => p.url === r[1]);
+  here();
   if (r[0] !== 'page' && flat[0]) return go(`${base}/page/${enc(flat[0].url)}`, true);
   const page = r[0] === 'page' ? r[1] : null; let body, title = s.name;
   const at = `${base}/page/${enc(page ?? '')}`;
@@ -224,10 +280,10 @@ async function site([stub, ...r]) {
   else if (r[2] === 'record') ({ body, title } = await record(r.slice(3), at));
   else {
     const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'page', site: stub, page, params: Object.fromEntries(new URLSearchParams(location.search)) });
+    here();
     title = o.title;
     const bar = o.record && actionBar(o.record.actions, { recordType: o.record.type }, () => go(at, true));
-    const download = o.record && h('a', { class: 'btn', download: '', href: '/papillon/suite/api/records/' + enc(o.record.type) + '/export?screen=' + enc(o.screen) }, icon('download'), 'Export CSV');
-    body = [o.record && h('div', { class: 'head' }, h('h1', {}, o.title), bar, download), box];
+    body = [o.record && h('div', { class: 'head' }, h('h1', {}, o.title), bar, listDownloads(o)), box];
     live = runScreen(box, o, { go: nav(at, { page: n => { const p = all.find(x => x.name === n || x.url === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), chain: t => { document.title = `${t} · ${s.name}`; }, done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
   }
   const b = brand(s.style), tasks = async () => { const d = await api('GET', 'home'); dialog('Tasks', [processAlerts(d), taskList(d.tasks)], [], 'mid'); };

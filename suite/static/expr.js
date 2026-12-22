@@ -11,7 +11,7 @@ export const allNames = () => nameCache ??= api('GET', 'studio/names').catch(e =
 export const forgetNames = () => { nameCache = null; };
 export const catalog = () => cat ??= api('GET', 'studio/catalog').catch(e => { cat = null; throw e; });
 export const refOf = o => o.kind === 'constant' ? 'cons!' + o.name : o.kind === 'recordType' ? quoted('recordType!' + o.name) : 'rule!' + o.name;
-export const quoted = s => /^[\w!.]+$/.test(s) ? s : `'${s}'`;
+export const quoted = s => /^[\w!.]+$/.test(s) ? s : `'${s.replaceAll("'", "''")}'`;
 const KINDS = { rule: 'rule', interface: 'interface', constant: 'constant', decision: 'decision', integration: 'integration', recordType: 'record type' };
 
 const TOK = /(\/\*[\s\S]*?(?:\*\/|$))|("(?:[^"]|"")*(?:"|$))|('(?:[^']|'')*(?:'|$)|#"[^"]*")|\b((?:a|fn)![A-Za-z_]\w*)|\b((?:rule|cons|ri|local|fv|pv|ac|pp|tp|rv|rf|http|save|recordType|type)![\w.]*)|\b(\d+(?:\.\d+)?)\b|([(){}[\],:])/g;
@@ -47,7 +47,7 @@ async function aiDraft(current, kind, use) {
   const out = h('pre', { class: 'ai-draft', hidden: true, tabindex: 0, 'aria-label': 'Draft' }), note = h('p', { class: 'muted', role: 'status' });
   // Optional: a picture or PDF of a paper form to build from
   const file = h('input', { type: 'file', accept: status.pictureDisabled ? '.pdf,.docx' : '.pdf,.png,.jpg,.jpeg,.gif,.webp,.docx', 'aria-label': 'Form attachment (optional)' });
-  const attachment = h('div', { class: 'draft-file', role: 'status' });
+  const attachment = h('div', { class: 'draft-file' });
   let draft = null, request = 0;
   file.onchange = () => {
     request++;
@@ -61,7 +61,7 @@ async function aiDraft(current, kind, use) {
     const remove = h('button', { type: 'button', class: 'btn small', onclick: () => {
       file.value = ''; file.onchange(); file.focus();
     } }, 'Remove');
-    fill(attachment, h('span', {}, f.name), remove);
+    fill(attachment, h('span', { role: 'status' }, f.name), remove);
     if (/^image\/(png|jpeg|gif|webp)$/.test(f.type)) {
       const reader = new FileReader();
       reader.onload = () => {
@@ -106,39 +106,103 @@ export function exprEditor(value, o = {}) {
   const tall = !!o.height, pre = h('pre', { 'aria-hidden': 'true' }), nums = tall && h('pre', { class: 'gutter', 'aria-hidden': 'true' });
   const ta = h('textarea', { spellcheck: 'false', autocapitalize: 'off', 'aria-label': o.label || 'Expression', id: o.id, value: value || '', readonly: o.readonly, wrap: 'off', placeholder: o.placeholder });
   const idle = o.hint || (tall ? 'Ctrl+Space shows suggestions' : ''), foot = h('div', { class: 'editor-foot', role: 'status' }, idle), pop = h('ul', { class: 'pop suggest', hidden: true, role: 'listbox' });
-  const pane = h('div', { class: 'editor-text' }, pre, ta), inner = h('div', { class: 'editor-in' }, nums, pane), bar = h('div', { class: 'editor-bar' }), findBar = h('div', { class: 'editor-find', hidden: true });
+  const pane = h('div', { class: 'editor-text' }, pre, ta), inner = h('div', { class: 'editor-in' }, nums, pane), bar = h('div', { class: 'editor-bar' }), findBar = h('div', { class: 'editor-find', role: 'group', hidden: true });
   const el = h('div', { class: 'editor' + (tall ? ' tall' : '') + (o.compact ? ' compact' : ''), style: { height: o.height } }, tall && !o.readonly && bar, findBar, inner, foot);
   let bad = null, timer = null, problem = null, quiet = false, committed = ta.value;
+  // A quote or comment can change the colour of later lines. Scan the whole
+  // expression but replace only the tokens that actually changed.
+  let painted = [], brackets = new Map(), marked = [];
+  const highlight = () => {
+    for (const node of marked) node.classList.remove('matched', 'unmatched');
+    marked = [];
+    if (ta.selectionStart !== ta.selectionEnd || document.activeElement !== ta) return;
+    const hit = brackets.get(ta.selectionStart) || brackets.get(ta.selectionStart - 1);
+    if (!hit) return;
+    for (const i of [hit.index, hit.partner]) if (i != null) {
+      const node = pre.childNodes[i];
+      node.classList.add(hit.partner == null ? 'unmatched' : 'matched');
+      marked.push(node);
+    }
+  };
+  ta.addEventListener('selectionchange', highlight);
+  ta.addEventListener('focus', highlight);
+  ta.addEventListener('blur', highlight);
   const paint = () => {
-    const t = ta.value, out = []; let at = 0;
-    for (const m of t.matchAll(TOK)) { if (m.index > at) out.push(t.slice(at, m.index)); const i = m.slice(1).findIndex(x => x !== undefined) + 1; out.push(h('span', { class: 'hl-' + CLS[i] }, m[0])); at = m.index + m[0].length; }
-    out.push(t.slice(at), '\n'); fill(pre, ...out);
-    if (nums) { const n = t.split('\n').length; fill(nums, Array.from({ length: n }, (_, i) => h('span', { class: bad === i + 1 ? 'bad' : '' }, i + 1 + '\n'))); }
+    const t = ta.value, out = [], stack = []; let at = 0;
+    brackets = new Map();
+    for (const m of t.matchAll(TOK)) {
+      if (m.index > at) out.push(['', t.slice(at, m.index)]);
+      if (m[7] && !',:'.includes(m[7])) {
+        const ch = m[7], item = { index: out.length, ch };
+        brackets.set(m.index, item);
+        if ('([{'.includes(ch)) stack.push(item);
+        else {
+          const open = stack.pop();
+          if (open && '([{'.indexOf(open.ch) === ')]}'.indexOf(ch)) {
+            open.partner = item.index; item.partner = open.index;
+          }
+        }
+      }
+      out.push([CLS[m.findIndex((x, i) => i && x !== undefined)], m[0]]);
+      at = m.index + m[0].length;
+    }
+    out.push(['', t.slice(at) + '\n']);
+    const same = (a, b) => a[0] === b[0] && a[1] === b[1];
+    let start = 0, old = painted.length, end = out.length;
+    while (start < old && start < end && same(painted[start], out[start])) start++;
+    while (old > start && end > start && same(painted[old - 1], out[end - 1])) { old--; end--; }
+    const before = pre.childNodes[old] || null, fragment = document.createDocumentFragment();
+    for (let i = start; i < end; i++) {
+      const [cls, value] = out[i];
+      fragment.append(cls ? h('span', { class: 'hl-' + cls }, value) : value);
+    }
+    for (let i = start; i < old; i++) (before ? before.previousSibling : pre.lastChild).remove();
+    pre.insertBefore(fragment, before);
+    painted = out; highlight();
+    if (nums) {
+      const n = t.split('\n').length;
+      while (nums.childElementCount > n) nums.lastChild.remove();
+      for (let i = nums.childElementCount; i < n; i++) nums.append(h('span', {}, i + 1 + '\n'));
+      nums.querySelector('.bad')?.classList.remove('bad');
+      if (bad) nums.children[bad - 1]?.classList.add('bad');
+    }
   };
   const say = (m, cls = '') => { foot.className = 'editor-foot ' + cls; fill(foot, m); el.classList.toggle('wrong', cls === 'bad'); };
-  const goto = line => { const s = ta.value.split('\n').slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0); ta.focus(); ta.setSelectionRange(s, s); inner.scrollTop = (line - 4) * 20.8; };
-  const fail = (m, line) => { problem = m; bad = line || null; paint(); say(line ? [h('button', { type: 'button', class: 'linkish', onclick: () => goto(line) }, `Line ${line}`), ': ', m] : m, 'bad'); };
+  const goto = line => { const s = ta.value.split('\n').slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0); ta.focus(); ta.setSelectionRange(s, s); inner.scrollTop = (line - 4) * 20.8; inner.scrollLeft = 0; };
+  const fail = (m, line) => {
+    if (Array.isArray(line)) line = ta.value.slice(0, S.byteIndex(ta.value)(line[0])).split('\n').length;
+    problem = m; bad = line || null; paint();
+    say(line ? [h('button', { type: 'button', class: 'linkish', onclick: () => goto(line) }, `Line ${line}`), ': ', m] : m, 'bad');
+  };
   const clear = () => { problem = null; bad = null; say(idle); };
   async function check() {
     if (o.check === false) return; const t = ta.value; if (!t.trim()) return clear();
-    const [r] = await api('POST', 'studio/parse', { expressions: [t.replace(/^\s*=/, ' ')] }); if (t !== ta.value) return;
-    if (r) fail(r.message, r.at ? t.slice(0, S.byteIndex(t)(r.at[0])).split('\n').length : null); else if (problem) { clear(); paint(); }
+    const [r] = await api('POST', 'studio/parse', { expressions: [t.replace(/^(\s*)=/, '$1 ')] }); if (t !== ta.value) return;
+    if (r) fail(r.message, r.at); else if (problem) { clear(); paint(); }
   }
-  const changed = () => { if (bad) bad = null; paint(); clearTimeout(timer); timer = setTimeout(() => check().catch(() => {}), 600); o.onchange?.(ta.value); };
+  const changed = () => { if (problem) clear(); if (!findBar.hidden) findBar.refresh(); paint(); clearTimeout(timer); timer = setTimeout(() => check().catch(() => {}), 600); o.onchange?.(ta.value); };
   /** Typing through the browser keeps its own undo working. */
   const put = (s, e, t, a = s + t.length, b = a) => {
     ta.focus(); ta.setSelectionRange(s, e); quiet = true;
     if (!(t === '' && s === e) && !document.execCommand(t === '' ? 'delete' : 'insertText', false, t)) { ta.setRangeText(t, s, e); changed(); }
     quiet = false; ta.setSelectionRange(a, b);
   };
-  const hide = () => { pop.hidden = true; };
+  let request = 0, suggestTimer;
+  const hide = () => { request++; clearTimeout(suggestTimer); pop.hidden = true; };
   const place = () => { const at = ta.selectionStart, before = ta.value.slice(0, at).split('\n'), r = pane.getBoundingClientRect(); return [r.left + parseFloat(getComputedStyle(ta).paddingLeft) + before.at(-1).length * chars(), r.top + parseFloat(getComputedStyle(ta).paddingTop) + before.length * 20.8]; };
 
   async function suggest(force) {
+    hide();
+    const mine = request;
+    if (document.activeElement !== ta || ta.selectionStart !== ta.selectionEnd || o.readonly) return;
     const at = ta.selectionStart, text = ta.value, before = text.slice(0, at), rec = /'?recordType!([^'"(),[\]{}:\n]*)$/i.exec(before), m = rec || /[A-Za-z_][\w!.]*$/.exec(before);
-    if (!m && !force) return hide();
+    if (!force && (!m || /[\w!]/.test(text[at] || ''))) return;
+    if (!force) for (const token of text.matchAll(TOK)) {
+      if (token.index >= at) break;
+      if ((token[1] || token[2]) && token.index + token[0].length >= at) return;
+    }
     const w = (m?.[0] || '').toLowerCase().replace(/^'/, ''); if (!force && !/!/.test(w) && w.length < 2) return hide();
-    const [c, names] = await Promise.all([catalog(), allNames()]); if (at !== ta.selectionStart || text !== ta.value) return;
+    const [c, names] = await Promise.all([catalog(), allNames()]); if (mine !== request) return;
     let list = [];
     if (rec && /\./.test(rec[1])) {
       // Walk along relationships to the record type whose fields to offer
@@ -153,14 +217,16 @@ export function exprEditor(value, o = {}) {
       list.push(...(o.vars?.() || []).map(v => Array.isArray(v) ? v : [v, 'variable']), ...own.map(x => [x, 'variable']), ...['fv!item', 'fv!index', 'fv!row', 'fv!identifier', 'save!value'].map(x => [x, 'variable']),
         ...names.map(x => [refOf(x), KINDS[x.kind]]), ...c.components.map(x => ['a!' + x, 'component']), ...[...DOCS.values()].map(d => [d.name, d.group.toLowerCase()]), ...c.builders.map(x => ['a!' + x.name, 'data']), ...c.functions.map(x => [x, 'function']));
     }
+    const current = () => mine === request && document.activeElement === ta && at === ta.selectionStart && at === ta.selectionEnd && text === ta.value;
+    if (!current()) return;
     const seen = new Set(), fits = (x, f) => f(x[0].toLowerCase().replace(/^'/, ''));
     const uniq = list.filter(x => { const k = x[0].toLowerCase(); return !seen.has(k) && seen.add(k); });
     const l = [...uniq.filter(x => fits(x, n => n.startsWith(w))), ...(w.length > 1 ? uniq.filter(x => fits(x, n => !n.startsWith(w) && n.includes(w))) : [])].slice(0, 50);
     if (!l.length || (l.length === 1 && l[0][0].toLowerCase() === w)) return hide();
     const s = at - (m?.[0].length || 0), end = at + (rec && text[at] === "'" ? 1 : 0);
-    const use = x => { hide(); const fn = /^(component|rule|interface|integration|decision|lists|looping|logic|text|dates|conversion|numbers|data|saving|people|web apis|function)$/.test(x[1]) && text[at] !== '('; put(s, end, x[0] + (fn ? '()' : ''), s + x[0].length + (fn ? 1 : 0)); };
-    fill(pop, l.map((x, i) => h('li', {}, h('button', { type: 'button', tabindex: -1, role: 'option', 'aria-selected': String(!i), onmousedown: e => { e.preventDefault(); use(x); } }, h('span', {}, x[0]), h('small', {}, x[1])))));
-    Object.assign(pop, { _use: use, _l: l, _i: 0 }); (el.closest('dialog') || document.body).append(pop);
+    const use = x => { if (!current()) return hide(); hide(); const fn = /^(component|rule|interface|integration|decision|lists|looping|logic|text|dates|conversion|numbers|data|saving|people|web apis|function)$/.test(x[1]) && text[at] !== '('; put(s, end, x[0] + (fn ? '()' : ''), s + x[0].length + (fn ? 1 : 0)); };
+    fill(pop, l.map((x, i) => h('li', {}, h('button', { type: 'button', tabindex: -1, role: 'option', 'aria-selected': String(force && !i), onmousedown: e => { e.preventDefault(); use(x); } }, h('span', {}, x[0]), h('small', {}, x[1])))));
+    Object.assign(pop, { _use: use, _l: l, _i: force ? 0 : -1 }); (el.closest('dialog') || document.body).append(pop);
     const [x, y] = place(), low = y + 270 > innerHeight; Object.assign(pop.style, { position: 'fixed', left: Math.max(8, Math.min(innerWidth - 380, x - w.length * chars())) + 'px', top: low ? 'auto' : y + 'px', bottom: low ? innerHeight - y + 22 + 'px' : 'auto' }); pop.hidden = false; pop.scrollTop = 0;
   }
   async function help() {
@@ -169,19 +235,62 @@ export function exprEditor(value, o = {}) {
     const on = c.arg ? s.inputs.findIndex(i => i.toLowerCase() === c.arg.toLowerCase()) : Math.min(c.index, s.inputs.length - 1);
     say([h('code', {}, s.name, '(', s.inputs.slice(0, 24).map((i, k) => [k ? ', ' : '', k === on ? h('b', {}, i + (s.types ? ': ' + s.types[k] : '')) : i]), s.inputs.length > 24 && ', …', ')'), s.text && h('span', {}, '  ', s.text)]);
   }
-  const lines = f => { const t = ta.value, a = t.lastIndexOf('\n', ta.selectionStart - 1) + 1, e = t.indexOf('\n', ta.selectionEnd), b = e < 0 ? t.length : e, out = f(t.slice(a, b)); put(a, b, out, a, a + out.length); };
+  const lines = f => {
+    const [a, b] = S.selectedLines(ta.value, ta.selectionStart, ta.selectionEnd), out = f(ta.value.slice(a, b));
+    if (out == null) return toast('This already has a comment inside', true);
+    put(a, b, out, a, a + out.length);
+  };
   const tidy = () => { const f = S.format(ta.value); if (f === ta.value) return toast('Nothing to tidy'); put(0, ta.value.length, f, 0); };
-  const comment = () => { const [a, b] = [ta.selectionStart, ta.selectionEnd], t = ta.value.slice(a, b), m = /^\/\*\s?([\s\S]*?)\s?\*\/$/.exec(t); if (a === b) return lines(x => { const c = /^(\s*)\/\*\s?(.*?)\s?\*\/$/.exec(x), p = /^(\s*)(.*)$/.exec(x); return c ? c[1] + c[2] : `${p[1]}/* ${p[2]} */`; }); if (!m && t.includes('*/')) return toast('This already has a comment inside', true); const n = m ? m[1] : `/* ${t} */`; put(a, b, n, a, a + n.length); };
+  const comment = () => lines(S.toggleComments);
   function finder(withReplace) {
-    const q = input(findBar._q || ta.value.slice(ta.selectionStart, ta.selectionEnd).split('\n')[0], { 'aria-label': 'Find', placeholder: 'Find' }), r = input('', { 'aria-label': 'Replace with', placeholder: 'Replace with' }), n = h('span', { class: 'muted' });
-    const hits = () => { const t = ta.value.toLowerCase(), w = q.value.toLowerCase(), out = []; if (w) for (let i = t.indexOf(w); i >= 0; i = t.indexOf(w, i + w.length)) out.push(i); n.textContent = w ? `${out.length} found` : ''; findBar._q = q.value; return out; };
-    const next = back => { const l = hits(); if (!l.length) return; const at = ta.selectionStart, i = back ? [...l].reverse().find(x => x < at) ?? l.at(-1) : l.find(x => x > at || (x === at && ta.selectionEnd === at)) ?? l[0]; ta.focus(); ta.setSelectionRange(i, i + q.value.length); inner.scrollTop = (ta.value.slice(0, i).split('\n').length - 5) * 20.8; };
+    findBar.setAttribute('aria-label', withReplace && !o.readonly ? 'Find and replace' : 'Find');
+    const selected = ta.value.slice(ta.selectionStart, ta.selectionEnd).split('\n')[0];
+    const q = input(selected || findBar._q || '', { 'aria-label': 'Find', placeholder: 'Find' });
+    const r = input('', { 'aria-label': 'Replace with', placeholder: 'Replace with' });
+    const n = h('span', { class: 'muted', role: 'status' });
+    const hits = () => {
+      // Case folding the entire expression can shift offsets (for example İ).
+      const literal = q.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const out = literal ? Array.from(ta.value.matchAll(new RegExp(literal, 'giu')), m => m.index) : [];
+      n.textContent = literal ? `${out.length} found` : '';
+      findBar._q = q.value;
+      return out;
+    };
+    const next = back => {
+      const l = hits(); if (!l.length) return;
+      const at = ta.selectionStart, i = back ? l.findLast(x => x < at) ?? l.at(-1) : l.find(x => x >= ta.selectionEnd) ?? l[0];
+      ta.setSelectionRange(i, i + q.value.length);
+      n.textContent = `${l.length} found, ${l.indexOf(i) + 1} of ${l.length}`;
+      const before = ta.value.slice(0, i).split('\n');
+      inner.scrollTop = (before.length - 5) * 20.8;
+      inner.scrollLeft = Math.max(0, before.at(-1).length * chars() - inner.clientWidth / 3);
+    };
     const shut = () => { findBar.hidden = true; ta.focus(); };
-    const one = () => { if (ta.value.slice(ta.selectionStart, ta.selectionEnd).toLowerCase() === q.value.toLowerCase() && q.value) { const s = ta.selectionStart; put(s, ta.selectionEnd, r.value); } next(); }, all = () => { const l = hits(); if (!l.length) return; let t = ''; let p = 0; for (const i of l) { t += ta.value.slice(p, i) + r.value; p = i + q.value.length; } put(0, ta.value.length, t + ta.value.slice(p), 0); toast(`${l.length} replaced`); };
+    const one = () => {
+      if (hits().includes(ta.selectionStart) && ta.selectionEnd - ta.selectionStart === q.value.length)
+        put(ta.selectionStart, ta.selectionEnd, r.value);
+      next();
+    };
+    const all = () => {
+      const l = hits(); if (!l.length) return;
+      let t = '', p = 0;
+      for (const i of l) { t += ta.value.slice(p, i) + r.value; p = i + q.value.length; }
+      put(0, ta.value.length, t + ta.value.slice(p), 0);
+      hits(); toast(`${l.length} replaced`);
+    };
     const b = (i, l, f) => h('button', { type: 'button', class: 'icon-btn', title: l, 'aria-label': l, onclick: f }, icon(i));
-    fill(findBar, q, n, b('arrow-up', 'Previous', () => next(true)), b('arrow-down', 'Next', () => next()), withReplace && !o.readonly && [r, h('button', { type: 'button', class: 'btn small', onclick: one }, 'Replace'), h('button', { type: 'button', class: 'btn small', onclick: all }, 'All')], b('times', 'Close find', shut));
-    findBar.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); shut(); } else if (e.key === 'Enter' && e.target === q) { e.preventDefault(); next(e.shiftKey); q.focus(); } };
+    // put() uses native editing for undo and temporarily focuses the expression.
+    const stay = fn => e => { fn(); e.currentTarget.focus(); };
+    fill(findBar, q, n, b('arrow-up', 'Previous', () => next(true)), b('arrow-down', 'Next', () => next()),
+      withReplace && !o.readonly && [r, h('button', { type: 'button', class: 'btn small', onclick: stay(one) }, 'Replace'),
+        h('button', { type: 'button', class: 'btn small', onclick: stay(all) }, 'Replace all')], b('times', 'Close find', shut));
+    findBar.onkeydown = e => {
+      if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); shut(); }
+      else if (e.key === 'Enter' && e.target === q) { e.preventDefault(); next(e.shiftKey); q.focus(); }
+      else if (e.key === 'Enter' && e.target === r) { e.preventDefault(); one(); r.focus(); }
+    };
     findBar.hidden = false; q.oninput = hits; hits(); q.focus(); q.select();
+    findBar.close = shut; findBar.next = next; findBar.refresh = hits;
   }
   const commit = () => { if (o.oncommit && ta.value !== committed) { committed = ta.value; o.oncommit(ta.value); } };
   const grow = () => {
@@ -189,7 +298,11 @@ export function exprEditor(value, o = {}) {
     const big = exprEditor(ta.value, { ...o, compact: false, id: null, height: '56vh', onchange: null, oncommit: null });
     dialog(o.label || 'Expression', big.el, [['Cancel', () => {}], ...(o.readonly ? [] : [['Done', () => { put(0, ta.value.length, big.value, 0); commit(); }, 'primary']])], 'big'); big.ta.focus();
   };
-  ta.addEventListener('input', () => { changed(); if (!quiet) suggest(false).catch(() => {}); else hide(); });
+  ta.addEventListener('input', e => {
+    hide(); changed();
+    if (!quiet && !e.isComposing && e.inputType === 'insertText') suggestTimer = setTimeout(() => suggest(false).catch(() => {}), 120);
+  });
+  ta.addEventListener('pointerdown', hide);
   ta.addEventListener('blur', () => { hide(); if (!problem) say(idle); commit(); if (!tall && ta.value.trim()) check().catch(() => {}); });
   inner.addEventListener('scroll', hide);
   ta.addEventListener('click', async e => {
@@ -201,17 +314,33 @@ export function exprEditor(value, o = {}) {
   for (const k of ['keyup', 'click', 'focus']) ta.addEventListener(k, () => help().catch(() => {}));
   let free = false;
   ta.addEventListener('keydown', e => {
+    if (e.isComposing) return hide();
     const ctrl = e.ctrlKey || e.metaKey;
     if (!pop.hidden) {
       if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); return hide(); }
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); pop._i = (pop._i + (e.key === 'ArrowDown' ? 1 : -1) + pop._l.length) % pop._l.length; [...pop.querySelectorAll('button')].forEach((b, i) => { b.setAttribute('aria-selected', String(i === pop._i)); if (i === pop._i) b.scrollIntoView({ block: 'nearest' }); }); return; }
-      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); return pop._use(pop._l[pop._i]); }
+      if (!ctrl && !e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        pop._i = ((pop._i < 0 && step < 0 ? 0 : pop._i) + step + pop._l.length) % pop._l.length;
+        for (const [i, b] of [...pop.querySelectorAll('button')].entries()) {
+          b.setAttribute('aria-selected', String(i === pop._i));
+          if (i === pop._i) b.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+      // Automatic suggestions do not claim Enter or Tab until explicitly selected.
+      if (pop._i >= 0 && !ctrl && !e.shiftKey && (e.key === 'Enter' || e.key === 'Tab')) {
+        e.preventDefault(); return pop._use(pop._l[pop._i]);
+      }
     }
-    if (o.readonly) { if (ctrl && e.key === 'f' && tall) { e.preventDefault(); finder(false); } return; }
+    hide();
+    if (!findBar.hidden && e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); return findBar.close(); }
+    if (!findBar.hidden && e.key === 'F3') { e.preventDefault(); return findBar.next(e.shiftKey); }
+    if (o.readonly) { if (ctrl && ['f', 'h'].includes(e.key) && tall) { e.preventDefault(); finder(false); } return; }
     if (e.key === ' ' && ctrl) { e.preventDefault(); suggest(true).catch(() => {}); }
     else if (ctrl && e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); tidy(); }
     else if (ctrl && e.key === '/') { e.preventDefault(); comment(); }
-    else if (ctrl && tall && (e.key === 'f' || e.key === 'h')) { e.preventDefault(); finder(e.key === 'h'); }
+    else if (ctrl && tall && (e.key === 'f' || e.key === 'h')) { e.preventDefault(); finder(true); }
     else if (e.key === 'Escape') free = true;
     // Escape then Tab leaves the editor, so the keyboard is never trapped
     else if (e.key === 'Tab' && tall && !free && !ctrl) { e.preventDefault(); const multi = ta.value.slice(ta.selectionStart, ta.selectionEnd).includes('\n'); if (e.shiftKey) lines(t => t.replace(/^ {1,2}/gm, '')); else if (multi) lines(t => t.replace(/^/gm, '  ')); else put(ta.selectionStart, ta.selectionEnd, '  '); }
@@ -225,7 +354,7 @@ export function exprEditor(value, o = {}) {
     fill(bar, t('list', 'Format', tidy, 'Ctrl+Shift+F'), t('comment', 'Comment', comment, 'Ctrl+/'), t('search', 'Find', () => finder(true), 'Ctrl+F'), t('code', 'Functions', () => functions(x => put(ta.selectionStart, ta.selectionEnd, x))), t('database', 'Query', () => queryBuilder(ta, put)), t('file', 'Objects', e => objectsMenu(e.currentTarget, x => put(ta.selectionStart, ta.selectionEnd, x))), o.ai !== false && t('sparkle', term('assistant'), () => aiDraft(ta.value, o.kind, x => put(0, ta.value.length, x)), 'Draft or explain'), o.vars && t('bolt', 'Variables', e => { const v = o.vars(); popMenu(e.currentTarget, v.length ? v.map(x => Array.isArray(x) ? x[0] : x).map(x => [null, x, () => put(ta.selectionStart, ta.selectionEnd, x)]) : [[null, 'There are no variables yet', null]]); }));
   } else if (!tall) el.append(h('button', { type: 'button', class: 'grow-btn', title: 'Open in a larger editor', 'aria-label': `Open ${o.label || 'expression'} in a larger editor`, onclick: grow }, icon('external')));
   paint();
-  return { el, ta, get value() { return ta.value; }, set value(v) { if (ta.value === v) return; ta.value = v; committed = v; bad = null; paint(); }, problem: fail, note: m => { if (problem) { problem = null; bad = null; paint(); } say(m); }, insert: t => put(ta.selectionStart, ta.selectionEnd, t), check, goto };
+  return { el, ta, get value() { return ta.value; }, set value(v) { if (ta.value === v) return; hide(); ta.value = v; committed = v; clear(); if (!findBar.hidden) findBar.refresh(); paint(); }, problem: fail, note: m => { if (problem) { problem = null; bad = null; paint(); } say(m); }, insert: t => put(ta.selectionStart, ta.selectionEnd, t), check, goto };
 }
 /** Lists every function with its help. `use` receives the text to insert. */
 export async function functions(use) {

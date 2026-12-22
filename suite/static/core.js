@@ -22,59 +22,106 @@ export function h(tag, props, ...kids) {
 export function fill(el, ...kids) { el.replaceChildren(...kids.flat(9).filter(k => k != null && k !== false && k !== true)); }
 
 export const session = { user: null, csrf: null, version: '' };
-let idleTimer, warning;
-function idleWarning(minutes) {
-  clearTimeout(idleTimer);
-  warning?.close();
-  warning = null;
-  if (!minutes) return;
-  // For short idle limits, warn halfway through the session.
-  const delay = (minutes > 5 ? minutes - 5 : minutes / 2) * 60000;
+// When this session ends, as far as this page knows: without use (`due`), and in any case (`limit`)
+const timers = {};
+let warning, told = false, ended = false, due = Infinity, limit = Infinity;
+function later(name, at, f) {
+  clearTimeout(timers[name]);
+  if (!Number.isFinite(at)) return;
   // Browsers limit a single timeout to a signed 32-bit millisecond count.
-  const warn = remaining => {
-    if (remaining > 2147483647) {
-      idleTimer = setTimeout(() => warn(remaining - 2147483647), 2147483647);
-      return;
-    }
-    idleTimer = setTimeout(() => {
-      warning = dialog('Still there?', 'Your session will end soon because of inactivity.', [
-        ['Stay signed in', async () => { await api('GET', 'me'); }, 'primary']
-      ]);
-    }, remaining);
-  };
-  warn(delay);
+  const wait = Math.max(at - Date.now(), 0), long = wait > 2147483647;
+  timers[name] = setTimeout(() => long ? later(name, at, f) : f(), long ? 2147483647 : wait);
 }
+/** Starts the clock again after use. Without seconds it stops. */
+function keepTime(idle, ends) {
+  warning?.close(); warning = null;
+  if (!idle) { due = limit = Infinity; told = false; later('warn', due); later('end', due); return; }
+  if (ends != null) limit = Date.now() + ends * 1000;
+  due = Math.min(Date.now() + idle * 1000, limit);
+  // For short idle limits, warn halfway through the session.
+  const lead = (session.idleMinutes > 5 ? 5 : session.idleMinutes / 2) * 60000;
+  if (due < limit) later('warn', due - lead, () => {
+    warning = dialog('Still there?', 'Your session will end soon because of inactivity. Anything you haven’t sent or saved will then be cleared.', [
+      ['Stay signed in', async () => { await api('GET', 'me'); }, 'primary']
+    ]);
+  });
+  // No activity moves this limit, so say it once
+  else later('warn', told ? Infinity : due - lead, () => {
+    told = true;
+    dialog('Your session ends soon', `Sessions have a time limit. Yours ends at ${new Date(limit).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Send or save your work before then. Anything left on the page will be cleared.`, [['OK', () => {}, 'primary']]);
+  });
+  later('end', due + 1000, stillIn);
+}
+/** Asks whether the session has ended, without extending it: another tab may have kept it alive. */
+async function stillIn(tries = 0) {
+  if (!session.user) return;
+  let r, me;
+  try { r = await fetch('/papillon/suite/api/me', { headers: { 'x-idle': '1' } }); if (r.ok) me = await r.json(); } catch { /* No answer */ }
+  if (!session.user) return;
+  if (me && me.user.username === session.user.username) { Object.assign(session, me); keepTime(me.idleSeconds, me.endsSeconds); return; }
+  // Without an answer the page can't stay open for ever either
+  if (me || r?.status === 401 || tries >= 4) endSession();
+  else later('end', Date.now() + 15000, () => stillIn(tries + 1));
+}
+// Timers stand still while a computer sleeps
+for (const [on, name] of [[document, 'visibilitychange'], [window, 'pageshow']]) on.addEventListener(name, () => { if (!document.hidden && session.user && Date.now() > due) stillIn(); });
+/** Clears what the person was doing, sent or not, and shows the sign-in page. */
+function endSession() {
+  keepTime(); session.user = null; session.csrf = null; guard = null; ended = true;
+  // Dialogs, menus and messages sit outside the page and may show its data
+  document.querySelectorAll('dialog[open]').forEach(d => d.close());
+  document.querySelector('.ctx')?._close(); $('#toasts')?.replaceChildren(); $('#app').replaceChildren();
+  // Drafts and copied parts kept for this tab
+  try { sessionStorage.clear(); } catch { /* storage disabled */ }
+  route();
+}
+let used = Date.now();
+for (const k of ['pointerdown', 'keydown', 'input']) addEventListener(k, () => { used = Date.now(); }, true);
+/** When the person last did something here. */
+export const lastUse = () => used;
 export class ApiError extends Error { constructor(m, code, at) { super(m); this.code = code; this.at = at; } }
-export async function api(method, path, body) {
+/** `idle` marks a request the page makes by itself. It doesn't keep the session alive. */
+export async function api(method, path, body, idle) {
   if (path === 'screen' && body) body = { ...body, pageWidth: document.documentElement.clientWidth };
   const form = body instanceof FormData;
   let r;
   try {
-    r = await fetch('/papillon/suite/api/' + path, { method, headers: { ...(body && !form && { 'content-type': 'application/json' }), ...(session.csrf && { 'x-csrf': session.csrf }) }, body: form ? body : body && JSON.stringify(body) });
+    r = await fetch('/papillon/suite/api/' + path, { method, headers: { ...(body && !form && { 'content-type': 'application/json' }), ...(session.csrf && { 'x-csrf': session.csrf }), ...(idle && { 'x-idle': '1' }) }, body: form ? body : body && JSON.stringify(body) });
   } catch { throw new ApiError('Papillon isn’t answering. Check your connection and try again.', 0); }
   const t = await r.text();
   let j; try { j = JSON.parse(t); } catch { j = t; }
   if (r.status === 401 && path !== 'login' && session.user) {
-    idleWarning(); session.user = null; session.csrf = null;
-    // A modal belongs to the previous session and would block the sign-in form.
-    document.querySelectorAll('dialog[open]').forEach(d => d.close());
-    route();
-    throw new ApiError('Your session expired. Sign in again. Check your work before resubmitting.', 401);
+    endSession();
+    throw new ApiError('Your session ended and the page was cleared. Sign in again.', 401);
   }
   if (!r.ok) throw new ApiError(j?.error || `Something went wrong (${r.status})`, r.status, j?.at);
-  if (path === 'me') idleWarning(j.idleMinutes);
-  else if (path === 'logout') idleWarning();
-  else if (session.user) idleWarning(session.idleMinutes);
+  if (path === 'me') { session.idleMinutes = j.idleMinutes; keepTime(j.idleSeconds, j.endsSeconds); }
+  else if (path === 'logout') keepTime();
+  else if (session.user && !idle) keepTime(session.idleMinutes * 60);
   return j;
 }
 
 export function toast(m, bad) {
-  let t = $('#toasts') || document.body.appendChild(h('div', { id: 'toasts', role: 'status' }));
-  const e = h('div', { class: 'toast' + (bad ? ' bad' : '') }, m);
+  const modal = bad && [...document.querySelectorAll('dialog[open]')].at(-1);
+  const t = modal ? modal.querySelector('.dialog-messages') || modal.appendChild(h('div', { class: 'dialog-messages' }))
+    : $('#toasts') || document.body.appendChild(h('div', { id: 'toasts' }));
+  const e = h('div', { class: 'toast' + (bad ? ' bad' : ''), role: bad ? 'alert' : 'status' }, m);
   t.append(e); setTimeout(() => e.remove(), bad ? 9000 : 3500);
 }
 /** Runs an action from a button, showing any problem. */
-export const act = f => async ev => { const b = ev?.currentTarget; if (b?.tagName === 'BUTTON') b.disabled = true; try { return await f(ev); } catch (e) { toast(e.message, true); } finally { if (b?.tagName === 'BUTTON') b.disabled = false; } };
+const running = new WeakMap();
+export const act = f => async ev => {
+  const b = ev?.currentTarget, button = b?.tagName === 'BUTTON';
+  // Native disabled drops keyboard focus before an async action can show
+  // its dialog. Keep the opener focusable and guard repeat activation.
+  if (button && running.has(b)) return running.get(b) === ev ? f(ev) : undefined;
+  if (button) { running.set(b, ev); b.setAttribute('aria-disabled', 'true'); }
+  try { return await f(ev); }
+  catch (e) { if (!(e instanceof Left)) toast(e.message, true); }
+  finally { if (button) { running.delete(b); b.removeAttribute('aria-disabled'); } }
+};
+/** Thrown by a page that finished loading after the person went to another one. Nothing is shown for it. */
+export class Left extends Error {}
 
 export function dialog(title, body, buttons = [], cls = '') {
   // In a site, dialogs take its branding; in Designer, its denser look
@@ -100,7 +147,12 @@ export function upgradeButton(p, reload) {
   }, 'small');
 }
 
-export const confirmBox = (title, text, label = 'Continue') => new Promise(ok => { const d = dialog(title, h('p', {}, text), [['Cancel', () => ok(false)], [label, () => ok(true), 'danger']]); d.el.addEventListener('close', () => ok(false)); });
+export const confirmBox = (title, text, label = 'Continue') => new Promise(ok => {
+  const message = h('p', { id: uid() }, text);
+  const d = dialog(title, message, [['Cancel', () => ok(false)], [label, () => ok(true), 'danger']]);
+  d.el.setAttribute('aria-describedby', message.id);
+  d.el.addEventListener('close', () => ok(false));
+});
 
 /**
  * Opens a menu under a button, or at {x, y}. Items: [icon, label, action, options]; null draws a line.
@@ -154,23 +206,137 @@ export function zonePicker(value = '', inherit = true) {
   if (value) ids.add(value);
   return select([...(inherit ? [['', 'Environment default']] : []), ...ids], value);
 }
+export const bytes = n => n == null ? '–' : n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 export const ago = t => { if (!t) return 'never'; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(t).toLocaleDateString(undefined, { timeZone: timeZone(), day: 'numeric', month: 'short', year: 'numeric' }); };
 export function table(heads, rows, empty = 'Nothing here yet.') {
   if (!rows.length) return h('p', { class: 'empty' }, empty);
   return h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, heads.map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))));
 }
 
+// Administrative lists are snapshots. Filter the entire result before
+// paging and reuse the original controls, including their event handlers.
+export function listTable(heads, rows, empty, whole = false) {
+  const box = h('div', { class: 'list-table' }), size = whole ? rows.length : 50;
+  const pageTable = (slice, message) => {
+    const view = table(heads, slice, message);
+    if (slice.length && !view.querySelector('a,button,input,select,summary')) {
+      view.tabIndex = 0;
+      view.setAttribute('role', 'region');
+      view.setAttribute('aria-label', heads.filter(Boolean).join(', '));
+    }
+    return view;
+  };
+  if (rows.length <= 50) {
+    fill(box, pageTable(rows, empty));
+    return box;
+  }
+  const index = rows.map(row => row.flat(9).map(c => c instanceof Node ? c.textContent : c ?? '').join(' ').toLowerCase());
+  const search = input('', { type: 'search', placeholder: 'Filter rows', 'aria-label': 'Filter rows by ' + heads.filter(Boolean).join(', ') });
+  const results = h('div', {}), count = h('span', { role: 'status' });
+  let page = 0, matches = rows;
+  const prev = btn('Previous', () => draw(page - 1), 'small'), next = btn('Next', () => draw(page + 1), 'small');
+  function draw(n) {
+    page = n;
+    const start = page * size, slice = matches.slice(start, start + size);
+    const focused = document.activeElement;
+    prev.disabled = !page; next.disabled = start + size >= matches.length;
+    if (focused === prev && prev.disabled) next.focus();
+    if (focused === next && next.disabled) prev.focus();
+    count.textContent = matches.length ? `${start + 1}–${start + slice.length} of ${matches.length}` : '0 results';
+    fill(results, pageTable(slice, 'No matching rows. Change or clear the filter.'));
+  }
+  const filter = at => {
+    const term = search.value.trim().toLowerCase();
+    matches = rows.filter((_, i) => index[i].includes(term));
+    draw(Math.max(0, Math.min(at, Math.ceil(matches.length / size) - 1)));
+  };
+  search.oninput = () => filter(0);
+  // For a page that loads its lists again after a change
+  box.place = () => [search.value, page];
+  box.restore = ([term, at]) => { search.value = term; filter(at); };
+  draw(0);
+  fill(box, h('div', { class: 'row wrap' }, search, count, !whole && [prev, next]), results);
+  return box;
+}
+
+export function problemDetails(message, summary = 'Error details') {
+  return message && h('details', { class: 'problem-details' }, h('summary', { class: 'down' }, summary),
+    h('pre', { class: 'out', tabindex: 0 }, message));
+}
+
+export function loadProblem(name, retry) {
+  return h('section', { class: 'block' }, h('p', { role: 'alert' }, 'Could not load ' + name + '. Check your connection and access, then try again.'), btn('Try again', retry));
+}
+
 // Line icons drawn for Papillon, 24 x 24
+const page = 'M4 2h11l5 5v15H4zM15 2v5h5';
+const person = 'M12 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 21q1-9 12-5l1 5';
+const ring = 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0';
+const month = 'M3 5h18v16H3zM3 10h18M8 3v4M16 3v4';
 const I = {
+  'file-archive': page + 'M10 3h2v2h-2v2h2v2h-2v2h2v2M9 14h4v4H9z',
+  'file-code': page + 'M9 11l-3 3 3 3M15 11l3 3-3 3M13 10l-2 8',
+  'file-audio': page + 'M11 17V9l5 1M11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  'file-video': page + 'M9 10l7 4-7 4z',
+  'file-upload': page + 'M12 19v-9M8 14l4-4 4 4',
+  'file-download': page + 'M12 10v9M8 15l4 4 4-4',
+  'file-csv': page + 'M7 11h10v7H7zM7 14h10M11 11v7',
+  'file-signature': page + 'M7 17q6-13 4-4t3 2l3 1',
+  'file-plus': page + 'M8 14h8M12 10v8',
+  'file-check': page + 'M7 14l4 4 6-8',
+  'folder-open': 'M3 19V5h7l2 3h8v3M3 19l3-8h16l-3 8z',
+  'folder-plus': 'M3 19V5h7l2 3h9v11zM9 13h6M12 10v6',
+  'arrow-circle-up': ring + 'M12 17V7M7 12l5-5 5 5',
+  'arrow-circle-down': ring + 'M12 7v10M7 12l5 5 5-5',
+  'arrow-circle-left': ring + 'M17 12H7M12 7l-5 5 5 5',
+  'arrow-circle-right': ring + 'M7 12h10M12 7l5 5-5 5',
+  'angle-double-left': 'M12 6l-6 6 6 6M19 6l-6 6 6 6',
+  'angle-double-right': 'M5 6l6 6-6 6M12 6l6 6-6 6',
+  'angle-double-up': 'M6 12l6-6 6 6M6 19l6-6 6 6',
+  'angle-double-down': 'M6 5l6 6 6-6M6 12l6 6 6-6',
+  'caret-left': 'M15 5L7 12l8 7z', 'caret-right': 'M9 5l8 7-8 7z',
+  'caret-up': 'M5 16l7-8 7 8z', 'caret-down': 'M5 8l7 8 7-8z',
+  'arrows-h': 'M2 12h20M7 7l-5 5 5 5M17 7l5 5-5 5',
+  'arrows-v': 'M12 2v20M7 7l5-5 5 5M7 17l5 5 5-5',
+  'user-minus': person + 'M15 9h7',
+  'user-times': person + 'M16 6l6 6M16 12l6-6',
+  'user-md': person + 'M16 11v-1a3 3 0 1 1 6 0v1q0 4-3 4v3q0 3-3 3',
+  'user-lock': person + 'M15 9h7v6h-7zM17 9V7q2-4 4 0v2',
+  'user-tie': person + 'M6 15l2 6 2-6',
+  'id-card': 'M2 5h20v14H2zM10 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0M5 16q3-6 6 0M14 10h5M14 14h3',
+  'address-book': 'M5 3h15v18H5zM3 7h4M3 12h4M3 17h4M15 9a2 2 0 1 1-4 0 2 2 0 1 1 4 0M9 17q4-7 8 0',
+  'check-square': 'M4 4h16v16H4zM7 12l4 4 6-8',
+  'minus-square': 'M4 4h16v16H4zM8 12h8',
+  'plus-square': 'M4 4h16v16H4zM8 12h8M12 8v8',
+  square: 'M4 4h16v16H4z', exclamation: 'M12 4v10M12 19v1',
+  'check-double': 'M2 12l5 5L17 6M10 14l3 3L23 6',
+  'bell-slash': 'M3 3l18 18M7 7q-1 1-1 5l-2 5h13M11 4q7-1 7 8M10 20h4',
+  tasks: 'M3 5l2 2 3-4M3 12l2 2 3-4M3 19l2 2 3-4M11 6h10M11 13h10M11 20h10',
+  money: 'M2 6h20v12H2zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M5 10v4M19 10v4',
+  coins: 'M3 7a6 3 0 1 1 12 0 6 3 0 1 1-12 0v8q1 3 6 3M3 11q1 3 6 3M15 7v4M10 14a6 3 0 1 1 12 0 6 3 0 1 1-12 0v4q6 6 12 0v-4',
+  wallet: 'M3 7l14-4v4M3 7h17v13H3zM21 11h-6a2 2 0 0 0 0 5h6z',
+  euro: 'M19 6C6-5 3 28 19 18M4 10h11M4 14h10',
+  gbp: 'M18 8C18 1 7 2 9 10q2 7-4 9h14M5 12h10',
+  percent: 'M5 19L19 5M9 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M19 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  receipt: 'M5 3h14v18l-4-2-3 2-3-2-4 2zM9 7h6M9 11h6M9 15h3',
+  'calendar-plus': month + 'M8 15h8M12 12v6',
+  'calendar-minus': month + 'M8 15h8',
+  'calendar-times': month + 'M9 12l6 6M9 18l6-6',
+  'calendar-day': month + 'M7 13h4v4H7z',
+  'calendar-week': month + 'M6 13h12v4H6zM10 13v4M14 13v4',
+  'area-chart': 'M3 3v18h19M6 17v-5l5-6 5 7 5-4v8z',
+  'chart-line': 'M3 3v18h19M6 15l5-7 4 4 6-7',
+  'chart-bar': 'M3 3v18h19M7 17v-6h3v6zM13 17V5h3v12zM19 17V9h3v8z',
+  'chart-pie': 'M10 4a9 9 0 1 0 10 10H10zM14 2v8h8q-1-7-8-8z',
   pause: 'M6 4h4v16H6zM14 4h4v16h-4z', stop: 'M5 5h14v14H5z',
   smile: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9v1M15 9v1M8 14q4 6 8 0',
   meh: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9v1M15 9v1M8 15h8',
   frown: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9v1M15 9v1M8 17q4-6 8 0',
-  'file-word': 'M4 2h11l5 5v15H4zM15 2v5h5M7 11l2 7 3-5 3 5 2-7',
-  'file-excel': 'M4 2h11l5 5v15H4zM15 2v5h5M9 11l6 7M15 11l-6 7',
-  'file-powerpoint': 'M4 2h11l5 5v15H4zM15 2v5h5M10 18v-8h3a2.5 2.5 0 010 5h-3',
-  'file-image': 'M4 2h11l5 5v15H4zM15 2v5h5M5 18l5-6 4 5 2-3 4 5M9 7v1',
-  'file-text': 'M4 2h11l5 5v15H4zM15 2v5h5M8 10h8M8 14h8M8 18h4',
+  'file-word': page + 'M7 11l2 7 3-5 3 5 2-7',
+  'file-excel': page + 'M9 11l6 7M15 11l-6 7',
+  'file-powerpoint': page + 'M10 18v-8h3a2.5 2.5 0 010 5h-3',
+  'file-image': page + 'M5 18l5-6 4 5 2-3 4 5M9 7v1',
+  'file-text': page + 'M8 10h8M8 14h8M8 18h4',
   'paper-plane': 'M2 10l20-7-5 18-6-7-4 4v-6zM7 12L22 3 11 14',
   paperclip: 'M7 13l8-8a4 4 0 116 6l-9 9a6 6 0 01-9-9l9-9M9 11l-2 2a2 2 0 103 3l8-8',
   print: 'M6 8V3h12v5M6 17H3V8h18v9h-3M6 13h12v8H6zM17 10h1',
@@ -191,7 +357,7 @@ const I = {
   'chevron-up': 'M6 15l6-6 6 6', bars: 'M3 6h18M3 12h18M3 18h18',
   filter: 'M2 4h20l-8 9v6l-4 2v-8z', sort: 'M7 9l5-6 5 6zM7 15l5 6 5-6z',
   'ellipsis-h': 'M5 12h.5M12 12h.5M19 12h.5',
-  'calendar-check': 'M3 5h18v16H3zM3 10h18M8 3v4M16 3v4M8 15l3 3 5-5',
+  'calendar-check': month + 'M8 15l3 3 5-5',
   history: 'M4 11a8 8 0 118 9q-5 0-7-4M4 5v6h6M12 8v5l3 2',
   hourglass: 'M5 3h14M5 21h14M7 3q0 7 5 9 5-2 5-9M7 21q0-7 5-9 5 2 5 9',
   map: 'M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15',
@@ -216,6 +382,16 @@ const I = {
   star: 'M12 4l2.4 5 5.6.7-4 3.900 1 5.600-5-2.700-5 2.700 1-5.600-4-3.900 5.600-.7z', heart: 'M12 20C4 14 3 9 6 6.500c2-1.600 5-.7 6 2 1-2.700 4-3.600 6-2 3 2.500 2 7.500-6 13.500z', refresh: 'M19 8a8 8 0 10 1 6M20 4v5h-5', play: 'M7 5l11 7-11 7z', lock: 'M6 11h12v9H6zM9 11V8a3 3 0 016 0v3', list: 'M8 6h12M8 12h12M8 18h12M4 6h.5M4 12h.5M4 18h.5', table: 'M4 5h16v14H4zM4 10h16M10 10v9', sitemap: 'M9 4h6v4H9zM3 16h6v4H3zM15 16h6v4h-6zM12 8v4M6 16v-4h12v4', bolt: 'M13 3L5 14h6l-1 7 8-11h-6z', 'bar-chart': 'M5 20V11M12 20V5M19 20v-7', comment: 'M4 5h16v11H9l-5 4z', code: 'M8 7l-5 5 5 5M16 7l5 5-5 5', 'shopping-cart': 'M3 5h3l2 10h10l2-7H7M9 20h.5M17 20h.5', truck: 'M3 7h11v9H3zM14 10h4l3 3v3h-7M7 19h.5M17 19h.5', building: 'M6 21V4h12v17M10 8h1M14 8h1M10 12h1M14 12h1M10 16h4v5',
 };
 const ALIAS = { 'pencil-square-o-alt': 'pencil', 'pencil-square-o': 'pencil', 'share-alt': 'share',
+  'file-zip': 'file-archive', 'file-zipper': 'file-archive', 'file-sound': 'file-audio', 'file-movie': 'file-video', 'files-o': 'copy', 'file-alt': 'file-text',
+  'file-invoice': 'receipt', 'file-invoice-dollar': 'receipt', 'file-arrow-up': 'file-upload', 'file-arrow-down': 'file-download',
+  'long-arrow-left': 'arrow-left', 'long-arrow-up': 'arrow-up', 'long-arrow-down': 'arrow-down', exchange: 'swap', 'exchange-alt': 'swap',
+  'arrow-circle-o-left': 'arrow-circle-left', 'arrow-circle-o-right': 'arrow-circle-right', 'arrow-circle-o-up': 'arrow-circle-up', 'arrow-circle-o-down': 'arrow-circle-down',
+  'chevron-circle-left': 'arrow-circle-left', 'chevron-circle-right': 'arrow-circle-right', 'chevron-circle-up': 'arrow-circle-up', 'chevron-circle-down': 'arrow-circle-down',
+  group: 'users', people: 'users', 'user-friends': 'users', 'users-cog': 'users', 'user-cog': 'user', 'user-edit': 'user', 'user-xmark': 'user-times', 'address-card': 'id-card', 'id-badge': 'id-card',
+  'calendar-alt': 'calendar', 'calendar-xmark': 'calendar-times', 'calendar-days': 'calendar-week', 'hourglass-half': 'hourglass', 'hourglass-start': 'hourglass', 'hourglass-end': 'hourglass',
+  'money-bill': 'money', 'money-bill-wave': 'money', 'money-check': 'money', 'dollar-sign': 'dollar', 'euro-sign': 'euro', eur: 'euro', 'pound-sign': 'gbp',
+  'chart-area': 'area-chart', 'bar-chart-o': 'bar-chart', 'chart-column': 'chart-bar', 'tachometer': 'gauge', dashboard: 'gauge',
+  'triangle-exclamation': 'warning', 'circle-check': 'check-circle', 'circle-xmark': 'times-circle', 'circle-info': 'info', 'circle-exclamation': 'exclamation-circle', xmark: 'times', sync: 'refresh',
   'smile-o': 'smile', 'meh-o': 'meh', 'frown-o': 'frown',
   'file-word-o': 'file-word', 'file-excel-o': 'file-excel', 'file-powerpoint-o': 'file-powerpoint', 'file-image-o': 'file-image', 'file-text-o': 'file-text',
   'paper-plane-o': 'paper-plane', send: 'paper-plane', 'calendar-check-o': 'calendar-check', 'credit-card-alt': 'credit-card', bank: 'university', usd: 'dollar',
@@ -224,10 +400,10 @@ const ALIAS = { 'pencil-square-o-alt': 'pencil', 'pencil-square-o': 'pencil', 's
   edit: 'pencil', remove: 'times', close: 'times', gear: 'cog', 'check-circle-o': 'check-circle', 'times-circle-o': 'times-circle', 'file-pdf': 'file-pdf-o', 'map-marker-alt': 'map-marker', 'exclamation-triangle': 'warning', 'info-circle': 'info', 'question-circle': 'help', 'user-o': 'user', 'envelope-o': 'envelope', 'file-o': 'file', 'calendar-o': 'calendar', 'clock-o': 'clock', 'external-link': 'external', 'long-arrow-right': 'arrow-right', 'angle-right': 'chevron-right', 'angle-down': 'chevron-down', 'trash-o': 'trash', 'star-o': 'star', comments: 'comment', 'line-chart': 'line-up', 'pie-chart': 'pie' };
 export function icon(name, label) {
   const key = String(name).toLowerCase().replace(/^fa-/, '');
-  const find = k => Object.hasOwn(I, k) ? I[k] : I[ALIAS[k]];
+  const find = k => Object.hasOwn(I, k) ? I[k] : Object.hasOwn(ALIAS, k) ? I[ALIAS[k]] : null;
   // Font Awesome 4 writes outlines as -o, and Appian adds -large and -alt
   const p = find(key) || find(key.replace(/-(large|alt)$/, '')) || find(key.replace(/(-o)?(-(large|alt))?$/, ''));
-  return h('svg', { class: 'icon', viewBox: '0 0 24 24', ...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': 'true' }) }, h('path', { d: p || 'M12 10a2 2 0 100 4 2 2 0 000-4z' }));
+  return h('svg', { class: 'icon', viewBox: '0 0 24 24', ...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': 'true' }) }, h('path', { d: p || 'M5 5h14v14H5zM9 12h.1M12 12h.1M15 12h.1' }));
 }
 /** Appian names page and action icons by their Font Awesome code. These are the ones Papillon draws. */
 export const PAGE_ICONS = { f015: 'home', f03a: 'list', f0ce: 'table', f0c0: 'users', f007: 'user', f013: 'cog', f002: 'search', f15b: 'file', f07b: 'folder', f073: 'calendar', f017: 'clock', f0e0: 'envelope', f0f3: 'bell', f024: 'flag', f05a: 'info', f071: 'warning', f019: 'download', f093: 'upload', f0c1: 'link', f005: 'star', f004: 'heart', f021: 'refresh', f04b: 'play', f023: 'lock', f0e8: 'sitemap', f0e7: 'bolt', f080: 'bar-chart', f201: 'line-up', f200: 'pie', f075: 'comment', f121: 'code', f07a: 'shopping-cart', f0d1: 'truck', f1ad: 'building', f040: 'pencil', f1f8: 'trash', f00c: 'check', f067: 'plus', f02b: 'tag', f1c0: 'database', f0ac: 'globe', f084: 'key', f108: 'desktop', f06e: 'eye', f187: 'archive', f08e: 'external' };
@@ -250,18 +426,29 @@ export function brand(s = {}) {
 
 // Routing
 export function go(path, replace) { if (!canLeave()) return; history[replace ? 'replaceState' : 'pushState']({}, '', path); route(); }
+let shown = location.href;
 let guard = null;
 /** `f` returns true while there are unsaved changes. */
 export const setGuard = f => { guard = f; };
 const canLeave = () => !guard?.() || confirm('You have changes that aren’t saved. Leave anyway?');
 export const link = (path, ...kids) => h('a', { href: path, onclick: e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); go(path); } }, kids);
-addEventListener('popstate', () => { guard = null; route(); });
+addEventListener('popstate', () => {
+  // The browser has already changed the address: staying puts it back
+  if (!canLeave()) { history.pushState({}, '', shown); return; }
+  guard = null; route();
+});
 addEventListener('beforeunload', e => { if (guard?.()) e.preventDefault(); });
 
 export function mount(el, title, brand = 'Papillon') {
   const favicon = $('link[rel=icon]');
   if (favicon && favicon.getAttribute('href') !== '/papillon/suite/static/logo.svg') favicon.href = '/papillon/suite/static/logo.svg';
-  guard = null; $('#app').style.backgroundColor = ''; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · ${brand}` : brand; scrollTo(0, 0); }
+  guard = null; $('#app').style.backgroundColor = ''; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · ${brand}` : brand; scrollTo(0, 0);
+  // On a phone the menus scroll sideways: show where we are
+  for (const a of document.querySelectorAll('nav [aria-current=page]')) {
+    const nav = a.closest('nav');
+    if (nav.scrollWidth > nav.clientWidth) nav.scrollLeft += a.getBoundingClientRect().left - nav.getBoundingClientRect().left - (nav.clientWidth - a.offsetWidth) / 2;
+  }
+}
 /** Papillon's own top bar, used outside sites. */
 export const ICONS = () => Object.keys(I);
 function environment(b) {
@@ -333,7 +520,7 @@ function setup() {
 }
 async function authenticate(credentials) {
   const finish = async ({ user, csrf, recovery }) => {
-    noticeAccepted = false; // the next person to sign in on this page sees it again
+    ended = false; noticeAccepted = false; // the next person to sign in on this page sees it again
     Object.assign(session, { user, csrf });
     if (recovery?.length) {
       const d = dialog('Save your recovery codes', [h('p', {}, 'Keep these somewhere safe. Each works once and won’t be shown again.'), h('pre', {}, recovery.join('\n'))], [['Done', () => {}]]);
@@ -364,6 +551,7 @@ async function signIn() {
   const back = location.pathname + (q.size ? '?' + q : ''), form = native || o.passwords || !o.providers.length;
   if (problem) history.replaceState({}, '', back);
   const u = input('', { autocomplete: 'username', required: true, autofocus: true }), p = input('', { type: 'password', autocomplete: 'current-password', required: true }), err = h('p', { class: 'error', role: 'alert' }, problem || '');
+  const over = ended && h('p', { class: 'notice', role: 'status' }, 'Your session ended, so the page was cleared. Sign in to go back to it.');
   // A notice to accept first, such as a system use notice. It is shown again on every visit to this page
   if (o.notice && !noticeAccepted) return mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('div', { class: 'notice-gate', role: 'dialog', 'aria-labelledby': 'notice-title' },
     h('img', { src: environmentLogo(b), alt: '', height: 56 }), h('h1', { id: 'notice-title' }, o.notice.title || 'Notice'),
@@ -371,7 +559,7 @@ async function signIn() {
     h('button', { class: 'btn primary wide', autofocus: true, onclick: () => { noticeAccepted = true; signIn(); } }, o.notice.button || 'I agree'))), o.notice.title || 'Notice');
   const sso = o.providers.map(x => h('a', { class: 'btn wide' + (form ? '' : ' primary'), href: `/papillon/suite/auth/${x.kind}/${encodeURIComponent(x.id)}?back=${encodeURIComponent(back)}${o.notice ? '&accepted=1' : ''}` }, 'Sign in with ' + x.name));
   mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await authenticate({ username: u.value, password: p.value, ...(o.notice && { accepted: true }) }); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
-    h('img', { src: environmentLogo(b), alt: '', height: 56 }), h('h1', {}, b.name || 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
+    h('img', { src: environmentLogo(b), alt: '', height: 56 }), h('h1', {}, b.name || 'Papillon'), over, sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
   if (b.name) document.title = 'Sign in · ' + b.name;
   if (form) u.focus();
 }
@@ -379,10 +567,14 @@ async function signIn() {
 /** The parts of this page's address after /suite. The browser sample has a folder in front of it. */
 export const where = () => location.pathname.replace(/^.*?\/suite(?=\/|$)/, '').split('/').filter(Boolean).map(decodeURIComponent);
 let routing = 0, leaving = false;
+/** Tells a page being loaded whether the person has already gone to another one. Call it before the first await. */
+export const visit = () => { const mine = routing; return () => { if (mine !== routing) throw new Left('This page was left'); }; };
 addEventListener('pagehide', () => { leaving = true; });
 addEventListener('pageshow', () => { leaving = false; });
 export async function route() {
-  guard = null;
+  // A dialog belongs to the page that opened it. It stays when that page only refreshes, for example behind an import's result
+  if (location.href !== shown) document.querySelectorAll('dialog[open]').forEach(d => d.close());
+  guard = null; shown = location.href;
   const mine = ++routing;
   if (!session.user && sessionStorage.getItem('papillonSignedOut')) history.replaceState({}, '', '/papillon/suite/signed-out');
   sessionStorage.removeItem('papillonSignedOut');
@@ -407,7 +599,7 @@ export async function route() {
     return await (await import('./run.js')).open(seg);
   } catch (e) {
     // A page left before it finished loading: its error belongs to no one
-    if (mine !== routing || leaving) return;
+    if (mine !== routing || leaving || e instanceof Left) return;
     if (e.code !== 401) { console.error(e); shell('', h('div', { class: 'oops' }, h('h1', {}, 'This page can’t be shown'), h('p', {}, e.message), btn('Go to Home', () => go('/papillon/suite/'))), 'Problem'); } }
 }
 // The system's marking, such as CUI, in a bar at the top and bottom of every page. Portals are public and don't show it
@@ -463,7 +655,7 @@ export function repairButton(p, reload) {
     }
     show();
     dialog('Repair process ' + p.id, [h('h3', {}, p.name), x.tokens.length > 0 && field('Step', step), choices,
-      h('h3', {}, 'Process variables'), h('p', { class: 'muted' }, 'Use JSON values such as 42, true, "text", "2026-12-17", [1,2] or null. Changes apply before the selected action.'), inputs],
+      h('h3', {}, 'Process variables'), h('p', { class: 'muted' }, 'Use JSON values such as 42, true, "text", "2026-12-17", [1,2] or null. Quote usernames and document, group or folder IDs. For a list use ["id1","id2"]. Changes apply before the selected action.'), inputs],
     [['Cancel', () => {}], ['Apply', async () => {
       const variables = Object.fromEntries([...edits].map(([k, raw]) => {
         try { return [k, JSON.parse(raw)]; } catch { throw new Error('Enter valid JSON for ' + k); }

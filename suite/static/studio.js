@@ -1,6 +1,6 @@
 import { term, product } from './terms.js';
 // Papillon Designer: the frame around every page, object editors, and the windows objects share.
-import { timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account } from './core.js';
+import { where, visit, Left, timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account, lastUse } from './core.js';
 import { exprEditor, catalog, forgetNames } from './expr.js';
 import { describe } from './plan.js';
 import * as V from './views.js';
@@ -42,6 +42,9 @@ const tool = (i, label, f, p = {}) => h('button', { type: 'button', class: 'icon
  */
 export function frame({ app, obj, on, back, title, mark, tools, settings, body, full, keys, side }) {
   const root = app ? '/papillon/suite/design/app/' + enc(app.uuid) : '/papillon/suite/design', small = localStorage.getItem('pp-nav') === 'small';
+  // A page that finished loading after the person went elsewhere must not replace the one they are on
+  const at = where(), view = at[app ? 3 : 1] || '', same = [['monitor', 'insights'], ['objects', 'build', 'plugins', 'tags', 'deleted']].some(l => l.includes(view) && l.includes(on));
+  if (obj ? !at.includes(obj.uuid) : at[0] !== 'design' || app && at[2] !== app.uuid || view !== (on || '') && !same) throw new Left('This page was left');
   const top = h('header', { class: 'dz-top' + (obj ? ' ed-head' : '') }, back && h('a', { class: 'icon-btn', href: back[0], title: 'Back to ' + back[1], 'aria-label': 'Back to ' + back[1], onclick: e => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); go(back[0]); } }, icon('chevron-left')), h('span', { class: 'dz-mark' }, obj || app ? kindIcon(obj?.kind || 'application') : h('img', { src: '/papillon/suite/static/logo.svg', alt: '' })), title, mark, tools,
     h('div', { class: 'dz-end' }, tool('search', 'Go to an object (Ctrl+K)', () => switcher()), settings && tool('cog', obj ? 'Object settings' : app ? 'Application settings' : `${term('designer')} settings`, e => popMenu(e.currentTarget, settings()), { 'aria-haspopup': 'menu' }), tool('grid', 'Navigation menu', act(elsewhere), { 'aria-haspopup': 'menu' }), account(), h('span', { class: 'dz-word' }, h('img', { src: '/papillon/suite/static/logo.svg', alt: '' }), 'papillon')));
   const item = ([i, l, p, who]) => { if (who === 'admin' && session.user.role !== 'admin') return null; const a = link(p === 'users' ? '/papillon/suite/admin/users' : root + (p ? '/' + p : ''), icon(i), h('span', {}, l)); a.title = l; if ((on || '') === p) a.setAttribute('aria-current', 'page'); return a; };
@@ -72,11 +75,13 @@ export let current = null;
 
 const APP_VIEWS = { explore: V.explore, build: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor, insights: V.insights }, ENV_VIEWS = { objects: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor, insights: V.insights, deleted: V.deleted, tags: V.tags, plugins: V.plugins };
 export async function open([a, id, obj]) {
-  typeNames = new Map((await objects()).filter(o => o.kind === 'recordType').map(o => [o.uuid, o.name]));
+  // Someone who has already gone on mustn't be brought back: this page also changes the address
+  const here = visit(), all = await objects(); here();
+  typeNames = new Map(all.filter(o => o.kind === 'recordType').map(o => [o.uuid, o.name]));
   if (a === 'app' && id) {
     current = id;
     if (obj && !APP_VIEWS[obj]) return editor(obj, id);
-    const app = await api('GET', 'studio/objects/' + enc(id)); if (app.kind !== 'application') return go('/papillon/suite/design/object/' + enc(id), true);
+    const app = await api('GET', 'studio/objects/' + enc(id)); here(); if (app.kind !== 'application') return go('/papillon/suite/design/object/' + enc(id), true);
     const seen = 'pp-app-' + id, view = obj || localStorage.getItem(seen) || 'explore';
     if (['explore', 'build'].includes(view)) localStorage.setItem(seen, view);
     if (!obj) history.replaceState({}, '', `/papillon/suite/design/app/${enc(id)}/${view}`);
@@ -232,8 +237,13 @@ export async function createBox(kind, app, done, opener) {
     if (file && !file.files[0]) throw new Error('Choose a file');
     if (newFolder && newFolder() !== null && !madeFolder) { if (!newFolder()) throw new Error('Name the new folder'); madeFolder = (await api('POST', 'studio/objects', { kind: 'folder', name: newFolder(), description: '', app })).uuid; }
     if (madeFolder && newFolder() !== null) x.parent = madeFolder;
-    if (file) { const f = new FormData(); f.append('file', file.files[0]); for (const [k, v] of Object.entries({ name: n.value, description: desc.value, app, parent: x.parent })) f.append(k, v); r = await api('POST', 'studio/documents', f); }
-    else r = await api('POST', 'studio/objects', { kind: kind === 'aiSkill' ? 'integration' : kind, ...(kind === 'aiSkill' ? { type: 'ai' } : {}), name: n.value, description: desc.value, app, ...x });
+    try {
+      if (file) { const f = new FormData(); f.append('file', file.files[0]); for (const [k, v] of Object.entries({ name: n.value, description: desc.value, app, parent: x.parent })) f.append(k, v); r = await api('POST', 'studio/documents', f); }
+      else r = await api('POST', 'studio/objects', { kind: kind === 'aiSkill' ? 'integration' : kind, ...(kind === 'aiSkill' ? { type: 'ai' } : {}), name: n.value, description: desc.value, app, ...x });
+    } catch (e) {
+      if (/prefix|^Names? of |^The name |^Give it a name/i.test(e.message)) return invalid(n, e.message);
+      throw e;
+    }
     for (const g of tags.value) await api('POST', `studio/tags/${enc(g)}/objects`, { uuids: [r.uuid] });
     forgetNames(); toast(`${n.value} created`); const show = () => { done?.(r.uuid); if (!/older|Center|group|document/i.test(kind)) openObj({ uuid: r.uuid, kind: kind === 'aiSkill' ? 'integration' : kind }, app); };
     // A new folder has no security yet; the document takes the folder's
@@ -308,30 +318,27 @@ export async function securityBox(id, st, title, after) {
   const draw = () => fill(box, parent && h('p', { style: { marginBottom: '12px' } }, 'Folder: ', h('strong', {}, parent.name), '. Roles marked “Inherited” also include that folder’s people.'), !has(/admin/i) && h('p', { class: 'notice' }, 'No one is an administrator here, so only Papillon administrators can change this security.'), Object.entries(roles).some(([, v]) => v.users.length) && h('p', { class: 'notice' }, 'Individual people are listed. Groups are easier to look after, and move between environments.'),
     table(['Role', 'People and groups', 'From folder', ''], Object.entries(roles).sort((a, b) => rank(a) - rank(b)).map(([r, v]) => [label(r), h('div', { class: 'row' }, ...['groups', 'users'].flatMap(k => v[k].map(x => h('span', { class: 'chip' }, icon(k === 'groups' ? 'users' : 'user'), k === 'groups' ? name(x) : x, can && h('button', { type: 'button', 'aria-label': 'Remove ' + name(x), onclick: () => { v[k] = v[k].filter(y => y !== x); changed = true; draw(); } }, icon('times'))))), v.all && 'Everyone', !v.groups.length && !v.users.length && !v.all && h('span', { class: 'muted' }, 'No one')), v.inherit ? 'Inherited' : '–', can && btn('Add', () => add(v), 'small')])));
   const add = v => { const q = input('', { placeholder: 'Type a name', 'aria-label': 'Person or group' }), out = h('div', { class: 'pal switch' }), d = dialog('Add to role', [q, out]); const find = async () => { const r = await api('GET', 'people?q=' + enc(q.value)); fill(out, r.map(x => h('button', { type: 'button', onclick: () => { const k = x.$obj === 'group' ? 'groups' : 'users'; if (!v[k].includes(x.id)) v[k].push(x.id); changed = true; d.close(); draw(); } }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))); }; q.oninput = act(find); q.focus(); };
-  draw(); const d = dialog(title || 'Security of ' + o.name, box, can ? [['Cancel', () => {}], ['Save', async () => { if (!changed) return; const r = await api('PUT', 'studio/objects/' + enc(id), { version: st?.o.version ?? o.version, roles: Object.fromEntries(Object.entries(roles).map(([r, v]) => [r, { users: v.users, groups: v.groups }])) }); if (st) { st.o.version = r.version; st.o.data.roles = roles; } toast('Security saved'); }, 'primary']] : [], 'big'); if (after) d.el.addEventListener('close', after);
-}
-/** An object as text people can compare. */
-function readable(o) {
-  const d = { ...o.data }, main = d.definition ?? d.expression; if (o.table) return JSON.stringify({ name: o.name, description: o.description, ...o.table }, null, 2);
-  const rest = o.kind === 'processModel' ? { ...o.model } : d; for (const k of ['definition', 'expression', 'roles', 'nodes', 'published', 'uuid', 'outputs']) if (!(o.kind === 'processModel' && k === 'nodes')) delete rest[k];
-  const t = [`Name: ${o.name}`, `Description: ${o.description}`]; if (d.params) { t.push('Inputs:', ...d.params.map(p => `  ${p.name}: ${typeName(p.type)}`)); delete rest.params; }
-  if (Object.keys(rest).length) t.push(JSON.stringify(rest, null, 2)); if (main != null) t.push('', main); return t.join('\n');
-}
-function diff(a, b) {
-  const x = a.split('\n'), y = b.split('\n'); let s = 0; while (s < x.length && s < y.length && x[s] === y[s]) s++; let e = 0; while (e < x.length - s && e < y.length - s && x.at(-1 - e) === y.at(-1 - e)) e++;
-  const p = x.slice(s, x.length - e), q = y.slice(s, y.length - e), out = x.slice(0, s).map(t => [' ', t]);
-  if (p.length * q.length > 4e6) out.push(...p.map(t => ['-', t]), ...q.map(t => ['+', t]));
-  else { const m = Array.from({ length: p.length + 1 }, () => new Uint32Array(q.length + 1)); for (let i = p.length - 1; i >= 0; i--) for (let j = q.length - 1; j >= 0; j--) m[i][j] = p[i] === q[j] ? m[i + 1][j + 1] + 1 : Math.max(m[i + 1][j], m[i][j + 1]); let i = 0, j = 0; while (i < p.length || j < q.length) { if (i < p.length && j < q.length && p[i] === q[j]) { out.push([' ', p[i++]]); j++; } else if (j >= q.length || (i < p.length && m[i + 1][j] >= m[i][j + 1])) out.push(['-', p[i++]]); else out.push(['+', q[j++]]); } }
-  return out.concat(x.slice(x.length - e).map(t => [' ', t]));
+  const save = async () => {
+    if (!changed) return;
+    const r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, roles: Object.fromEntries(Object.entries(roles).map(([r, v]) => [r, { users: v.users, groups: v.groups }])) });
+    // The security dialog loaded its own snapshot. Do not advance an older editor.
+    if (st && (r.merged || st.o.version !== o.version)) {
+      if (!st.dirty) { toast('Security saved'); return st.again(); }
+      st.stale = true;
+      toast('Security saved. Copy your other edits and reload before saving again.', true);
+      return;
+    }
+    if (st) { st.o.version = r.version; st.o.data.roles = roles; }
+    toast('Security saved');
+  };
+  draw();
+  const d = dialog(title || 'Security of ' + o.name, box, can ? [['Cancel', () => {}], ['Save', save, 'primary']] : [], 'big');
+  if (after) d.el.addEventListener('close', after);
 }
 export async function versionsBox(id, done, st) {
-  const u = 'studio/objects/' + enc(id), [o, r] = await Promise.all([api('GET', u), api('GET', u + '/versions')]), all = [{ version: o.version, at: null, by: '' }, ...r.filter(v => v.version !== o.version)], from = select(all.map(v => [String(v.version), `Version ${v.version}${v.version === o.version ? ' (latest)' : ''}`]), String(all[1]?.version ?? o.version), { 'aria-label': 'Compare from', class: 'slim' }), to = select(all.map(v => [String(v.version), `Version ${v.version}${v.version === o.version ? ' (latest)' : ''}`]), String(o.version), { 'aria-label': 'Compare to', class: 'slim' }), out = h('div', {});
-  const compare = async () => {
-    const [a, b] = await Promise.all([api('GET', `${u}/versions/${from.value}`), api('GET', `${u}/versions/${to.value}`)]), l = diff(readable(a), readable(b)), near = l.map((x, i) => l.slice(Math.max(0, i - 3), i + 4).some(y => y[0] !== ' '));
-    if (!near.some(Boolean)) return fill(out, h('p', { class: 'empty' }, `No differences in what ${term('designer')} reads. Security may have changed.`));
-    const rows = []; let gap = 0; l.forEach((x, i) => { if (!near[i]) { gap++; return; } if (gap) rows.push(h('div', { class: 'skip' }, `${gap} unchanged line${gap === 1 ? '' : 's'}`)); gap = 0; rows.push(h('div', { class: x[0] === '+' ? 'add' : x[0] === '-' ? 'del' : '' }, x[0] + ' ' + x[1])); }); if (gap) rows.push(h('div', { class: 'skip' }, `${gap} unchanged line${gap === 1 ? '' : 's'}`)); fill(out, h('pre', { class: 'diff' }, rows));
-  };
-  const d = dialog('Versions of ' + o.name, [table(['Version', 'Replaced', 'Saved by', ''], all.map(v => [v.version === o.version ? h('strong', {}, `${v.version}, latest`) : String(v.version), v.at ? new Date(v.at).toLocaleString(undefined, { timeZone: timeZone() }) : '–', v.by, v.version !== o.version && o.level !== 'viewer' && btn('Restore', async () => { if (!await confirmBox('Restore version ' + v.version + '?', (st?.dirty ? 'Your unsaved changes will be lost. ' : '') + 'It becomes the newest version. The current one stays in this list.', 'Restore')) return; await api('POST', u + '/restore', { version: v.version }); d.close(); setGuard(null); forgetNames(); toast('Restored'); done?.(); }, 'small')])), all.length > 1 && h('section', { class: 'block' }, h('div', { class: 'row' }, h('strong', {}, 'Compare'), from, 'with', to, btn('Compare', compare, 'small')), h('div', { style: { marginTop: '12px' } }, out))], [], 'big');
+  const u = 'studio/objects/' + enc(id), [o, r] = await Promise.all([api('GET', u), api('GET', u + '/versions')]), all = [{ version: o.version, at: null, by: '' }, ...r.filter(v => v.version !== o.version)];
+  const choices = all.map(v => [String(v.version), 'Version ' + v.version + (v.version === o.version ? ' (latest)' : '')]);
+  const d = dialog('Versions of ' + o.name, [table(['Version', 'Replaced', 'Saved by', ''], all.map(v => [v.version === o.version ? h('strong', {}, `${v.version}, latest`) : String(v.version), v.at ? new Date(v.at).toLocaleString(undefined, { timeZone: timeZone() }) : '–', v.by, v.version !== o.version && o.level !== 'viewer' && btn('Restore', async () => { if (!await confirmBox('Restore version ' + v.version + '?', (st?.dirty ? 'Your unsaved changes will be lost. ' : '') + 'It becomes the newest version. The current one stays in this list.', 'Restore')) return; await api('POST', u + '/restore', { version: v.version }); d.close(); setGuard(null); forgetNames(); toast('Restored'); done?.(); }, 'small')])), all.length > 1 ? h('section', { class: 'block' }, h('h3', {}, 'Compare versions'), V.versionComparison(u, choices)) : h('p', { class: 'muted' }, 'Save another version to compare changes.')], [], 'big');
 }
 
 // ---- Object editor ----
@@ -342,19 +349,31 @@ async function editor(id, app) {
   if (o.kind === 'application') return go('/papillon/suite/design/app/' + enc(id), true);
   const st = { o, app, dirty: false, can: o.level === 'editor' || o.level === 'admin', change: {}, extra: {}, keys: {}, center: h('div', { class: 'ed-center' }), tools: h('div', { class: 'ed-tools' }) }, again = () => editor(id, app);
   const mark = h('span', { class: 'saved', role: 'status' }, `Version ${o.version}`), save = btn(o.kind === 'processModel' ? 'Save & Publish' : 'Save', () => st.save().finally(() => setTimeout(status)), 'primary', { disabled: true, title: 'Ctrl+S' }), hist = h('div', { class: 'row tight' }), title = h('h1', {}, o.name);
-  const status = () => { mark.className = st.dirty ? 'dirty' : 'saved'; mark.textContent = st.dirty ? (st.drafted ? 'Draft, not published' : 'Unsaved changes') : `Version ${o.version}`; save.disabled = saving || !st.dirty || !st.can; };
+  const status = () => {
+    const dirty = st.dirty || st.pending;
+    mark.className = dirty ? 'dirty' : 'saved';
+    mark.textContent = dirty ? (st.drafted ? 'Draft, not published' : 'Unsaved changes') : `Version ${o.version}`;
+    save.disabled = saving || !dirty || !st.can;
+  };
   st.status = () => status(); st.again = () => { setGuard(null); return again(); };
   let edits = 0, saving = false;
+  st.editNumber = () => edits;
+  st.publishing = () => saving;
   st.touch = () => { if (!st.can) return; edits++; st.dirty = true; st.drafted = false; status(); };
   st.save = async () => {
     if (saving || !st.dirty || !st.can) return;
+    if (st.savingDraft) return toast('Wait for the draft to finish saving', true);
     if (st.stale) {
-      dialog('Reload before saving again', [h('p', {}, 'Your last save was merged with someone else\'s, and this tab doesn\'t show their changes yet. Saving from it again could undo theirs or yours.'), h('p', {}, 'Copy the edits you still need, then reload.')], [['Keep editing', () => {}, 'primary']]);
+      dialog('Reload before saving again', [h('p', {}, 'This tab doesn’t show the latest version. Another save could overwrite changes.'), h('p', {}, 'Copy the edits you still need, then reload.')], [['Keep editing', () => {}, 'primary']]);
       return;
     }
     saving = true; status();
-    const submitted = edits;
-    let r; try { r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, ...st.collect() }); } catch (e) {
+    let r, submitted;
+    try {
+      if (st.beforeSave && !await st.beforeSave()) return;
+      submitted = edits;
+      r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, ...st.collect() });
+    } catch (e) {
       if (e.code === 409) {
         dialog('Changes not saved', [h('p', {}, e.message), h('p', {}, 'Your edits are still in this tab. Copy them before reloading.')], [['Keep editing', () => {}, 'primary']]);
         return;
@@ -362,13 +381,14 @@ async function editor(id, app) {
       st.failed?.(e); throw e;
     } finally { saving = false; status(); }
     forgetNames();
-    if (r.merged && edits === submitted) {
+    if (r.merged && edits === submitted && !st.pending) {
       st.dirty = false; setGuard(null); toast('Saved and merged'); return again();
     }
-    if (!r.merged) o.version = r.version;
+    if (!r.merged) { o.version = r.version; st.published?.(); }
     if (r.merged) { st.stale = true; toast('Saved and merged. Copy your newer edits and reload this tab before saving them.'); return; }
-    if (edits !== submitted) { toast('Saved, but newer edits are still unsaved'); return; }
-    st.dirty = false; st.drafted = false; status(); toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
+    if (edits === submitted) { st.dirty = false; st.drafted = false; status(); }
+    if (edits !== submitted || st.pending) { toast('Saved, but newer edits are still unsaved'); return; }
+    toast('Saved'); if (st.reload) { setGuard(null); return again(); } st.saved?.();
   };
   // By default, everything edited in `change` and `extra` is sent
   st.collect = () => ({ ...(Object.keys(st.change).length && { change: st.change }), ...st.extra });
@@ -384,12 +404,15 @@ async function editor(id, app) {
   frame({ obj: o, app: home, back: home ? [`/papillon/suite/design/app/${app}/build`, home.name] : ['/papillon/suite/design/objects', 'Objects'], title: h('div', { class: 'dz-title' }, title, st.after = h('span', { class: 'ed-after' })), mark: [st.center, h('span', { class: 'grow' }), people, mark, !st.can && h('span', { class: 'chip' }, icon('eye'), 'Read only')], tools: [hist, st.tools, st.can && save], settings, full: true, keys: st.keys, body: h('div', { class: 'studio' }, st.bar = h('div', { class: 'ed-bar', hidden: true }), st.newer, body) });
   // Design guidance for the saved version, as a button beside the name
   const guide = async () => { const l = (await api('GET', 'studio/health?object=' + enc(id))).findings, w = l.filter(x => x.level === 'warning').length; fill(st.after, l.length > 0 && h('button', { type: 'button', class: 'guide' + (w ? ' warn' : ''), title: 'Design guidance', 'aria-label': `Design guidance: ${l.length}`, onclick: () => dialog('Design Guidance', [['warning', 'Warnings'], ['recommendation', 'Recommendations']].map(([k, n]) => { const s = l.filter(x => x.level === k); return s.length > 0 && h('section', { class: 'guide-list ' + k }, h('h3', {}, n), h('ul', {}, s.map(x => h('li', {}, h('strong', {}, x.group + ': '), x.text + '.')))); })) }, icon(w ? 'warning' : 'info'), l.length)); }, st_save = st.save; st.save = async () => { await st_save(); guide().catch(() => {}); }; guide().catch(() => {});
-  setGuard(() => st.dirty && !st.drafted); visited(o, app);
+  setGuard(() => st.pending || st.dirty && !st.drafted); visited(o, app);
   // Others with this object open, and newer versions they save
   let told = 0;
+  let pinged = 0;
   const here = async () => {
-    if (!document.body.contains(body)) { clearInterval(ping); removeEventListener('focus', seen); api('POST', `studio/objects/${enc(id)}/presence`, { leaving: true }).catch(() => {}); return; }
-    let r; try { r = await api('POST', `studio/objects/${enc(id)}/presence`, { editing: st.dirty }); } catch { return; }
+    if (!document.body.contains(body)) { clearInterval(ping); removeEventListener('focus', seen); api('POST', `studio/objects/${enc(id)}/presence`, { leaving: true }, true).catch(() => {}); return; }
+    // Only a person at work keeps the session alive, not an editor left open
+    const idle = lastUse() < pinged; pinged = Date.now();
+    let r; try { r = await api('POST', `studio/objects/${enc(id)}/presence`, { editing: st.dirty }, idle); } catch { return; }
     fill(people, r.others.map(p => h('span', { class: 'chip' + (p.editing ? ' warn' : ''), title: p.editing ? `${p.name} has unsaved changes here. Separate edits can be merged on save` : `${p.name} has this open` }, icon('user'), p.name.split(' ')[0], p.editing && ' (editing)')));
     if (r.version > o.version && r.version !== told && !saving) {
       told = r.version;

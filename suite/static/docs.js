@@ -1,5 +1,56 @@
 // Short help for the functions designers use most: "group | inputs | what it does".
 const T = `
+numprocessesforprocessmodelforstatus|Process|processModelId, status, includeSubProcessData|Counts instances with a given status
+numtasksforprocessmodelforstatus|Process|processModelId, status, includeSubProcessData|Counts tasks with a given status
+numontimeprocessesforprocessmodel|Process|processModelId, includeSubProcessData|Counts processes within a fixed model deadline
+numoverdueprocessesforprocessmodel|Process|processModelId, includeSubProcessData|Counts processes past a fixed model deadline, including late completions
+averagetasklagtimeforprocessmodel|Process|Id, includeSubProcessData|Average days from assignment to the first recorded a!acceptTask
+averagetaskworktimeforprocessmodel|Process|Id, includeSubProcessData|Average days from recorded acceptance to completion or now
+numontimetasksforprocessmodel|Process|processModelId, includeSubProcessData|Counts open or completed tasks within deadline or without one
+numoverduetasksforprocessmodel|Process|processModelId, includeSubProcessData|Counts late tasks including late completions
+averagetaskcompletiontimeforprocessmodel|Process|Id, includeSubProcessData|Average days from assignment to completion or now
+a!userRecordFilterList|Records|-|Offers Active and Inactive on a Boolean active field, with Active selected
+a!latestHealthCheck|System|-|Runs the local administrator health report and returns findings under report
+a!doesUserHaveAccess|People|fields|Checks whether all selected fields are readable
+a!groupsByType|People|groupType, pagingInfo|Pages through groups of one type
+torecord|Text|xml, type|Reads flat XML into a custom data type
+todatasubset|Lists|arrayToPage, pagingConfiguration|Applies all sort keys before selecting a page
+a!customFieldSum|Records|value|Adds numbers from the row
+a!customFieldSubtract|Records|value1, value2|Subtracts the second number from the first
+a!customFieldMultiply|Records|value|Multiplies numbers from the row
+a!customFieldDivide|Records|numerator, denominator|Divides two numbers
+a!customFieldConcat|Records|value|Joins values as text
+a!customFieldCondition|Records|field, operator, value|Tests a field against a value
+a!customFieldDateDiff|Records|startDate, endDate, interval|Counts whole elapsed days, hours, minutes or seconds
+a!customFieldDefaultValue|Records|value, default|Uses the first nonempty fallback
+a!customFieldMatch|Records|value, equals, whenTrue, then, default|Chooses the first matching result
+a!customFieldLogicalExpression|Records|operator, conditions|Combines tests using AND or OR
+userday|Dates|date|Day of the month in the user’s zone
+usermonth|Dates|date|Month in the user’s zone
+useryear|Dates|date|Year in the user’s zone
+userweekday|Dates|date, return_type|Local weekday with Sunday or Monday first
+userweeknum|Dates|date, methodology|Local week number with a chosen first weekday
+userdayofyear|Dates|date|Local day number starting at one
+userdaysinmonth|Dates|month, year|Number of days in a Gregorian month
+usereomonth|Dates|starting_date, months|Last day of the shifted local month
+useredate|Dates|start_date, months|Shifts the local date by whole months
+userisleapyear|Dates|year|Checks a Gregorian year for a leap day
+userlocale|Dates|user|Preferred language and region
+isInDaylightSavingTime|Dates|date, timezone|Checks the daylight offset at an instant
+a!startsWith|Text|text, startsWithText|Checks the beginning, including case
+a!endsWith|Text|text, endsWithText|Checks the ending, including case
+a!isInText|Text|text, subtext|Looks for a substring
+a!leftb|Text|text, num_bytes, encoding|Takes whole characters from the first UTF-8 bytes
+leftb|Text|text, num_bytes, encoding|Takes whole characters from the first UTF-8 bytes
+a!rightb|Text|text, num_bytes, encoding|Takes whole characters from the last UTF-8 bytes
+rightb|Text|text, num_bytes, encoding|Takes whole characters from the last UTF-8 bytes
+a!midb|Text|text, start_num, num_bytes, encoding|Reads a range of UTF-8 bytes starting at one
+midb|Text|text, start_num, num_bytes, encoding|Reads a range of UTF-8 bytes starting at one
+a!replaceb|Text|old_text, start_num, num_chars, new_text, encoding|Replaces a range of UTF-8 bytes
+replaceb|Text|old_text, start_num, num_chars, new_text, encoding|Replaces a range of UTF-8 bytes
+a!swissFranc|Text|number, decimals, noApostrophes, showPrefixSymbol|Formats francs with optional CHF prefix
+swissFranc|Text|number, decimals, noApostrophes, showPrefixSymbol|Formats francs with optional CHF prefix
+urlwithparameters|Text|path, parameterNames, parameterValues|Adds encoded query parameters to a URL
 append|Lists|array, value|Adds a value to the end of a list
 index|Lists|data, index, default|Reads an item by position or a field by name, with a fallback when it isn’t there
 insert|Lists|array, value, index|Adds a value at a position
@@ -62,6 +113,10 @@ exact|Text|text1, text2|True when texts match, including case
 like|Text|text, pattern|Matches with * and ?
 text|Text|value, format|Formats a number or date, such as "0.00" or "d mmm yyyy"
 fixed|Text|number, decimals, noCommas|A number with a set number of decimals
+a!fixed|Text|number, decimals, no_commas|A number with a set number of decimals
+soundex|Text|text|A code that is the same for names that sound alike
+insertkey|Text|key, startDelimiter, endDelimiter|Puts delimiters around a key
+extractanswers|Text|questions, text|Reads the answers from text laid out by insertquestions()
 dollar|Text|number, decimals, noCommas|A number shown in dollars
 a!currency|Text|isoCode, value, decimals|A number shown in a currency
 initials|Text|text|First letter of each word
@@ -107,6 +162,9 @@ a!toJson|Conversion|value|To JSON text
 a!fromJson|Conversion|jsonText|Reads JSON text
 abs|Numbers|number|Drops the minus sign
 round|Numbers|number, decimals|Rounds
+a!round|Numbers|number, num_digits|Rounds halves to the nearest even digit, to 2 places unless told otherwise
+a!roundup|Numbers|number, num_digits|Rounds away from zero, to 2 places unless told otherwise
+a!rounddown|Numbers|number, num_digits|Rounds towards zero, to 2 places unless told otherwise
 rounddown|Numbers|number, decimals|Rounds towards zero
 roundup|Numbers|number, decimals|Rounds away from zero
 ceiling|Numbers|number|Up to the next whole number
@@ -120,15 +178,18 @@ product|Numbers|number1, number2|Multiplies
 power|Numbers|base, exponent|Raises to a power
 sqrt|Numbers|number|Square root
 rand|Numbers|count|Random numbers from 0 to 1
+a!rand|Numbers|count|Random numbers from 0 to 1
+frequency|Numbers|data_array, bins_array|Counts how many numbers fall in each range
 a!map|Data|name: value|Makes a map of named values
 a!keys|Data|map|The names in a map
 a!urlForSite|Links|sitePage, urlParameters|Address of a site page, e.g. 'site!My Site.pages.home'
 a!urlForPortal|Links|portalPage, urlParameters, locale|Address of a public portal page
 a!urlForRecord|Links|recordType, targetLocation, identifier, view|Record addresses for a site page or "TEMPO"
-readexcelsheet|Data|excelDocument, sheetNumber, startRow, numberOfColumns, password, stopReadingAtFirstBlankRow|Read .xlsx rows into .result. Sheet and row numbers start at zero. Use .values for the cells
-readexcelsheetpaging|Data|excelDocument, sheetNumber, pagingInfo, numberOfColumns, password, stopReadingAtFirstBlankRow|Read an .xlsx page into .data. Sheet numbers start at zero and paging starts at one
+readexcelcellbyname|Data|excelDocument, cellName, sheetNumber|Read a formatted named cell or address. Pass true as positional argument 4 for raw values
+readexcelsheet|Data|excelDocument, sheetNumber, startRow, numberOfColumns, password, stopReadingAtFirstBlankRow|Read .xlsx rows into .result. Sheet and row numbers start at zero. Use .values for formatted cells. Pass true as positional argument 7 for raw values
+readexcelsheetpaging|Data|excelDocument, sheetNumber, pagingInfo, numberOfColumns, password, stopReadingAtFirstBlankRow|Read an .xlsx page into .data. Sheet numbers start at zero and paging starts at one. Pass true as positional argument 7 for raw values
 a!queryRecordType|Data|recordType, fields, filters, pagingInfo, fetchTotalCount, relatedRecordData|Reads records. The rows are in .data
-a!eventHistoryList|Interface|recordType, identifier, label, labelPosition, instructions, showWhen|Shows up to 100 events for a readable record, most recent first
+a!eventHistoryList|Interface|recordType, identifier, label, labelPosition, instructions, showWhen|Shows events for a readable record, newest first. Load more events continues in pages of 100 by default
 a!recordData|Data|recordType, filters, relatedRecordData|Records for a grid or chart
 a!queryFilter|Data|field, operator, value, applyWhen|One condition, such as field = value
 a!queryLogicalExpression|Data|operator, filters, logicalExpressions, ignoreFiltersWithEmptyValues|Combines conditions with AND or OR
@@ -140,7 +201,25 @@ a!measure|Data|function, field, filters, alias|COUNT, SUM, AVG, MIN or MAX
 a!save|Saving|target, value|Saves a value into a variable. Use save!value for what was entered
 a!writeRecords|Saving|records, onSuccess, onError|Creates or updates records
 a!deleteRecords|Saving|records, onSuccess, onError|Deletes records
-a!startProcess|Saving|processModel, processParameters, onSuccess, onError|Starts a process
+a!startProcess|Saving|processModel, processParameters, isSynchronous, onSuccess, onError, onIncomplete|Starts a process
+a!cancelProcess|Saving|processId, onSuccess, onError|Cancels a running process
+a!completeTask|Saving|taskId, taskInputs, onSuccess, onError|Completes a task assigned to this person
+a!createFolder|Saving|name, parentFolder, onSuccess, onError|Creates a folder for documents
+a!createKnowledgeCenter|Saving|name, onSuccess, onError|Creates a top folder for documents
+a!deleteKnowledgeCenter|Saving|knowledgeCenter, deleteSubfolders, onSuccess, onError|Deletes a top folder
+a!editKnowledgeCenterProperties|Saving|knowledgeCenter, name, onSuccess, onError|Renames a top folder
+a!writeToMultipleDataStoreEntities|Saving|valuesToStore, onSuccess, onError|Writes to several entities of one data store, all or nothing
+a!syncRecords|Saving|recordType, identifiers, onSuccess, onError|Works out custom fields again for rows changed elsewhere
+a!moveFolder|Saving|folder, destinationFolder, destinationKC, onSuccess, onError|Moves a folder and what's in it
+a!editFolderProperties|Saving|folder, name, onSuccess, onError|Renames a folder
+a!lockDocument|Saving|document, onSuccess, onError|Stops other people replacing a document
+a!unlockDocument|Saving|document, onSuccess, onError|Lets others replace it again
+a!exportProcessReportToExcel|Saving|report, filters, context, documentName, saveInFolder, includeHeader, onSuccess, onError|Exports visible report columns to a new workbook in fv!newDocument
+a!exportProcessReportToCsv|Saving|report, filters, context, documentName, saveInFolder, includeHeader, onSuccess, onError|Exports visible report columns to a new CSV in fv!newDocument
+a!moveDocument|Saving|document, destination, onSuccess, onError|Moves uploaded documents to a folder
+a!editDocumentProperties|Saving|document, name, description, onSuccess, onError|Renames or describes an uploaded document
+a!deleteDocument|Saving|document, onSuccess, onError|Deletes uploaded documents
+a!deleteFolder|Saving|folder, deleteSubfolders, onSuccess, onError|Deletes a folder made while running
 loggedInUser|People|-|Whoever is signed in
 user|People|username, property|A detail about someone, such as "firstName" or "email"
 group|People|groupId, property|A detail about a group
