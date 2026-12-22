@@ -13,7 +13,17 @@ use serde_json::Value as J;
 use std::sync::Arc;
 
 type R<T> = Result<T, ExprError>;
-pub fn db(e: postgres::Error) -> ExprError { ExprError::new(format!("Database error: {}", e.as_db_error().map_or(e.to_string(), |d| d.message().to_string()))) }
+pub fn db(e: postgres::Error) -> ExprError {
+    if let Some(d) = e.as_db_error() {
+        #[cfg(not(target_arch = "wasm32"))]
+        let code = d.code().code();
+        #[cfg(target_arch = "wasm32")]
+        let code = d.code();
+        if let Some(message) = crate::db::conflict(code) { return ExprError::new(message) }
+        return ExprError::new(format!("Database error: {}", d.message()))
+    }
+    ExprError::new(format!("Database error: {e}"))
+}
 fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 
 #[derive(Clone, Debug)]

@@ -93,6 +93,168 @@ def race(a, b, run):
     with ThreadPoolExecutor(2) as pool:
         return list(pool.map(worker, (a, b)))
 
+def contend(a, b, actions):
+    """Each action gets a client slot and starts at the same barrier."""
+    gate = Barrier(len(actions))
+    def worker(pair):
+        i, action = pair
+        gate.wait(timeout=5)
+        return action((a,b)[i%2])
+    with ThreadPoolExecutor(len(actions)) as pool:
+        replies = list(pool.map(worker, enumerate(actions)))
+    for code, body in replies:
+        assert code in (200,400,403,409) and not re.search(r"database error|db error|deadlock detected|SQLSTATE",str(body),re.I), (code,body)
+    return [code for code, _ in replies]
+
+def exercise_process_races(adm, ben, b, model, started, step, param):
+    section("Two engines advancing the same process")
+    a = adm.node
+    start = step(0,"core.0","Begin",[1])
+    end = step(3,"core.1","End",[])
+    who = [dict(kind="user",value="ben")]
+    first = step(1,"internal.17","Check",[2],assignees=who,allowsBack=True,notify=True)
+    first["to"][0]["chained"] = True
+    second = step(2,"internal.17","Decide",[3],assignees=who,
+        escalations=[dict(amounts=[["days","1"]],reassign=[dict(kind="user",value="ana")],email=[],message="")],
+        exceptions=[dict(amounts=[["days","2"]],to=3,absolute="")])
+    child = model("RCX Decision",[],[start,first,second,end])
+    parent = model("RCX Request",[("answer","Text")],[start,
+        step(1,"internal.38","Decision",[2],sub=dict(model=child,asynchronous=False,inputs=[],outputs=[])),
+        step(2,"papillon.receive-message","Listen",[3],params=[param("Correlation",'"ticket"')],
+             outputs=[dict(target="answer",expr="ac!Body")]),end])
+    def begin():
+        started(parent,{})
+        pid = sql_one(f"select max(id) from pp_process where model='{parent}'")
+        return pid, sql_one(f"select id from pp_process where parent={pid}")
+    def control(pid,action):
+        return lambda n: adm("POST",f"/suite/api/admin/processes/{pid}/{action}",{},node=n)
+    def decide(cid):
+        tid = int(sql_one(f"select id from pp_task where process={cid} and status='assigned'"))
+        c,r = Screen(ben,kind="task",id=tid).send("Done")
+        assert c==200 and r.get("nextTask"),r
+        return r["nextTask"]
+    def submit(tid):
+        screen = Screen(ben,kind="task",id=tid)
+        return lambda n: screen.send("Done",node=n)
+    def due(cid):
+        return sql_one(f"""with due as (update pp_job set run_at=now()
+            where kind in ('timer','escalation') and payload->>'process'='{cid}' returning kind)
+            select string_agg(kind,',' order by kind) from due""")=="escalation,timer"
+    pid, cid = begin()
+    task = sql_one(f"select id from pp_task where process={cid}")
+    def assign(n):
+        return adm("POST",f"/suite/api/tasks/{task}/reassign",dict(username="ana"),node=n)
+    eq("repeating an administrator handoff changes the owner once",sorted(contend(a,b,[assign]*8)),[200]+[409]*7)
+    eq("the handoff names the new owner",sql_one(f"select status,owner from pp_task where id={task}"),"accepted|ana")
+    # Node b has assignment email turned off.
+    mail = sql_one(f"select count(*) from pp_outbox where body like '%/suite/tasks/{task}' and recipients like '%ana@example.com%'")
+    check("the new owner gets at most one notification",mail in ("0","1"),mail)
+    assert control(cid,"cancel")(a)[0]==200
+    codes = contend(a,b,[control(pid,"retry")]*8)
+    eq("only one retry takes the failed step",sorted(codes),[200]+[409]*7)
+    cid = sql_one(f"select id from pp_process where parent={pid} and status='active'")
+    tid = decide(cid)
+    codes = contend(a,b,[submit(tid) for _ in range(8)])
+    eq("one submission advances the child",sorted(codes),[200]+[409]*7)
+    assert due(cid)
+    def send():
+        screen = Screen(adm,kind="preview",expression=f'a!buttonWidget(label:"Send",saveInto:a!sendMessage(processModel:"{parent}",correlation:"ticket",body:"received"))')
+        return lambda n: screen.send("Send",node=n)
+    eq("competing messages are handled",contend(a,b,[send() for _ in range(6)]),[200]*6)
+    check("late jobs leave the completed task alone and the parent gets its answer",until(lambda:
+        sql_one(f"""select p.status,p.pvs->>'answer',t.status,t.owner from pp_process p,pp_task t
+            where p.id={pid} and t.id={tid} and not exists(select from pp_job where payload->>'process' in ('{cid}','{pid}'))""")=="completed|received|completed|ben",10))
+    eq("subprocess, listener and end each finish once",sql_one(f"""select state->'done'->>'1',
+        state->'done'->>'2',state->'done'->>'3' from pp_process where id={pid}"""),"1|1|1")
+
+    pid,cid = begin()
+    tid = decide(cid)
+    path = f"/suite/api/tasks/{tid}/"
+    back = lambda n: ben("POST",path+"back",node=n)
+    handoff = lambda n: ben("POST",path+"reassign",dict(username="ana"),node=n)
+    actions = [fn for _ in range(2) for fn in (submit(tid),back,handoff,control(pid,"cancel"),control(pid,"retry"))]
+    # Keep the tree locked briefly so the workers and both sets of clients queue together.
+    with ThreadPoolExecutor(1) as pool:
+        hold = pool.submit(sql,f"begin; select id from pp_process where id={pid} for update; select pg_sleep(2); rollback")
+        assert until(lambda: sql_one(f"select pid from pg_stat_activity where query like 'begin; select id from pp_process where id={pid} %' and wait_event='PgSleep'"),3)
+        assert due(cid)
+        codes = contend(a,b,actions)
+        assert hold.result()
+    submitted, restored, reassigned, cancelled, retried = [codes[i::5].count(200) for i in range(5)]
+    eq("one cancellation wins",cancelled,1)
+    check("at most one submit, back or handoff",submitted+restored+reassigned<=1,codes)
+    eq("no retry without an error",retried,0)
+    result = sql_one(f"""select p.status,c.status,count(t.id) filter(where t.status in ('assigned','accepted')),
+        count(t.id) filter(where t.node=2 and t.status='completed'), count(t.id) filter(where t.restored)
+        from pp_process p join pp_process c on c.parent=p.id join pp_task t on t.process=c.id
+        where p.id={pid} group by p.status,c.status""")
+    # The exception can finish the child even without a successful submission.
+    outcomes = ["completed"] if submitted else ["cancelled"] if restored else ["completed","cancelled"]
+    check("no open tasks or duplicate transitions",result in [
+        f"cancelled|{state}|0|{submitted}|{restored}" for state in outcomes],(result,codes))
+
+def exercise_record_races(adm, b, model, step, param):
+    section("Record conflicts on two nodes")
+    a = adm.node
+    studio = "/suite/api/studio/objects"
+    for name, field, kind in [("Room","title","Text"),("Booking","room","Integer")]:
+        fields = [dict(name="id",type="Integer",key=True),dict(name=field,type=kind)]
+        c,r = adm("POST",studio,dict(kind="recordType",name="RCX "+name,table="rcx_"+name.lower(),fields=fields))
+        assert c==200,r
+    assert sql("""alter table appdata.rcx_room add constraint private_choice unique(title);
+        alter table appdata.rcx_booking add constraint private_link foreign key(room) references appdata.rcx_room(id);
+        insert into appdata.rcx_room values (1,'One'),(2,'Two'),(3,'Three')""")
+    def save(record, action="write"):
+        screen = Screen(adm,kind="preview",expression=f'a!buttonWidget(label:"Save",saveInto:a!{action}Records(records:{record}))')
+        assert screen.status==200,screen.r
+        return lambda n: screen.send("Save",node=n)
+    def room(i,title):
+        return save(f"""'recordType!RCX Room'(id:{i},title:"{title}")""")
+    def remove(i):
+        return save(f"""'recordType!RCX Room'(id:{i})""","delete")
+    def conflict(label,actions,why):
+        replies = race(a,b,lambda node: actions[0 if node is a else 1](node))
+        check(label,sorted(c for c,_ in replies)==[200,400] and
+            any(c!=200 and why in r.get("error","") and "private_" not in str(r) for c,r in replies),replies)
+    conflict("only one person gets the title",[room(1,"Shared"),room(2,"Shared")],"already")
+    eq("one shared title",sql_one("select count(*) from appdata.rcx_room where title='Shared'"),"1")
+    conflict("deleting a room while booking it",[remove(3),save("'recordType!RCX Booking'(room:3)")],"related")
+    check("no orphan booking",sql_one("select (select count(*) from appdata.rcx_room where id=3),count(*) from appdata.rcx_booking") in ("0|0","1|1"))
+    # A constraint checked by COMMIT bypasses the individual write's error handler.
+    assert sql("""alter table appdata.rcx_room drop constraint private_choice,
+        add constraint private_late unique(title) deferrable initially deferred""")
+    conflict("a conflict at commit is also readable",[room(1,"Late"),room(2,"Late")],"already")
+    eq("one commit survives",sql_one("select count(*) from appdata.rcx_room where title='Late'"),"1")
+    assert sql("alter table appdata.rcx_room drop constraint private_late")
+    # Two batches update the same pair in reverse order. Give both time to lock their first row.
+    assert sql("""create function appdata.rcx_delay() returns trigger language plpgsql as $$
+        begin perform pg_sleep(0.3); return new; end $$;
+        create trigger rcx_delay after update on appdata.rcx_room for each row execute function appdata.rcx_delay()""")
+    try:
+        def batch(ids,title):
+            return save("{"+",".join(f"""'recordType!RCX Room'(id:{i},title:"{title}")""" for i in ids)+"}")
+        left, right = batch([1,2],"Left"), batch([2,1],"Right")
+        replies = race(a,b,lambda n: (left if n is a else right)(n))
+        check("opposing writers finish or get a readable retry",any(c==200 for c,_ in replies) and
+            all(c==200 or (c in (400,409) and "try again" in r["error"]) for c,r in replies),replies)
+        check("no partial batch",sql_one("select string_agg(title,',' order by id) from appdata.rcx_room where id in (1,2)") in ("Left,Left","Right,Right"))
+    finally:
+        assert sql("drop trigger rcx_delay on appdata.rcx_room; drop function appdata.rcx_delay()")
+    doc = adm.upload("rooms.csv",b"id,title\n4,Imported\n5,Extra\n")
+    load = model("RCX Import",[],[step(0,"core.0","Begin",[1]),
+        step(1,"Import CSV to DB","Load",[2],params=[param("Document",f'todocument("{doc}")'),param("TableName",'"rcx_room"')]),
+        step(2,"core.1","End",[])])
+    def upload(n):
+        return adm("POST",studio+"/"+load+"/start",{"inputs":{}},node=n)
+    eq("simultaneous imports start",contend(a,b,[upload]*4),[200]*4)
+    codes = contend(a,b,[fn for _ in range(4) for fn in (upload,room(4,"Edited"),remove(4))])
+    eq("concurrent saves, deletes and imports return normally",codes,[200]*12)
+    eq("one whole import, seven readable conflicts",sql_one(f"""select count(*) filter(where status='completed'),
+        count(*) filter(where status='paused' and state->'tokens'->0->>'message' like '%already%' and state::text not like '%rcx_room_pkey%')
+        from pp_process where model='{load}'"""),"1|7")
+    check("a failed import never restores its first row",sql_one("select coalesce(max(title),'deleted') from appdata.rcx_room where id=4") in ("Edited","deleted"))
+    eq("import committed its second row once",sql_one("select title from appdata.rcx_room where id=5"),"Extra")
+
 class Screen:
     """Drives a screen the way the browser does."""
     def __init__(s, c, **k):
@@ -393,6 +555,10 @@ def exercise_online_indexes(a, b, sql, sql_one):
             startup = workers.submit(a.cli, "start")
             builder = until(lambda: sql_one("select pid from pg_stat_progress_create_index where datname=current_database() and relid='pp_process'::regclass and command='CREATE INDEX CONCURRENTLY'"))
             assert builder
+            def reported():
+                return any("pp_monitor_order" in line and "waiting for writers" in line and f"blocking PIDs {{{writer}}}" in line
+                           for line in (a.home/"logs/server.log").read_text().splitlines())
+            check("the log names the index, wait phase and blocking writer",until(reported,10))
             check("another writer can continue",sql("begin; set local lock_timeout='1s'; insert into pp_process(id,model,model_version,name,status,pvs,state,initiator) values (-121,'test',1,'test','completed','{}','{}','admin'); rollback"))
             check("an older node is not held up by the build",sql("begin; set local statement_timeout='2s'; select pg_advisory_xact_lock(7271001); rollback"))
             assert sql_one(f"select pg_cancel_backend({builder})::text")=="true"
@@ -4341,6 +4507,8 @@ def main():
     eq("and can start it again",adm("POST",f"/suite/api/admin/processes/{parent_id}/retry",{})[0],200)
     check("with a new child",pid18(child18)!=child_id and sql_one(f"select status from pp_process where id={parent_id}")=="active")
     cancel18(parent_id)
+    exercise_process_races(adm,ben,b,model,started,step,P_)
+    exercise_record_races(adm,b,model,step,P_)
     section("Waits that end")
     def sub18(**k): return dict(sub=dict(model=child18,asynchronous=False,inputs=[],outputs=[]),**k)
     soon = [dict(amounts=[["minutes","0.03"]],to=3,absolute="")]

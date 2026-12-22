@@ -366,12 +366,15 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
             }
         }
         c.execute("update pp_task set pool=(select array_agg(kind||':'||case when kind='user' then lower(id) else id end) from pp_task_assignee where task=$1) where id=$1 and pool is null", &[&id])?;
+        // Administrators still see the task after a handoff. Don't notify the same owner twice.
+        if c.execute("update pp_task set owner=$2,status='accepted' where id=$1 and (status<>'accepted' or owner is distinct from $2)", &[&id, &owner])? == 0 {
+            return deny(409, "This person already owns the task")
+        }
         if t.shared {
             c.execute("update pp_task set return_groups=array(select id from pp_task_assignee where task=$1 and kind='group') where id=$1", &[&id])?;
         }
         c.execute("delete from pp_task_assignee where task=$1", &[&id])?;
         c.execute("insert into pp_task_assignee values ($1,'user',$2)", &[&id, &owner])?;
-        c.execute("update pp_task set owner=$2,status='accepted' where id=$1", &[&id, &owner])?;
     }
     drop(c);
     if action != "accept" { h.assignment_mail(id, &t.name)?; }
@@ -435,7 +438,15 @@ pub fn back(h: &PHost, id: i64) -> Result<i64> {
     Ok(again)
 }
 
-pub fn retry(h: &PHost, id: i64) -> Result<()> { if !resume(h, id, &|e, s, _| { e.retry(s); Ok(true) })? { bail!("This process has already ended") } Ok(()) }
+pub fn retry(h: &PHost, id: i64) -> Result<()> {
+    if !resume(h, id, &|e, s, _| {
+        // Another retry may have cleared the error while we waited for the tree lock.
+        if !s.tokens.iter().any(|t| t.state == "error") { return crate::http::deny(409, "This process has no failed steps to retry") }
+        e.retry(s);
+        Ok(true)
+    })? { bail!("This process has already ended") }
+    Ok(())
+}
 pub fn cancel(h: &PHost, id: i64) -> Result<()> {
     cancel_tree(h, id)?;
     let r = h.c.borrow_mut().query_one("select parent,parent_token,name from pp_process where id=$1", &[&id])?;

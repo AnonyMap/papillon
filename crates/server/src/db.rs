@@ -44,6 +44,18 @@ pub fn failed(e: &anyhow::Error) -> Option<u16> { e.chain().any(|x| x.is::<postg
 /// A browser worker has one thread, so the caller waits after all.
 #[cfg(target_arch = "wasm32")]
 pub fn background(f: impl FnOnce()) { f() }
+/// These can surface during a write or later, when COMMIT checks deferred constraints.
+/// Never expose the constraint name or the other record's values.
+pub fn conflict(code: &str) -> Option<&'static str> {
+    match code {
+        "23505" => Some("Another record already uses this value. Choose a different value"),
+        "23503" => Some("A related record is missing or still in use. Check the related records and try again"),
+        "23P01" => Some("This change conflicts with another record. Check the values and try again"),
+        "40001" | "40P01" | "55P03" => Some("Another change is in progress. Refresh and try again"),
+        _ => None,
+    }
+}
+
 /// Creates or updates tables. Safe to run from several nodes at once.
 pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
     let mut c = p.get()?;
@@ -54,7 +66,7 @@ pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
         with_lock(&mut c, 7271001, log, |c| migrate_locked(c, log))?;
         // Builds before this one wait for 7271001 inside a transaction, and an index build waits for old transactions.
         // A lock of its own keeps the two from waiting for each other.
-        with_lock(&mut c, 7271002, log, |c| concurrent_indexes(c, log))
+        with_lock(&mut c, 7271002, log, |c| concurrent_indexes(c, p, log))
     }
 }
 
@@ -90,12 +102,40 @@ const INDEXES: &[(&str, &str, &str)] = &[
 ];
 
 #[cfg(not(target_arch = "wasm32"))]
-fn concurrent_indexes(c: &mut Conn, log: &crate::log::Log) -> Result<()> {
+fn index_command(c: &mut Conn, pool: &Pool, log: &crate::log::Log, name: &str, sql: &str) -> Result<()> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let pid: i32 = c.query_one("select pg_backend_pid()", &[])?.get(0);
+    // The builder is busy. Take short snapshots on another connection, without
+    // holding a transaction open between reports or logging anyone's SQL.
+    std::thread::scope(|scope| {
+        let (done, wait) = mpsc::channel::<()>();
+        scope.spawn(move || {
+            let mut interval = Duration::from_secs(5);
+            while let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(interval) {
+                interval = Duration::from_secs(30);
+                let detail = pool.try_get().and_then(|mut observer| observer.query_opt(
+                    "select concat_ws(', ', i.phase, a.wait_event_type || ' ' || a.wait_event,
+                        'blocking PIDs ' || pg_blocking_pids(a.pid)::text)
+                     from pg_stat_activity a left join pg_stat_progress_create_index i using(pid)
+                     where a.pid=$1", &[&pid]).ok().flatten());
+                let status = detail.as_ref().map_or("check pg_stat_activity for this PID", |r| r.get(0));
+                log.warn(&format!("Index {name} still in progress (PostgreSQL PID {pid}): {status}"));
+            }
+        });
+        let result = c.batch_execute(sql);
+        drop(done);
+        Ok(result?)
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn concurrent_indexes(c: &mut Conn, pool: &Pool, log: &crate::log::Log) -> Result<()> {
     // A time limit on the database role would cancel a long build on every start.
     c.batch_execute("set statement_timeout=0; set lock_timeout=0")?;
     let mut tries = 0;
     let result = loop {
-        match build_indexes(c, log) {
+        match build_indexes(c, pool, log) {
             // An older node updating the same tables can deadlock with a build. PostgreSQL stops one of them.
             Err(e) if tries < 10 && e.downcast_ref::<postgres::Error>().and_then(|e| e.code()) == Some(&postgres::error::SqlState::T_R_DEADLOCK_DETECTED) => {
                 tries += 1;
@@ -112,7 +152,7 @@ fn concurrent_indexes(c: &mut Conn, log: &crate::log::Log) -> Result<()> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn build_indexes(c: &mut Conn, log: &crate::log::Log) -> Result<()> {
+fn build_indexes(c: &mut Conn, pool: &Pool, log: &crate::log::Log) -> Result<()> {
     for &(name, table, definition) in INDEXES {
         // A cancelled CREATE leaves an invalid index. IF NOT EXISTS would silently keep it.
         // Check on every start, even when the schema fingerprint was already committed.
@@ -120,10 +160,10 @@ fn build_indexes(c: &mut Conn, log: &crate::log::Log) -> Result<()> {
             and indrelid=to_regclass($2) and not indisunique", &[&name, &table])? {
             if r.get::<_, bool>(0) { continue }
             log.warn(&format!("Rebuilding incomplete index {name}"));
-            c.batch_execute(&format!("drop index concurrently {name}"))?;
+            index_command(c, pool, log, name, &format!("drop index concurrently {name}"))?;
         }
         log.info(&format!("Building {name} concurrently"));
-        c.batch_execute(&format!("create index concurrently {name} on {table} {definition}"))?;
+        index_command(c, pool, log, name, &format!("create index concurrently {name} on {table} {definition}"))?;
     }
     Ok(())
 }

@@ -84,6 +84,11 @@ fn failure(app: &App, path: &str, e: anyhow::Error) -> Resp {
         let code = db.code().code();
         #[cfg(target_arch = "wasm32")]
         let code = db.code();
+        // Not a 409, which would close the form: the person can change the value and send it again
+        if let Some(message) = crate::db::conflict(code) {
+            app.log.warn(&format!("{path}: {}", db.message()));
+            return Resp::json(json!({"error":message})).code(400)
+        }
         if code == "PP409" {
             return Resp::json(json!({"error":db.message()})).code(409)
         }

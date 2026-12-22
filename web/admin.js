@@ -266,7 +266,10 @@ const V = {
         try { if (x.validity.badInput) throw new Error('Enter a time from 00:00 to 23:59.'); x.value = fieldValue('Time', x.value); }
         catch (e) { x.focus(); return toast(e.message, true); }
       }
-      if (!start.value || !end.value || start.value >= end.value) return toast('Close after opening on the same day', true);
+      if (!start.value || !end.value || start.value >= end.value) {
+        (start.value ? end : start).focus();
+        return toast('Close after opening on the same day', true);
+      }
       await api('PUT', path, { zone: zone.value, days: selected, start: start.value + ':00', end: end.value + ':00', holidays: holidays.value.split(/\s+/).filter(Boolean) });
       toast('Business calendar saved');
       await reload();
