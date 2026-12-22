@@ -3830,6 +3830,19 @@ def main():
     eq("neither works", [who("POST", path+x, {"username":"zed"})[0] for who in (ben, adm) for x in ("reassign", "return")], [403]*4)
     assert Screen(ben, kind="task", id=tid).send("Done")[0] == 200
     set_reassignment(False)
+    obj = adm("GET", S+"objects/"+mid)[1]
+    next(n for n in obj["model"]["nodes"] if n["kind"] == "internal.17")["assignees"] = [dict(kind="user", value=u) for u in ("Ben", "zed")]
+    assert adm("PUT", S+"objects/"+mid, {"version":obj["version"], "model":obj["model"]})[0] == 200
+    assert Screen(adm, kind="start", model=mid).send("Start")[0] == 200
+    tid = next(t["id"] for t in ben("GET", "/suite/api/tasks")[1] if t["name"] == "Group mail"); path = f"/suite/api/tasks/{tid}/"
+    eq("nothing to return before anybody accepts", ben("POST", path+"return")[0], 403)
+    assert ben("POST", path+"accept")[0] == 200
+    eq("one of two people has it", any(t["id"] == tid for t in zed("GET", "/suite/api/tasks")[1]), False)
+    shown = Screen(ben, kind="task", id=tid).r["task"]
+    eq("a task of named people can go back to them", (shown["return"], shown["returnAll"]), (True, True))
+    eq("returned", ben("POST", path+"return", node=b)[0], 200)
+    eq("both see it again", [any(t["id"] == tid for t in who("GET", "/suite/api/tasks")[1]) for who in (ben, zed)], [True, True])
+    assert Screen(zed, kind="task", id=tid).send("Done")[0] == 200
 
     section("Task time limits")
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Approval With Limits", "app": app}); assert c == 200, r

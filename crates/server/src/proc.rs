@@ -291,7 +291,7 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     crate::store::audit(&mut **c, &h.user.username, "process-upgrade", &id.to_string(), &format!("Version {version} to {target}"))
 }
 
-pub struct Task { pub can_go_back: bool, pub restored: bool, pub process_name: String, pub started: chrono::NaiveDateTime, pub priority: i32, pub instance: Option<J>, pub types: J, pub version: i32, pub shared: bool, pub can_return: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
+pub struct Task { pub can_go_back: bool, pub restored: bool, pub process_name: String, pub started: chrono::NaiveDateTime, pub priority: i32, pub instance: Option<J>, pub types: J, pub version: i32, pub shared: bool, pub can_return: bool, pub people: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
 impl Task {
     fn allows_back(&self) -> bool { self.instance.is_none() && self.model.nodes.iter().any(|n| n.id == self.node && n.allows_back) }
     /// Who can get this task from its owner: "any", "pool", "return" for only the group it came from, or "none".
@@ -322,14 +322,15 @@ fn task_with(h: &PHost, id: i64, lock: bool) -> Result<Task> {
     let groups: Vec<String> = h.user.groups.iter().cloned().collect();
     let r = h.c.borrow_mut().query_opt("select t.process,t.token,t.node,t.name,t.inputs,t.status,p.model,p.model_version,p.pvs,p.initiator,
         (select count(*)>1 or coalesce(bool_or(kind='group'),false) from pp_task_assignee where task=t.id),
-        cardinality(t.return_groups)>0,p.type_versions,
+        cardinality(t.return_groups)>0 or cardinality(t.pool)>1 and (select count(*)=1 and bool_and(kind='user') from pp_task_assignee where task=t.id),p.type_versions,
         (select tok from jsonb_array_elements(p.state->'tokens') tok where tok->>'id'=t.token::text and tok->'instance' <> 'null'::jsonb),t.priority,p.name,p.started_at,t.status in ('assigned','accepted') and jsonb_array_length(p.state->'tokens')=1
             and exists(select 1 from pp_task b where b.id=t.previous and b.status='completed' and lower(b.owner)=lower($2))
-            and (select count(*)=1 and bool_and(kind='user' and lower(id)=lower($2)) from pp_task_assignee where task=t.id),t.restored
+            and (select count(*)=1 and bool_and(kind='user' and lower(id)=lower($2)) from pp_task_assignee where task=t.id),t.restored,
+        coalesce(exists(select 1 from unnest(t.pool) p where p like 'user:%'),false)
         from pp_task t join pp_process p on p.id=t.process where t.id=$1 and (exists(select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($2)) or (a.kind='group' and a.id=any($3)))) or $4)", &[&id, &h.user.username, &groups, &h.user.admin()])?;
     let Some(r) = r else { bail!("This task doesn't exist or isn't assigned to you") };
     if !matches!(r.get::<_, String>(5).as_str(), "assigned" | "accepted") { return crate::http::deny(409, "This task is already finished") }
-    Ok(Task { can_go_back: r.get(17), restored: r.get(18), process_name: r.get(15), started: r.get::<_, chrono::DateTime<chrono::Utc>>(16).naive_utc(), priority: r.get(14), instance: r.get(13), types: r.get(12), version: r.get(7), shared: r.get(10), can_return: r.get(11), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
+    Ok(Task { can_go_back: r.get(17), restored: r.get(18), process_name: r.get(15), started: r.get::<_, chrono::DateTime<chrono::Utc>>(16).naive_utc(), priority: r.get(14), instance: r.get(13), types: r.get(12), version: r.get(7), shared: r.get(10), can_return: r.get(11), people: r.get(19), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
 }
 pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
     use crate::http::deny;
@@ -348,9 +349,14 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
         if action == "return" && t.can_return && !t.can_give_back() { return deny(403, "This step doesn't allow returning the task") }
     }
     if action == "return" {
-        if !t.can_return { return deny(409, "This task has no group to return to") }
+        if !t.can_return { return deny(409, "This task has nobody to return to") }
         c.execute("delete from pp_task_assignee where task=$1", &[&id])?;
-        c.execute("insert into pp_task_assignee select id,'group',unnest(return_groups) from pp_task where id=$1", &[&id])?;
+        // Back to everyone it was first given to. Tasks accepted on an older node only remember the groups.
+        let n = c.execute("insert into pp_task_assignee
+            select t.id,split_part(p,':',1),substr(p,strpos(p,':')+1) from pp_task t,unnest(coalesce(t.pool,array(select 'group:'||g from unnest(t.return_groups) g))) p
+            where t.id=$1 and (p like 'group:%' or exists(select 1 from pp_user where active and lower(username)=lower(substr(p,6))))
+            on conflict do nothing", &[&id])?;
+        if n == 0 { return deny(409, "Nobody this task was first given to is still active") }
         c.execute("update pp_task set owner=null,status='assigned',return_groups='{}' where id=$1", &[&id])?;
     } else {
         let who = if action == "accept" { &h.user.username } else { username.trim() };
@@ -361,11 +367,11 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
         if action == "reassign" && t.handoff() == "pool" {
             let mut allowed = vec![format!("user:{}", owner.to_lowercase())];
             if let Some(u) = crate::auth::load(&mut c, &owner)? { allowed.extend(u.groups.iter().map(|g| format!("group:{g}"))) }
-            if !c.query_one("select coalesce(pool && $2,false) from pp_task where id=$1", &[&id, &allowed])?.get::<_, bool>(0) {
+            if !c.query_one("select exists(select 1 from pp_task t,unnest(t.pool) p where t.id=$1 and (p=any($2) or p like 'user:%' and lower(p)=any($2)))", &[&id, &allowed])?.get::<_, bool>(0) {
                 return deny(403, "This step can only be passed to the people and groups it was first given to")
             }
         }
-        c.execute("update pp_task set pool=(select array_agg(kind||':'||case when kind='user' then lower(id) else id end) from pp_task_assignee where task=$1) where id=$1 and pool is null", &[&id])?;
+        c.execute("update pp_task set pool=(select array_agg(kind||':'||id) from pp_task_assignee where task=$1) where id=$1 and pool is null", &[&id])?;
         // Administrators still see the task after a handoff. Don't notify the same owner twice.
         if c.execute("update pp_task set owner=$2,status='accepted' where id=$1 and (status<>'accepted' or owner is distinct from $2)", &[&id, &owner])? == 0 {
             return deny(409, "This person already owns the task")

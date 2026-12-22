@@ -197,7 +197,7 @@ async function lone(src, active, done) {
   const actions = src.kind === 'recordList' ? actionBar(o.record?.actions, { recordType: src.type }, () => go(location.pathname, true)) : o.task && h('div', { class: 'head' }, h('h1', {}, o.title),
     o.task.shared && btn('Accept task', () => change('accept')),
     o.task.reassign && btn('Reassign', reassign),
-    o.task.return && btn('Return to group', () => change('return')));
+    o.task.return && btn(o.task.returnAll ? 'Return to everyone' : 'Return to group', () => change('return')));
   shell(active, [src.kind === 'recordList' ? h('div', { class: 'btn-row' }, actions, listDownloads(o)) : actions, box], o.title);
   live = runScreen(box, o, { go: nav('/suite/records'), done: next => { toast(done); go(next ? '/suite/tasks/' + next : '/suite/'); } });
 }
