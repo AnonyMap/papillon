@@ -488,3 +488,48 @@ main.portal:has(> .screen > .header-page:only-child, > .screen > .form > .full-h
 .event-history .avatar { width: 1.8rem; height: 1.8rem; font-size: .8rem; margin-inline-end: .5rem; }
 .event-history[data-style=TIMELINE] { list-style: none; margin-inline-start: 1rem; padding-inline-start: 1rem; border-inline-start: 2px solid var(--line); }
 .event-history[data-style=TIMELINE] > li::before { content: ''; display: inline-block; width: .7rem; height: .7rem; margin-inline: calc(-1.35rem - 1px) .65rem; border-radius: 50%; background: var(--accent); }
+
+.chart figcaption button { color: inherit; overflow-wrap: anywhere; min-height: 32px; }
+.chart figcaption button[aria-pressed=false] { text-decoration: line-through; color: var(--muted); }
+.chart figcaption button[aria-pressed=false] i { opacity: .4; }
+.chart > .btn { margin-top: 8px; }
+
+@media (max-width: 560px) {
+  .dialog { max-height: calc(100dvh - 24px); overflow: auto; overflow-wrap: anywhere; scroll-padding-block: 76px; }
+  .dialog > header, .dialog > footer { padding: 10px 12px; flex-wrap: wrap; }
+  .dialog > header h2 { flex: 1; min-width: 0; }
+  .dialog-body { padding: 12px; }
+  .screen, .dialog-body, .screen .ctl { min-width: 0; overflow-wrap: anywhere; }
+  :is(.screen, .dialog) :is(.btn, .icon-btn, .sort, .opts label, .user-filters label, summary, button.linkish) { min-height: 44px; }
+  :is(.screen, .dialog) :is(.icon-btn, .tip) { min-width: 40px; min-height: 40px; }
+  :is(.screen, .dialog) .btn { max-width: 100%; white-space: normal; }
+  .screen :is(input, textarea, select) { max-width: 100%; min-width: 0; font-size: max(16px, 1em); }
+  .screen input:is([type=date], [type=datetime-local], [type=time]) { min-height: 44px; }
+  .screen input::-webkit-calendar-picker-indicator { padding: 7px; margin: -5px; }
+  .screen .uf-range { flex-wrap: wrap; }
+  .screen .uf-range input { flex: 1 1 9rem; }
+  .screen .scroll:focus-within { scroll-padding: 8px; }
+}
+@media (max-height: 480px), (max-width: 560px) {
+  .dialog > header, .dialog > footer { position: static; }
+}
+
+button[aria-disabled=true] { opacity: .65; cursor: progress; }
+.dialog-messages { position: sticky; bottom: 0; z-index: 6; }
+.list-table { min-width: 0; }
+.list-table > .row { margin-block: 10px; flex-wrap: wrap; }
+.list-table > .row input { flex: 1 1 12rem; max-width: 26rem; }
+.list-table td, .list-table .nm, .list-table a, .side-layout .head h1 { white-space: normal; overflow-wrap: anywhere; }
+.list-table td { max-width: 34rem; }
+.problem-details summary { cursor: pointer; }
+.problem-details pre { max-height: 32vh; max-width: min(36rem, 70vw); white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; }
+
+.user-filters > *, .user-filters .row select { max-width: 100%; min-width: 0; }
+@media (max-width: 560px) {
+  .user-filters .uf[open] { flex: 1 0 100%; }
+  .user-filters .uf-pop { position: static; min-width: 0; max-height: 45dvh; }
+}
+
+.table.edit .row-handle { cursor: grab; white-space: nowrap; width: 1%; }
+.table.edit .row-handle button { cursor: grab; }
+.tip.dismissed .tip-text { display: none; }

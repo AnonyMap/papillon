@@ -1,6 +1,6 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
 import { styledEditor, styledText, keepEditor } from './styled.js';
-import { timeZone, fill, h, icon, api, act, uid, toast, select, dialog } from './core.js';
+import { timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
 /** Milliseconds as days and time, the way expressions show an interval: 1 02:03:04 */
@@ -125,6 +125,8 @@ export function render(v, cx) {
       target.setAttribute('aria-describedby', [target.getAttribute('aria-describedby'), help.id].filter(Boolean).join(' '));
       e.append(help);
     }
+    // Keep a stable owner for interactive children that aren't text fields.
+    if (v['#id']) e.dataset.owner = v['#id'];
     if (SPACE[v.marginAbove]) e.style.marginTop = SPACE[v.marginAbove];
     if (SPACE[v.marginBelow]) { e.style.marginBottom = SPACE[v.marginBelow]; e.dataset.marginBelow = v.marginBelow; }
   }
@@ -140,12 +142,18 @@ const says = x => text(x?.message ?? x), waits = x => text(x?.validateAfter).toU
 /** Messages for a layout: they have no field to touch first, so they show at once unless they wait for submit. */
 function notices(v, cx) {
   const all = [...list(v.validations).filter(x => !waits(x)).map(says).filter(Boolean), ...(cx.errors?.[v['#id']] ? [cx.errors[v['#id']]] : [])];
-  return [...new Set(all)].map(m => h('p', { class: 'error', role: 'alert' }, m));
+  return [...new Set(all)].map(m => h('p', { class: 'error', role: 'alert', tabindex: -1 }, m));
 }
 /** The help icon beside a label. Pointing at it or focusing it shows the text; Escape hides it. */
 function helpTip(v) {
   const t = text(v.helpTooltip).trim(), id = uid();
-  return t && h('button', { type: 'button', class: 'tip', 'aria-label': 'Help', 'aria-describedby': id, onclick: e => { e.preventDefault(); e.currentTarget.focus(); }, onkeydown: e => { if (e.key === 'Escape') e.currentTarget.blur(); } },
+  return t && h('button', { type: 'button', class: 'tip', 'aria-label': 'Help', 'aria-describedby': id, onclick: e => { e.preventDefault(); e.currentTarget.focus(); e.currentTarget.classList.remove('dismissed'); },
+    onblur: e => e.currentTarget.classList.remove('dismissed'),
+    onkeydown: e => {
+      if (e.key === 'Escape' && !e.currentTarget.classList.contains('dismissed')) {
+        e.preventDefault(); e.stopPropagation(); e.currentTarget.classList.add('dismissed');
+      }
+    } },
     icon('question-circle'), h('span', { class: 'tip-text', role: 'tooltip', id }, t));
 }
 function wrap(v, cx, control, o = {}) {
@@ -153,12 +161,24 @@ function wrap(v, cx, control, o = {}) {
   const msgs = [...list(v.validations).filter(x => !waits(x)).map(says).filter(m => m && cx.tried?.has(id)), ...(cx.errors?.[id] ? [cx.errors[id]] : [])];
   const c = control.matches?.('input,select,textarea') ? control : control.querySelector?.('input,select,textarea');
   const cid = c && (c.id || (c.id = uid())), lid = uid(), mid = uid();
-  if (c) { c.dataset.f = id; if (msgs.length) { c.setAttribute('aria-invalid', 'true'); c.setAttribute('aria-describedby', mid); } if (v.required) c.setAttribute('aria-required', 'true'); if (pos === 'COLLAPSED' && v.label) c.setAttribute('aria-label', text(v.label)); }
+  if (c && !o.group) {
+    c.dataset.f = id;
+    if (v.required) c.setAttribute('aria-required', 'true');
+    if (pos === 'COLLAPSED' || !v.label) {
+      const name = text(v.label || v.accessibilityText || v.placeholder || v.instructions);
+      if (name && !c.hasAttribute('aria-label')) c.setAttribute('aria-label', name);
+    }
+  }
+  if (o.group) control.querySelectorAll('input,select,textarea').forEach(x => { x.dataset.f ??= id; });
+  if (msgs.length && c) {
+    c.setAttribute('aria-invalid', 'true');
+    c.setAttribute('aria-describedby', [c.getAttribute('aria-describedby'), mid].filter(Boolean).join(' '));
+  }
   const lab = v.label && pos !== 'COLLAPSED' && (c && !o.group ? h('label', { class: 'lbl', for: cid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')) : h('div', { class: 'lbl', id: lid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')));
   if (o.group) { control.setAttribute('role', o.group); if (lab) control.setAttribute('aria-labelledby', lid); else if (v.label) control.setAttribute('aria-label', text(v.label)); }
   const tip = lab && helpTip(v);
   return h('div', { class: 'field' + (pos === 'ADJACENT' ? ' side' : '') + (msgs.length ? ' bad' : '') }, tip ? h('div', { class: 'lbl-row' }, lab, tip) : lab, h('div', { class: 'ctl' }, v.instructions && pos !== 'COLLAPSED' && h('p', { class: 'help' }, text(v.instructions)), o.search, control,
-    h('div', { id: mid, class: 'msgs' }, [...new Set(msgs)].map(m => h('p', { class: 'error' }, m)))));
+    h('div', { id: mid, class: 'msgs', role: msgs.length ? 'alert' : null, tabindex: msgs.length ? -1 : null }, [...new Set(msgs)].map(m => h('p', { class: 'error' }, m)))));
 }
 const readonly = (v, cx, shown) => wrap(v, cx, h('div', { class: 'ro' }, shown || h('span', { class: 'muted' }, '–')));
 // refreshAfter: "KEYPRESS" saves once typing pauses, as well as on leaving the field
@@ -175,6 +195,17 @@ function counted(v, cx, e) {
   e.setAttribute('aria-describedby', [e.getAttribute('aria-describedby'), count.id].filter(Boolean).join(' '));
   return field;
 }
+// Legacy forms often have just a label. Never infer a numeric keyboard
+// from identifiers (invoice numbers and postal codes can include letters).
+function textHints(v) {
+  const label = text(v.label).trim();
+  const purpose = v.inputPurpose || (/^e-?mail( address)?$/i.test(label) ? 'EMAIL'
+    : /^(mobile |home |work |contact )?(phone|telephone)( number)?$/i.test(label) ? 'PHONE_NUMBER' : '');
+  const autocomplete = { EMAIL: 'email', PHONE_NUMBER: 'tel', NAME: 'name', STREET_ADDRESS: 'street-address', POSTAL_CODE: 'postal-code', OFF: 'off' }[purpose];
+  const inputmode = { EMAIL: 'email', PHONE_NUMBER: 'tel' }[purpose] ||
+    (!purpose && /^(amount|total due|price|cost)( \([A-Z]{3}\))?$/i.test(label) ? 'decimal' : null);
+  return { autocomplete, inputmode };
+}
 function typed(type, read = x => x, show = plain, extra = {}) {
   return (v, cx) => {
     const textAlign = type === 'date' && { LEFT: 'left', CENTER: 'center', RIGHT: 'right' }[v.align];
@@ -183,7 +214,7 @@ function typed(type, read = x => x, show = plain, extra = {}) {
       if (textAlign) field.querySelector('.ro').style.textAlign = textAlign;
       return field;
     }
-    const e = h('input', { type, style: textAlign ? { textAlign } : null, autocomplete: type === 'password' ? (v.readOnly ? 'off' : 'new-password') : null, readonly: !!v.readOnly, value: show(v.value) ?? '', disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, inputmode: v.inputPurpose === 'EMAIL' ? 'email' : null, ...extra, ...typing(v, x => change(v, cx, x === '' ? null : read(x))) });
+    const e = h('input', { type, style: textAlign ? { textAlign } : null, autocomplete: type === 'password' ? (v.readOnly ? 'off' : 'new-password') : null, readonly: !!v.readOnly, value: show(v.value) ?? '', disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, ...(type === 'text' && v['#t'] === 'textField' && textHints(v)), ...extra, ...typing(v, x => change(v, cx, x === '' ? null : read(x))) });
     return v['#t'] === 'textField' ? counted(v, cx, e) : wrap(v, cx, e);
   };
 }
@@ -430,8 +461,8 @@ function button(v, cx) {
   const id = v['#id'];
   const el = h('button', { type: 'button', class: `btn ${({ SOLID: 'primary', PRIMARY: 'primary', LINK: 'ghost', GHOST: '', DESTRUCTIVE: 'danger' })[st] ?? ''} ${v.color === 'NEGATIVE' ? 'danger' : ''} ${v.width === 'FILL' ? 'wide' : ''}`, style: {
       ...({ SMALL: { minHeight: '30px', fontSize: '.9rem', padding: '3px 10px' }, LARGE: { minHeight: '48px', fontSize: '1.1rem', padding: '10px 20px' } })[v.size],
-      ...c && v.color !== 'NEGATIVE' && (st === 'SOLID' ? { background: c, borderColor: c, color: on(c) } : { color: c, borderColor: st === 'OUTLINE' ? c : null })
-    }, disabled: v.disabled, title: v.tooltip,
+      ...c && v.color !== 'NEGATIVE' && (st === 'SOLID' ? { background: c, borderColor: c, color: on(c) } : { color: st === 'OUTLINE' && on(c) !== '#fff' ? 'var(--ink)' : c, borderColor: st === 'OUTLINE' ? c : null })
+    }, disabled: v.disabled, title: v.tooltip, 'aria-label': !text(v.label) && text(v.accessibilityText || v.tooltip || v.icon || 'Button'),
     onclick: async () => {
       if (!await confirmed(v, cx)) return;
       const body = { value: null, submit: !!v.submit, validate: v.validate };
@@ -692,6 +723,98 @@ export function downloads(url, onclick) {
 function gridCell(v, i, content, style) {
   return i + 1 === v.rowHeader ? h('th', { scope: 'row', style }, content) : h('td', { style }, content);
 }
+// Keep saved searches separate by person, page, component and filter definition.
+// Only save on request. Never write portal searches or a designer's preview.
+function savedFilters(v, cx, filters, current, search, apply) {
+  if (!session.user || cx.design || location.pathname.startsWith('/suite/portal/') || !(search || filters.length)) return;
+  const definition = filters.map(f => [f.id, f.kind, f.multiple]).sort(([a], [b]) => a.localeCompare(b));
+  const key = 'pp-grid-' + JSON.stringify([session.user.username, !!search,
+    filters.length ? definition : [location.pathname, v['#id']]]);
+  const box = h('span', { class: 'row wrap' });
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(key) || '[]'); } catch { return; }
+  if (!Array.isArray(saved)) return;
+  saved = saved.filter(x => typeof x?.name === 'string' && typeof x.search === 'string' && x.filters && typeof x.filters === 'object');
+  function use(x) {
+    // A missing option must not silently widen the set of records.
+    const selected = {};
+    for (const f of filters) {
+      const ids = list(x.filters[f.id]);
+      if (f.kind !== 'dateRange' && ids.some(id => !list(f.options).some(o => o.id === id))) {
+        return toast('A saved choice is no longer available. Check ' + text(f.label) + '.', true);
+      }
+      selected[f.id] = ids;
+    }
+    apply({ filters: selected, search: x.search });
+  }
+  if (cx.defaults && !cx.defaults.has(v['#id'])) {
+    cx.defaults.add(v['#id']);
+    const first = saved.find(x => x.default);
+    if (first && !v.search && v.startIndex === 1) queueMicrotask(() => use(first));
+  }
+  const manage = () => {
+    const name = h('input', { maxlength: 80, required: true, placeholder: 'Filter name', 'aria-label': 'Filter name' });
+    const error = h('p', { role: 'alert', class: 'error' });
+    const write = next => {
+      error.textContent = '';
+      try { localStorage.setItem(key, JSON.stringify(next)); }
+      catch { error.textContent = 'This browser could not store the filters.'; return false; }
+      saved = next;
+      draw();
+      return true;
+    };
+    const entries = h('div', {}), automatic = h('input', { type: 'checkbox' });
+    const criteria = x => [x.search && 'Search: ' + x.search, ...filters.map(f => {
+      const ids = list(x.filters[f.id]);
+      if (!ids.some(Boolean)) return;
+      const values = f.kind === 'dateRange' ? ids.map(d => d || '…').join(' – ')
+        : ids.map(id => list(f.options).find(o => o.id === id)?.label || 'Unavailable choice').join(', ');
+      return text(f.label) + ': ' + values;
+    })].filter(Boolean).join(' · ') || 'All records';
+    const listSaved = () => fill(entries, saved.map((x, i) => {
+      const rename = h('input', { value: x.name, maxlength: 80, 'aria-label': 'Rename ' + x.name });
+      const update = next => {
+        if (!write(next)) return;
+        listSaved();
+        (entries.children[Math.min(i, saved.length - 1)]?.querySelector('summary') || name).focus();
+      };
+      return h('details', {}, h('summary', {}, x.name, x.default && ' (default)'), h('p', { class: 'help' }, criteria(x)),
+        h('div', { class: 'row wrap' }, rename,
+          h('button', { type: 'button', class: 'btn small', onclick: () => {
+            const label = rename.value.trim();
+            if (!label || saved.some(y => y !== x && y.name === label)) {
+              error.textContent = 'Enter a unique name.'; rename.focus(); return;
+            }
+            update(saved.map(y => y === x ? { ...y, name: label } : y));
+          } }, 'Rename'),
+          h('button', { type: 'button', class: 'btn small', onclick: () => update(saved.map(y => ({ ...y, default: y === x && !x.default }))) }, x.default ? 'Remove default' : 'Set as default'),
+          h('button', { type: 'button', class: 'btn small danger', onclick: () => update(saved.filter(y => y !== x)) }, 'Delete')));
+    }));
+    listSaved();
+    const panel = dialog('Manage filters', [entries, h('p', {}, 'Save the current search and filters in this browser for this account.'), name, h('label', { class: 'one' }, automatic, 'Set as default'), error],
+      [['Close', () => {}], ['Save filters', () => {
+        const label = name.value.trim();
+        if (!label || saved.some(x => x.name === label)) {
+          error.textContent = label ? 'Choose another name.' : 'Enter a name.';
+          name.focus();
+          return false;
+        }
+        if (saved.length >= 10) { error.textContent = 'You can save up to 10 filters. Delete one to make room.'; return false; }
+        const prior = automatic.checked ? saved.map(x => ({ ...x, default: false })) : saved;
+        return write([...prior, { name: label, default: automatic.checked, filters: current(), search: search?.value || '' }]);
+      }, 'primary']]);
+    panel.el.addEventListener('close', () => box.querySelector('button')?.focus());
+    name.focus();
+  };
+  const draw = () => fill(box, saved.length > 0 && select([['', 'Saved filters'], ...saved.map((x, i) => [String(i), x.name])], '', {
+    'aria-label': 'Saved filters', onchange: e => {
+      if (e.target.value === '') return;
+      use(saved[+e.target.value]);
+    }
+  }), v.showManageFiltersMenu !== false && h('button', { type: 'button', class: 'btn small', onclick: manage }, 'Manage filters'));
+  draw();
+  return box;
+}
 function grid(v, cx) {
   const cols = list(v.columns), cells = v.rows?.cells || [], id = v['#id'], size = v.batch > 0 ? v.batch : cells.length, from = v.startIndex || 1, total = v.totalCount ?? cells.length;
   const sort = list(v.sort)[0], op = g => cx.send(id, { grid: g });
@@ -709,9 +832,12 @@ function grid(v, cx) {
   };
   const height = { SHORT_PLUS: '16rem', MEDIUM_PLUS: '25rem', TALL_PLUS: '35rem', SHORT: '12rem', MEDIUM: '20rem', TALL: '30rem', EXTRA_SHORT: '8rem', EXTRA_TALL: '40rem' }[v.height];
   const count = v.selectable && v.showSelectionCount && h('span', { class: 'muted', role: 'status' }, picked.length + ' selected');
-  const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: picked.some(p => same(p, k)), disabled: !!v.disabledRows?.[n], onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return gridCell(v, i, render(cell ? x.value : x, cx), { ...al(c), background: bg || null, color: bg ? on(bg) : null }); })); });
+  const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row ' + (n + from), checked: picked.some(p => same(p, k)), disabled: !!v.disabledRows?.[n], onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return gridCell(v, i, render(cell ? x.value : x, cx), { ...al(c), background: bg || null, color: bg ? on(bg) : null }); })); });
   // Enter can fire both change and submit before the grid redraws.
   let lastSearch = v.search || '';
+  const threshold = plain(v.similarityScoreThreshold);
+  const smart = v.smartSearchType === 'LEXICAL' ? 'Lexical' :
+    (threshold != null && threshold < 1 || threshold === null && v.smartSearchType === 'SEMANTIC') ? 'Semantic' : null;
   const searchFor = term => { if (term !== lastSearch) { lastSearch = term; op({ search: term }); } };
   const search = v.showSearchBox && h('form', { class: 'search', role: 'search', onsubmit: e => { e.preventDefault(); searchFor(e.target.elements[0].value); } }, h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search', value: v.search || '', data: { f: id + '/search' }, onchange: e => searchFor(e.target.value) }));
   const download = v.showExportButton && cx.gridScreen && downloads('/suite/api/grids/export?' + new URLSearchParams({ screen: cx.gridScreen, id }), downloadGrid);
@@ -721,20 +847,84 @@ function grid(v, cx) {
   const fl = list(v.filterChoices), saved = Object.fromEntries(fl.map(f => [f.id, list(f.selected)]));
   const current = () => cx.filters?.get(id) ?? saved;
   const choose = (fid, ids) => op({ filters: { ...current(), [fid]: ids } }), set = f => current()[f.id]?.some(Boolean);
-  const filters = fl.length > 0 && h('div', { class: 'user-filters', role: 'group', 'aria-label': 'Filters' }, fl.map(f => {
+  const presets = savedFilters(v, cx, fl, current, search && search.querySelector('input'), op);
+  const active = fl.some(set) || !!v.search;
+  const filters = (fl.length > 0 || active || presets) && h('div', { class: 'user-filters', role: 'group', 'aria-label': 'Filters' }, fl.map(f => {
     const opts = list(f.options), sel = current()[f.id] ?? [], name = text(f.label) || 'Filter';
     // A date range: from and to, either left open
     if (f.kind === 'dateRange') { const [a = '', b = ''] = sel, d = (val, label, i) => h('input', { type: 'date', value: val, 'aria-label': `${name} ${label}`, onchange: e => { const [from = '', to = ''] = current()[f.id] ?? [], x = [from, to]; x[i] = e.target.value; choose(f.id, x); } }); return h('span', { class: 'uf-range' + (set(f) ? ' on' : ''), role: 'group', 'aria-label': name }, h('span', {}, name), d(a, 'from', 0), '–', d(b, 'to', 1)); }
     if (!f.multiple) return select([['', `${name}: All`], ...opts.map(o => [o.id, text(o.label)])], sel[0] || '', { 'aria-label': name, class: sel.length ? 'on' : '', onchange: e => choose(f.id, e.target.value ? [e.target.value] : []) });
-    return h('details', { class: 'uf' + (sel.length ? ' on' : '') }, h('summary', {}, sel.length ? `${name} (${sel.length})` : name), h('div', { class: 'uf-pop' }, opts.length ? opts.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: sel.includes(o.id), onchange: e => choose(f.id, e.target.checked ? [...(current()[f.id] ?? []), o.id] : (current()[f.id] ?? []).filter(x => x !== o.id)) }), text(o.label))) : h('p', { class: 'muted' }, 'No choices'), sel.length > 0 && h('button', { type: 'button', class: 'linkish', onclick: () => choose(f.id, []) }, 'Clear')));
-  }), fl.some(set) && h('button', { type: 'button', class: 'linkish', onclick: () => op({ filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
-  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label), helpTip(v)), v.recordActions && actions({ actions: v.recordActions, display: v.actionsDisplay, style: v.actionsStyle, openActionsIn: v.openActionsIn }, cx), search, refresh, download, count), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
-    h('div', { style: { height, border: v.borderStyle === 'LIGHT_WITH_OUTER_BORDERS' ? '1px solid var(--line)' : null }, class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: v.shadeAlternateRows ? 'table shaded' : 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label), helpTip(c), c.accessibilityText && h('span', { class: 'sr' }, text(c.accessibilityText))); }))),
+    return h('details', { onkeydown: e => {
+      if (e.key === 'Escape' && e.currentTarget.open) {
+        e.stopPropagation(); e.preventDefault(); e.currentTarget.open = false; e.currentTarget.querySelector('summary').focus();
+      }
+    }, class: 'uf' + (sel.length ? ' on' : '') }, h('summary', {}, sel.length ? `${name} (${sel.length})` : name), h('div', { class: 'uf-pop' }, opts.length ? opts.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', data: { f: JSON.stringify([id, f.id, o.id]) }, checked: sel.includes(o.id), onchange: e => choose(f.id, e.target.checked ? [...(current()[f.id] ?? []), o.id] : (current()[f.id] ?? []).filter(x => x !== o.id)) }), text(o.label))) : h('p', { class: 'muted' }, 'No choices'), sel.length > 0 && h('button', { type: 'button', class: 'linkish', onclick: () => choose(f.id, []) }, 'Clear')));
+  }), presets, active && h('button', { type: 'button', class: 'linkish', onclick: () => op({ search: '', filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
+  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label), helpTip(v)), v.recordActions && actions({ actions: v.recordActions, display: v.actionsDisplay, style: v.actionsStyle, openActionsIn: v.openActionsIn }, cx), search, refresh, download, count),
+    search && smart && h('p', { class: 'help' }, smart + ' search is unavailable. Searching by keyword.'), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
+    h('div', { style: { height, border: v.borderStyle === 'LIGHT_WITH_OUTER_BORDERS' ? '1px solid var(--line)' : null }, role: 'region', tabindex: 0, 'aria-label': text(v.label) || 'Grid', class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: v.shadeAlternateRows ? 'table shaded' : 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label), helpTip(c), c.accessibilityText && h('span', { class: 'sr' }, text(c.accessibilityText))); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
     notices(v, cx), total > size && h('div', { class: 'pager' }, `${from}–${Math.min(from + size - 1, total)}` + (v.pagingControls === 'STANDARD' ? '' : ' of ' + total),
       v.pagingControls === 'ROW_COUNT' && h('button', { type: 'button', class: 'btn small', disabled: from <= 1, onclick: () => op({ start: 1 }) }, 'First'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right')),
       v.pagingControls === 'ROW_COUNT' && h('button', { type: 'button', class: 'btn small', disabled: from + size > total, onclick: () => op({ start: Math.floor((total - 1) / size) * size + 1 }) }, 'Last')));
 }
+// The event API only accepts selection on a gridLayout. Keep view order
+// separate from row identity so edits and selection still target the source.
+function rowControls(v, cx, rows) {
+  const id = v['#id'], data = list(v.rowOrderData);
+  const signature = JSON.stringify([v.rowOrderField, visibleItems(v.rows).map((r, i) => [
+    r.id ?? r['#id'], typeof v.rowOrderField === 'string' && data[i]?.[v.rowOrderField]
+  ])]);
+  const saved = cx.orders?.get(id);
+  if (saved?.signature === signature) rows.splice(0, rows.length, ...saved.order.map(i => rows[i]));
+  const status = h('span', { class: 'sr', role: 'status' });
+  const help = 'Drag a row or use the up and down arrows to move it.';
+  const handles = new Map(), original = saved?.signature === signature ? saved.order.slice() : rows.map((_, i) => i);
+  let dragging;
+  const update = () => rows.forEach((row, i) => {
+    const [up, down] = handles.get(row);
+    up.disabled = !i; down.disabled = i === rows.length - 1;
+    up.setAttribute('aria-label', 'Move row ' + (i + 1) + ' up');
+    down.setAttribute('aria-label', 'Move row ' + (i + 1) + ' down');
+    row.querySelector(':scope > td > input[type=checkbox]')?.setAttribute('aria-label', 'Select row ' + (i + 1));
+  });
+  function move(row, to) {
+    const from = rows.indexOf(row);
+    if (to < 0 || to >= rows.length || from === to) return;
+    const target = rows[to];
+    if (to < from) target.before(row); else target.after(row);
+    rows.splice(to, 0, ...rows.splice(from, 1));
+    original.splice(to, 0, ...original.splice(from, 1));
+    cx.orders?.set(id, { signature, order: original });
+    update();
+    const buttons = handles.get(row), next = buttons[Number(to > from)];
+    (next.disabled ? buttons.find(b => !b.disabled) : next).focus();
+    status.textContent = 'Moved row ' + (from + 1) + ' to ' + (to + 1) + ' of ' + rows.length;
+  }
+  rows.forEach((row, i) => {
+    const buttons = [-1, 1].map(d => h('button', { type: 'button', class: 'icon-btn',
+      data: { f: id + '/move/' + original[i] + '/' + d },
+      onclick: () => move(row, rows.indexOf(row) + d),
+      onkeydown: e => {
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+        e.preventDefault();
+        move(row, rows.indexOf(row) + (e.key === 'ArrowDown' ? 1 : -1));
+      } }, icon(d < 0 ? 'arrow-up' : 'arrow-down')));
+    handles.set(row, buttons);
+    row.prepend(h('td', { draggable: 'true', class: 'row-handle',
+      ondragstart: e => { dragging = row; e.dataTransfer.setData('text/plain', String(rows.indexOf(row) + 1)); },
+      ondragend: () => { dragging = null; } }, buttons));
+    row.ondragover = e => { if (dragging) e.preventDefault(); };
+    row.ondrop = e => {
+      if (!dragging) return;
+      e.preventDefault(); move(dragging, rows.indexOf(row)); dragging = null;
+    };
+  });
+  update();
+  return { head: h('th', { scope: 'col' }, 'Order', v.rowOrderTooltip !== false && helpTip({ helpTooltip: help })),
+    note: h('p', { class: 'help' }, 'Row order applies to this view only. It won’t be submitted.', status) };
+}
+
 function gridLayout(v, cx) {
   const heads = list(v.headerCells);
   const cell = (c, i) => c && typeof c === 'object' && c['#t'] ? { label: text(heads[i]?.label), ...c, labelPosition: 'COLLAPSED' } : c;
@@ -746,9 +936,10 @@ function gridLayout(v, cx) {
       onchange: e => cx.send(id, { value: e.target.checked ? [...selection(), key] : selection().filter(k => !same(k, key)) }, true) }));
     return h('tr', {}, pick, list(r.contents).map((c, i) => gridCell(v, i, render(cell(c, i), cx))));
   });
+  const order = v.allowRowReordering && !v.disabled && !v.readOnly && rows.length > 1 && rowControls(v, cx, rows);
   const t = h('table', { class: 'table edit' + (v.shadeAlternateRows !== false ? ' shaded' : '') }, h('thead', {}, h('tr', {},
-    v.selectable && h('th', { scope: 'col' }, h('span', { class: 'sr' }, 'Select')), heads.map(x => h('th', { scope: 'col' }, text(x.label))))), h('tbody', {}, rows));
-  return wrap(v, cx, h('div', {}, h('div', { class: 'scroll' }, t), v.addRowLink && h('p', {}, anchor(v.addRowLink, cx, icon('plus'), ' ', text(v.addRowLink.label)))), { group: 'group' });
+    order?.head, v.selectable && h('th', { scope: 'col' }, h('span', { class: 'sr' }, 'Select')), heads.map(x => h('th', { scope: 'col' }, text(x.label))))), h('tbody', {}, rows));
+  return wrap(v, cx, h('div', {}, order?.note, h('div', { class: 'scroll', role: 'region', tabindex: 0, 'aria-label': text(v.label) || 'Editable grid' }, t), v.addRowLink && h('p', {}, anchor(v.addRowLink, cx, icon('plus'), ' ', text(v.addRowLink.label)))), { group: 'group' });
 }
 function scatter(v, cx) {
   const groups = new Map(), points = [];
@@ -864,33 +1055,89 @@ function kpi(v, cx) {
     : [line(label && badge, label), line(value, change, caption)];
   return wrap(v, cx, h('div', { class: 'kpi-block', title: text(v.tooltip), style: { alignItems: align(v.align), fontSize: { SMALL: '.8rem', LARGE: '1.25rem' }[v.size] } }, body, v.accessibilityText && h('span', { class: 'sr' }, text(v.accessibilityText))));
 }
+// Inline the chart styles before rasterizing. An SVG loaded as an image
+// doesn't inherit the page's stylesheet or its custom properties.
+async function saveChart(svg, title, legend) {
+  const copy = svg.cloneNode(true);
+  const style = getComputedStyle(svg);
+  const resolve = color => color.replace(/var\((--[a-z-]+)\)/g, (_, k) => style.getPropertyValue(k).trim() || '#394256');
+  for (const el of copy.querySelectorAll('[fill], [stroke]')) {
+    for (const attr of ['fill', 'stroke']) {
+      if (el.hasAttribute(attr)) el.setAttribute(attr, resolve(el.getAttribute(attr)));
+    }
+  }
+  for (const el of copy.querySelectorAll('text')) {
+    el.style.font = '11px sans-serif';
+    if (!el.style.fill) el.style.fill = '#394256';
+  }
+  for (const el of copy.querySelectorAll('.axis')) el.setAttribute('stroke', '#dce1e9');
+  const image = new Image();
+  copy.setAttribute('width', 1120);
+  copy.setAttribute('height', 480);
+  image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(copy));
+  await image.decode();
+  const canvas = h('canvas', { width: 1120, height: 560 + 34 * legend.length });
+  const pen = canvas.getContext('2d');
+  pen.fillStyle = 'white'; pen.fillRect(0, 0, canvas.width, canvas.height);
+  pen.fillStyle = '#172234'; pen.font = 'bold 28px sans-serif'; pen.fillText(title, 20, 35, 1080);
+  pen.drawImage(image, 0, 50);
+  pen.font = '22px sans-serif';
+  legend.forEach(([label, color], i) => {
+    const y = 542 + 34 * i;
+    pen.fillStyle = resolve(color); pen.fillRect(20, y, 20, 20);
+    pen.fillStyle = '#172234'; pen.fillText(label, 52, y + 18, 1048);
+  });
+  const blob = await new Promise(resolve => canvas.toBlob(resolve));
+  if (!blob) throw new Error('Could not save this chart as an image.');
+  const href = URL.createObjectURL(blob);
+  h('a', { href, download: (title || 'Chart') + '.png' }).click();
+  setTimeout(() => URL.revokeObjectURL(href), 30000);
+}
+
 function chart(v, cx) {
-  const kind = v['#t'].replace('ChartField', ''), num = x => +plain(x) || 0;
-  const series = kind === 'pie' ? visibleItems(v.series) : visibleItems(v.series).map(s => ({ label: text(s.label), display: s.display, data: list(s.data).map(x => x == null || x === '' ? null : num(x)), color: color(s.color), links: list(s.links) }));
-  // A point with a link works like any other link, with the mouse or the keyboard
-  const linked = series.some(s => list(s.links).some(Boolean));
-  const point = (l, name, mark) => { if (!l) return mark; const go = () => anchor(l, cx, name).click(); return h('g', { class: 'point', role: 'link', tabindex: 0, 'aria-label': name, onclick: go, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); go(); } } }, mark); };
-  const percent = kind !== 'line' && v.stacking === 'PERCENT_TO_TOTAL';
+  const series = visibleItems(v.series);
   if (!series.some(s => list(s.data).length)) return wrap(v, cx, h('p', { class: 'muted' }, 'No data to display'));
+  const figure = h('figure', { class: 'chart' }), id = v['#id'];
+  const signature = JSON.stringify(series.map(s => text(s.label))), last = cx.legends?.get(id);
+  const hidden = last?.signature === signature ? last.hidden : new Set();
+  const toggle = i => {
+    if (!hidden.delete(i)) hidden.add(i);
+    cx.legends?.set(id, { signature, hidden });
+    draw();
+    figure.querySelectorAll('figcaption button')[i].focus({ preventScroll: true });
+  };
+  const draw = () => fill(figure, chartContents(v, cx, series, hidden, toggle));
+  draw();
+  return wrap(v, cx, figure);
+}
+
+function chartContents(v, cx, source, hidden, toggle) {
+  const kind = v['#t'].replace('ChartField', ''), num = x => +plain(x) || 0;
   const custom = list(v.colorScheme?.colors).map(color).filter(Boolean);
   const rainforest = kind === 'pie' && (!v.colorScheme || text(v.colorScheme).toUpperCase() === 'RAINFOREST');
   const palette = custom.length ? custom : rainforest ? RAINFOREST : SERIES;
   const cats = list(v.categories).map(text), hue = (c, i) => c || palette[i % palette.length];
   const W = 560, H = 240, L = 46, B = 34;
-  let g = [], pieRows, key = series.map((s, i) => [text(s.label), hue(s.color && color(s.color) || s.color, i)]);
+  const key = source.map((s, i) => [text(s.label) || 'Series ' + (i + 1), hue(color(s.color), i)]);
+  const series = source.map((s, i) => ({ label: key[i][0], display: s.display, data: list(s.data).map(x => x == null || x === '' ? null : num(x)), color: key[i][1], links: list(s.links), index: i })).filter(s => !hidden.has(s.index));
+  // A point with a link works like any other link, with the mouse or the keyboard
+  const linked = series.some(s => list(s.links).some(Boolean));
+  const point = (l, name, mark) => { if (!l) return mark; const go = () => anchor(l, cx, name).click(); return h('g', { class: 'point', role: 'link', tabindex: 0, 'aria-label': name, onclick: go, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); go(); } } }, mark); };
+  const percent = kind !== 'line' && v.stacking === 'PERCENT_TO_TOTAL';
+  let g = [], pieRows;
   const labels = v.seriesLabelStyle || 'LEGEND';
   if (kind === 'pie') {
     const vals = series.map(s => Math.max(0, num(list(s.data)[0]))), sum = vals.reduce((a, b) => a + b, 0);
     const donut = text(v.style).toUpperCase() === 'DONUT';
     const display = (x, i) => v.showAsPercentage ? (sum ? 100 * x / sum : 0).toLocaleString(undefined, { maximumFractionDigits: 2 }) + '%' : series[i].display?.[0] != null ? kpiNumber(x, text(series[i].display[0])) : x.toLocaleString();
     pieRows = series.map((s, i) => [text(s.label), display(vals[i], i)]);
-    key = pieRows.map((row, i) => [row.join(': '), hue(color(series[i].color), i)]);
+    pieRows.forEach((row, i) => { key[series[i].index][0] = row.join(': '); });
     let a = -Math.PI / 2;
     g = vals.map((x, i) => {
       if (!x) return null;
       const b = a + x / sum * 2 * Math.PI, mid = (a + b) / 2, large = x > sum / 2 ? 1 : 0;
       const p = (t, r) => `${120 + r * Math.cos(t)} ${120 + r * Math.sin(t)}`;
-      const [name, fill] = key[i];
+      const [name, fill] = key[series[i].index];
       // The inner arc runs backwards so the hole is transparent and has no click target.
       const inner = donut ? `L${p(b, 52)}A52 52 0 ${large} 0 ${p(a, 52)}` : 'L120 120';
       const mark = x === sum
@@ -978,11 +1225,20 @@ function chart(v, cx) {
     });
   }
   const rows = kind === 'pie' ? pieRows : series.flatMap(s => s.points.map((p, i) => [s.label, cats[i] ?? i + 1, p?.display ?? 'no data']));
-  const says = kind === 'pie' ? key.map(k => k[0]).join('; ') : series.map(s => `${s.label}: ${s.points.map((p, i) => `${cats[i] ?? i + 1} ${p?.display ?? 'no data'}`).join(', ')}`).join('; ');
+  const shown = key.filter((_, i) => !hidden.has(i));
+  const says = kind === 'pie' ? shown.map(k => k[0]).join('; ') : series.map(s => `${s.label}: ${s.points.map((p, i) => `${cats[i] ?? i + 1} ${p?.display ?? 'no data'}`).join(', ')}`).join('; ');
   const table = h('table', { class: 'sr', 'aria-label': text(v.label) || 'Chart values' },
     h('thead', {}, h('tr', {}, (kind === 'pie' ? ['Slice', 'Value'] : ['Series', 'Category', 'Value']).map(t => h('th', { scope: 'col' }, t)))),
     h('tbody', {}, rows.map(row => h('tr', {}, row.map(t => h('td', {}, t))))));
-  return wrap(v, cx, h('figure', { class: 'chart' }, h('svg', { viewBox: kind === 'pie' ? '0 0 240 240' : `0 0 ${W} ${H}`, class: kind, role: linked ? 'group' : 'img', 'aria-label': says }, g.flat(9).filter(Boolean)), table, (kind === 'pie' ? labels === 'LEGEND' : v.showLegend !== false && key.length > 1) && h('figcaption', {}, key.map(([l, c]) => h('span', {}, h('i', { style: { background: c } }), l)))));
+  const svg = h('svg', { viewBox: kind === 'pie' ? '0 0 240 240' : `0 0 ${W} ${H}`, class: kind, role: linked ? 'group' : 'img', 'aria-label': says || 'All series hidden' }, g.flat(9).filter(Boolean));
+  const legend = kind === 'pie' ? labels === 'LEGEND' : v.showLegend !== false && (key.length > 1 || v.showLegend);
+  const caption = legend && h('figcaption', {}, key.map(([label, background], i) => {
+    const mark = h('i', { style: { background } });
+    return v.allowLegendFiltering === false ? h('span', {}, mark, label)
+      : h('button', { type: 'button', class: 'linkish', 'aria-pressed': String(!hidden.has(i)), onclick: () => toggle(i) }, mark, label);
+  }));
+  const save = v.allowImageDownload && h('button', { type: 'button', class: 'btn small', disabled: !shown.length, onclick: act(() => saveChart(svg, text(v.label), legend ? shown : [])) }, 'Download PNG');
+  return [svg, caption, table, !shown.length && h('p', { role: 'status' }, 'All series hidden. Select a legend item to show it.'), save];
 }
 function tabs(v, cx) {
   const t = visibleItems(v.tabs), key = v['#id'], name = uid();
@@ -1443,7 +1699,7 @@ export function runScreen(el, opened, o) {
     });
     observer.observe(el);
   }
-  const cx = { get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: step => draw(step), picks: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false, openIn) => {
+  const cx = { get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: step => draw(step), picks: new Map(), orders: new Map(), defaults: new Set(), legends: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false, openIn) => {
     if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
     // A queued second click would otherwise inherit the first submit's new revision.
     if (body.submit && submitting) return;
@@ -1506,7 +1762,7 @@ export function runScreen(el, opened, o) {
         if (r.done && r.nextTask && o.chain) {
           // The process goes straight on to this person's next form, in the same place
           opened = await api('POST', 'screen', { kind: 'task', id: r.nextTask });
-          opening = true; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); o.chain(opened.title);
+          opening = true; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.orders.clear(); cx.defaults.clear(); cx.legends.clear(); o.chain(opened.title);
           schedule(opened.refreshMs); if (opened.responsive) watchWidth();
           return soon();
         }
@@ -1516,7 +1772,7 @@ export function runScreen(el, opened, o) {
         if (r.record) o.record?.(r.record);
         if (r.ui !== undefined) ui = r.ui; if (r.vars || r.performance) o.vars?.(r.vars, r.performance);
         soon();
-        if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.error'))?.focus?.());
+        if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.msgs[role=alert]') || el.querySelector('.error'))?.focus?.());
       } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }
     }).finally(() => {
       if (tab && !started) tab.close();
@@ -1539,9 +1795,21 @@ export function runScreen(el, opened, o) {
   const soon = () => { if (held) later = true; else draw(); };
   function draw(step) {
     const a = el.ownerDocument.activeElement, keep = !step && !opening && el.contains(a) && a.dataset.f ? { f: a.dataset.f, v: a.value, i: [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === a.dataset.f).indexOf(a), s: (() => { try { return [a.selectionStart, a.selectionEnd]; } catch { return null; } })(), text: a.matches('input:not([type=checkbox]):not([type=radio]):not([type=file]),textarea') } : null;
+    const owner = !keep && !opening && !step && el.contains(a) && a.closest('[data-owner]');
+    const peers = root => [...root.querySelectorAll('button,a,input,select,textarea,summary,[tabindex="0"]')].filter(x => x.closest('[data-owner]') === root);
+    const index = owner && peers(owner).indexOf(a);
     const back = keepEditor(el);
     fill(el, ...[render(ui, cx)].flat(9).filter(Boolean));
     back();
+    if (owner) {
+      const root = [...el.querySelectorAll('[data-owner]')].find(x => x.dataset.owner === owner.dataset.owner);
+      const next = root && (owner === a ? root : peers(root)[index]);
+      if (next && next.tagName === a.tagName) {
+        const details = next.closest('details');
+        if (details && a.closest('details')?.open) details.open = true;
+        next.focus({ preventScroll: true });
+      }
+    }
     if (keep) { const n = [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === keep.f)[keep.i]; if (n) { if (keep.text) { if (keep.v !== a._v) {
       n._v = n.value; n.value = keep.v;
       // Text typed while a save was on its way. The browser doesn't count text set here as a change, so leaving the field sends it
@@ -1550,7 +1818,9 @@ export function runScreen(el, opened, o) {
         n.addEventListener('blur', () => { if (n.isConnected && n.value !== n._v) n.dispatchEvent(new Event('change', { bubbles: true })); });
         if (n.dataset.live || n.nextElementSibling?.classList.contains('char-count')) n.dispatchEvent(new Event('input', { bubbles: true }));
       }
-    } } n.focus({ preventScroll: true }); try { if (keep.s?.[0] != null) n.setSelectionRange(...keep.s); } catch { /* not a text input */ } } }
+    } }
+      if (a.closest('details')?.open && n.closest('details')) n.closest('details').open = true;
+      n.focus({ preventScroll: true }); try { if (keep.s?.[0] != null) n.setSelectionRange(...keep.s); } catch { /* not a text input */ } } }
     for (const x of el.querySelectorAll('input[data-f],textarea[data-f]')) x._v = x._v ?? x.value;
     // Only entering a screen or explicitly navigating a wizard can request focus.
     if ((opening || step) && !o.design) {
@@ -1558,7 +1828,7 @@ export function runScreen(el, opened, o) {
       const focus = () => {
         if (finished) return;
         for (const scope of scopes) {
-          const inputs = scope.querySelectorAll('input:not([type=hidden]),select,textarea,[contenteditable=true],button[aria-pressed]');
+          const inputs = scope.querySelectorAll('input:not([type=hidden]),select,textarea,[contenteditable=true],button[aria-pressed]:not(figcaption button)');
           const first = [...inputs].find(x => !x.matches(':disabled,[readonly]') &&
             !x.closest('[hidden],[inert],[data-skip-focus]') && x.getClientRects().length && host.getComputedStyle(x).visibility === 'visible');
           if (first) { first.focus({ preventScroll: true }); return; }

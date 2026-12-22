@@ -38,3 +38,9 @@ test('rule and interface comparisons align an insertion without marking the foll
     assert.equal(rows[2].children[0], '  2');
   }
 });
+
+test('Versions includes decision rows and access changes', () => {
+  const a = { kind: 'decision', data: { roles: {} }, table: { rows: [[1]] } };
+  const b = { ...a, data: { roles: { viewer: { all: true } } }, table: { rows: [[2]] } };
+  assert.deepEqual(titles(a, b), ['Changed permissions', 'Changed decision table']);
+});

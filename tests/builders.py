@@ -197,6 +197,7 @@ def charts(g, url):
     g.goto(url + "/suite/")
     expect(g.get_by_role("heading", name="Home")).to_be_visible()
     parameter_preview(g)
+    form_controls(g)
     direct = preview(g, 'a!orgChartField(value: "dee")')
     expect(direct.locator(".branch-node[aria-current]")).to_contain_text("1 direct report")
     threshold = preview(g, """a!scatterChartField(data:{a!map(x:-3,y:-4),a!map(x:1,y:4)},
@@ -1231,3 +1232,46 @@ def timing_history(g, url):
     assert any(r["Measure"]=="Processes with older timings discarded" and r["Value"]=="1" for r in rows)
     for measure, count in [("Visits",1001), ("Timed",1000)]:
         assert sum(int(r["Value"]) for r in rows if r["Measure"]==measure) == count
+
+
+def form_controls(g):
+    size = g.viewport_size
+    g.set_viewport_size({"width": 360, "height": 680})
+    try:
+        ui = preview(g, """a!localVariables(local!rows:{a!map(n:1,t:"Ash"),a!map(n:2,t:"Elm")},
+          local!email,local!phone,local!date,{
+          a!textField(label:"Email address",value:local!email,saveInto:local!email),
+          a!textField(label:"Contact",inputPurpose:"PHONE_NUMBER",value:local!phone,saveInto:local!phone),
+          a!dateField(label:"Due",value:local!date,saveInto:local!date,required:true),
+          a!gridLayout(headerCells:a!gridLayoutHeaderCell(label:"Tree"),allowRowReordering:true,
+            rowOrderData:local!rows,rowOrderField:"n",rows:a!forEach(local!rows,
+              a!gridRowLayout(id:fv!item.n,contents:a!textField(value:fv!item.t,saveInto:fv!item.t)))),
+          a!columnChartField(label:"Area",allowImageDownload:true,stacking:"PERCENT_TO_TOTAL",
+            series:{a!chartSeries(label:"East",data:{1}),a!chartSeries(label:"West",data:{3})}),
+          a!buttonWidget(label:"Review",validate:true)})""")
+        expect(ui.get_by_label("Email address")).to_have_attribute("inputmode", "email")
+        expect(ui.get_by_label("Contact")).to_have_attribute("inputmode", "tel")
+        ui.get_by_role("button", name="Review").press("Enter")
+        expect(ui.get_by_role("alert")).to_be_visible()
+        expect(ui.get_by_label("Due")).to_be_focused()
+        ui.get_by_role("button", name="Move row 1 down").press("ArrowDown")
+        expect(ui.locator(".edit input").first).to_have_value("Elm")
+        expect(ui.get_by_role("button", name="Move row 2 up")).to_be_focused()
+        g.keyboard.press("ArrowDown")
+        expect(ui.locator(".edit input").last).to_have_value("Ash")
+        ui.locator(".row-handle").last.drag_to(ui.locator(".edit tbody tr").first)
+        expect(ui.locator(".edit input").first).to_have_value("Ash")
+        east = ui.get_by_role("button", name="East")
+        east.press("Space")
+        expect(east).to_be_focused()
+        expect(east).to_have_attribute("aria-pressed", "false")
+        expect(ui.locator("svg.column rect")).to_have_count(1)
+        expect(ui.locator("svg.column")).to_have_attribute("aria-label", "West: 1 100%")
+        with g.expect_download() as saved:
+            ui.get_by_role("button", name="Download PNG").press("Enter")
+        assert saved.value.path().read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+        east.press("Enter")
+        expect(ui.locator("svg.column rect")).to_have_count(2)
+        assert g.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        g.set_viewport_size(size)
