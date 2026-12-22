@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Process modeler: steps on a canvas, flows between them, and a window of settings for each step.
-import { zonePicker, timeZone, fill, h, api, icon, btn, input, select, field, toast, dialog, undoStack, popMenu, splitter, act } from './core.js';
+import { session, zonePicker, timeZone, fill, h, api, icon, btn, input, select, field, toast, dialog, undoStack, popMenu, splitter, act } from './core.js';
 import { objects, pick, enc, typeName, typeBox, KIND, pane, handle, openObj, createBox, duplicateBox, securityBox, versionsBox, propertiesBox } from './studio.js';
 import { catalog, exprEditor, allNames } from './expr.js';
 
@@ -45,7 +45,22 @@ const PARAMS = {
   'papillon.send-message': [['ProcessModel', 'Text', 'Receiving process model UUID as a string or a process model constant'], ['Correlation', 'Text', 'For example pv!orderId'], ['Body', 'Any Type', 'Data for each active listener']],
   'papillon.remove-group-members': [['UsersAndGroups', 'UserOrGroup?list', 'Direct members to remove, such as touser("ana")'], ['Group', 'Group', 'The group to change. Requires an administrator.']],
   'appian.system.smart-services.post-custom-event-to-feed-5': [['FeedId', 'Any Type', 'The feed, such as cons!EQ_NEWS_FEED'], ['Message', 'Text', 'What the entry says'], ['Viewers', 'Any Type', 'People or groups who see it. Leave empty for everyone who can see the feed'], ['RecordTags', 'Any Type', 'Use a!toRecordIdentifier(recordType, identifier) for the records this post is about']], 'appian.system.smart-services.post-comment-to-feed-2': [['EntryId', 'Text', 'The entry, from Post event to feed'], ['Message', 'Text', 'The comment']], 'internal3.write_records_to_source_23r3': [['Records', 'Any Type', 'Records to write, such as pv!request']], 'internal3.delete_records_from_source_23r4': [['Records', 'Any Type', 'Records to delete']], 'internal3.sendemail3': [['To', 'Any Type', 'People, groups or addresses'], ['Cc', 'Any Type', 'Send visible copies'], ['Bcc', 'Any Type', 'Send blind copies'], ['ReplyTo', 'Any Type', 'Where replies go'], ['Attachments', 'Any Type', 'One or more documents, up to 16 MiB in all'], ['IsHTML', 'Boolean', 'Defaults to true'], ['Subject', 'Text', 'Text in quotes, or an expression'], ['BodyHTML', 'Text', 'The message'], ['PauseOnError', 'Boolean', 'false carries on if sending fails']], [CALL]: [['Integration', 'Any Type', 'Chosen above']] };
-let seq = 0, clip = null;
+let seq = 0, clip = null, channel, owner;
+// Designer opens models in separate tabs. Keep the clipboard in memory for this login.
+function shareSteps() {
+  const key = JSON.stringify([session.user?.username, session.signIn?.at]);
+  if (owner === key) return;
+  channel?.close();
+  owner = key; clip = null;
+  if (!window.BroadcastChannel || !session.user) return;
+  channel = new BroadcastChannel('papillon-steps-' + key);
+  channel.onmessage = ({ data }) => {
+    if (key !== JSON.stringify([session.user?.username, session.signIn?.at])) return;
+    if (data === 'request') { if (clip) channel.postMessage(clip); }
+    else if (typeof data?.steps === 'string' && (!clip || data.at >= clip.at)) clip = data;
+  };
+  channel.postMessage('request');
+}
 
 // Keep the shared expression catalog unchanged when opening several models.
 function offeredSteps(steps) {
@@ -66,6 +81,7 @@ function offeredSteps(steps) {
 }
 
 export async function modeler(st, body) {
+  shareSteps();
   // An unpublished draft opens in place of the published model, as in Appian
   const draft = st.o.draft && await api('GET', `studio/objects/${enc(st.o.uuid)}/draft`).catch(() => null);
   if (draft) st.o.model = draft.model;
@@ -117,7 +133,24 @@ export async function modeler(st, body) {
     return { ...collectModel(), draft: draftAt };
   };
   st.failed = () => validate().catch(() => {});
-  const past = undoStack(() => JSON.stringify(m), s => { for (const k of Object.keys(m)) delete m[k]; Object.assign(m, JSON.parse(s)); sel = new Set([...sel].filter(node)); flow = null; st.touch(); draw(); panel(); if (issues) validate(true).catch(() => {}); }, () => st.historyChanged()); st.useHistory(past);
+  // Retain selection with each edit so a restored step is ready for keyboard edits.
+  // Changing selection alone must not create history or discard a redo.
+  let snapshot;
+  const capture = () => {
+    const model = JSON.stringify(m);
+    if (snapshot?.model !== model) snapshot = { model, selected: [...sel], flow };
+    return snapshot;
+  };
+  const past = undoStack(capture, saved => {
+    snapshot = saved;
+    for (const k of Object.keys(m)) delete m[k];
+    Object.assign(m, JSON.parse(saved.model));
+    sel = new Set(saved.selected.filter(node)); flow = saved.flow;
+    st.touch(); draw(); panel();
+    (svg.querySelector('.node.on') || svg).focus({ preventScroll: true });
+    if (issues) validate(true).catch(() => {});
+  }, () => st.historyChanged());
+  st.useHistory(past);
   const touch = () => { st.touch(); past.record(); if (issues) validate(true).catch(() => {}); }, node = id => m.nodes.find(n => n.id === id), only = () => sel.size === 1 ? node([...sel][0]) : null;
   const half = n => ROUND.has(n.kind) ? [20, 20] : GATE.has(n.kind) ? [24, 24] : [25, 25], mid = n => [n.x, n.y], vars = () => [...m.pvs.map(p => ['pv!' + p.name, typeName(p.type)]), ['pp!initiator', 'who started it'], ['pp!id', 'process number']];
 
@@ -136,12 +169,18 @@ export async function modeler(st, body) {
     const flows = m.nodes.flatMap(a => a.to.map((c, i) => { const b = node(c.to); if (!b) return null; const back = b.to.some(x => x.to === a.id) ? 12 : 0; let p = edge(a, mid(b)), q = edge(b, mid(a)); if (back) { const d = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, ox = -(q[1] - p[1]) / d * back, oy = (q[0] - p[0]) / d * back; p = [p[0] + ox, p[1] + oy]; q = [q[0] + ox, q[1] + oy]; } const d = `M${p}L${q}`, on = flow?.from === a.id && flow.i === i, t = flowText(a, c), choose = e => { if (e.button) return; e.stopPropagation(); sel.clear(); flow = { from: a.id, i }; draw(); panel(); };
       return h('g', { ondblclick: e => { e.stopPropagation(); flowBox(a, c); }, oncontextmenu: e => { e.preventDefault(); e.stopPropagation(); flow = { from: a.id, i }; sel.clear(); draw(); flowMenu({ x: e.clientX, y: e.clientY }); } }, h('path', { d, class: 'flow' + (on ? ' on' : ''), 'marker-end': `url(#${id})` }), h('path', { d, class: 'flow-hit', onpointerdown: choose }), t && h('text', { class: 'flow-label', x: (p[0] + q[0]) / 2, y: (p[1] + q[1]) / 2 - 6, 'text-anchor': 'middle' }, t)); }));
     const nodes = m.nodes.map(n => { const [w, g] = half(n), [x, y] = [n.x, n.y], box = !ROUND.has(n.kind) && !GATE.has(n.kind), on = sel.has(n.id), auto = box && n.kind !== TASK; const shape = ROUND.has(n.kind) ? h('circle', { cx: x, cy: y, r: w, class: 'shape' }) : GATE.has(n.kind) ? h('path', { d: `M${x - w} ${y}L${x} ${y - w}L${x + w} ${y}L${x} ${y + w}Z`, class: 'shape' }) : h('rect', { x: x - w, y: y - g, width: w * 2, height: g * 2, rx: 3, class: 'shape' }), ls = wrap(n.name), ic = box && icon(ICON(n.kind)); if (ic) for (const [k, v] of Object.entries({ x: x - 13, y: y - 13, width: 26, height: 26 })) ic.setAttribute(k, v);
-      return h('g', { class: 'node' + (auto ? ' auto' : '') + (on ? ' on' : '') + state(n) + (bad.has(n.id) ? ' bad' : ''), data: { id: n.id }, tabindex: 0, role: 'button', 'aria-label': `${label(n.kind)}: ${n.name}`, 'aria-pressed': String(on), onpointerdown: e => grab(e, n), ondblclick: e => { e.stopPropagation(); nodeBox(n); }, oncontextmenu: e => { e.preventDefault(); e.stopPropagation(); if (!sel.has(n.id)) { sel = new Set([n.id]); flow = null; draw(); panel(); } menu({ x: e.clientX, y: e.clientY }); }, onkeydown: e => keys(e, n) }, shape, ic, GLYPH[n.kind] && h('text', { class: 'glyph', x, y: y + 5 }, n.schedule ? GLYPH['core.7'] : GLYPH[n.kind]), ls.map((l, i) => h('text', { x, y: y + w + 16 + i * 14 }, l)), !ro && n.kind !== 'core.1' && h('circle', { class: 'port', cx: x + w, cy: y, r: 7, onpointerdown: e => connect(e, n) })); });
+      return h('g', { class: 'node' + (auto ? ' auto' : '') + (on ? ' on' : '') + state(n) + (bad.has(n.id) ? ' bad' : ''), data: { id: n.id }, tabindex: 0, role: 'button', 'aria-label': `${label(n.kind)}: ${n.name}` + (bad.has(n.id) ? ', check messages' : ''), 'aria-pressed': String(on), onpointerdown: e => grab(e, n), ondblclick: e => { e.stopPropagation(); nodeBox(n); }, oncontextmenu: e => { e.preventDefault(); e.stopPropagation(); if (!sel.has(n.id)) { sel = new Set([n.id]); flow = null; draw(); panel(); } menu({ x: e.clientX, y: e.clientY }); }, onkeydown: e => keys(e, n) }, shape, ic, bad.has(n.id) && h('text', { x: x + w + 5, y: y - g, style: { fill: 'var(--bad)', fontWeight: 'bold' } }, '!'), GLYPH[n.kind] && h('text', { class: 'glyph', x, y: y + 5 }, n.schedule ? GLYPH['core.7'] : GLYPH[n.kind]), ls.map((l, i) => h('text', { x, y: y + w + 16 + i * 14 }, l)), !ro && n.kind !== 'core.1' && h('circle', { class: 'port', cx: x + w, cy: y, r: 7, onpointerdown: e => connect(e, n) })); });
     let top = 0; const bands = m.lanes.map((l, i) => { const y = top, hgt = Math.max(40, +l.size || 200); top += hgt; return h('g', { class: 'lane' }, h('rect', { x: view[0] - 4000, y, width: view[2] + 8000, height: hgt, fill: l.color || '#E5E7EB', 'fill-opacity': 0.14, stroke: '#9ca3af', 'stroke-width': 1 }), h('text', { class: 'lane-label', x: view[0] + 28, y: y + 20 }, l.label || `Lane ${i + 1}`, l.assign && l.assignees.length ? ' · assigns its tasks' : '')); });
     fill(svg, ...bands, h('defs', {}, h('marker', { id, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' }, h('path', { d: 'M0 0L10 5L0 10z', fill: '#6d7185' }))), ...flows.filter(Boolean), ...m.nodes.flatMap(a => a.exceptions.filter(x => node(x.to)).map(x => { const b = node(x.to), p = edge(a, mid(b)), q = edge(b, mid(a)); return h('path', { class: 'flow exception', d: `M${p}L${q}`, 'marker-end': `url(#${id})` }, h('title', {}, `If ${a.name} takes too long`)); })), ...nodes);
   }
   const at = e => { const r = svg.getBoundingClientRect(), k = view[2] / r.width; return [view[0] + (e.clientX - r.left) * k, view[1] + (e.clientY - r.top) * k]; };
-  const track = (mv, up) => { const u = e => { removeEventListener('pointermove', mv); removeEventListener('pointerup', u); up?.(e); }; addEventListener('pointermove', mv); addEventListener('pointerup', u); };
+  const track = (mv, up, cancel = draw) => {
+    const u = e => {
+      removeEventListener('pointermove', mv); removeEventListener('pointerup', u); removeEventListener('pointercancel', u);
+      if (e.type === 'pointercancel') cancel(); else up?.(e);
+    };
+    addEventListener('pointermove', mv); addEventListener('pointerup', u); addEventListener('pointercancel', u);
+  };
   const snap = v => Math.max(0, Math.round(v / 10) * 10);
   let last = [null, 0];
   function grab(e, n) {
@@ -150,7 +189,7 @@ export async function modeler(st, body) {
     const twice = last[0] === n.id && e.timeStamp - last[1] < 400; last = [n.id, e.timeStamp]; if (twice) { last = [null, 0]; return nodeBox(n); }
     if (e.shiftKey || e.ctrlKey) sel.has(n.id) ? sel.delete(n.id) : sel.add(n.id); else if (!sel.has(n.id)) sel = new Set([n.id]);
     flow = null; const [x, y] = at(e), from = [...sel].map(node).map(k => [k, k.x, k.y]); let moved = false; draw(); panel(); svg.querySelector(`.node[data-id="${n.id}"]`)?.focus({ preventScroll: true });
-    track(v => { if (ro) return; const [a, b] = at(v); if (!moved && Math.hypot(a - x, b - y) < 4) return; moved = true; for (const [k, i, j] of from) { k.x = snap(i + a - x); k.y = snap(j + b - y); } draw(); }, () => { if (moved) touch(); else if (!e.shiftKey && !e.ctrlKey && sel.size > 1) { sel = new Set([n.id]); draw(); panel(); } });
+    track(v => { if (ro) return; const [a, b] = at(v); if (!moved && Math.hypot(a - x, b - y) < 4) return; moved = true; for (const [k, i, j] of from) { k.x = snap(i + a - x); k.y = snap(j + b - y); } draw(); }, () => { if (moved) touch(); else if (!e.shiftKey && !e.ctrlKey && sel.size > 1) { sel = new Set([n.id]); draw(); panel(); } }, () => { for (const [k, i, j] of from) { k.x = i; k.y = j; } draw(); });
   }
   const under = ([x, y], not) => m.nodes.find(o => o !== not && Math.abs(o.x - x) <= half(o)[0] + 6 && Math.abs(o.y - y) <= half(o)[1] + 6);
   function connect(e, n) {
@@ -159,7 +198,7 @@ export async function modeler(st, body) {
       line.remove(); const p = at(v), t = under(p, n); if (Math.hypot(p[0] - n.x, p[1] - n.y) < half(n)[0] + 12) return draw();
       if (t) { if (t.kind === 'core.0') toast('Flows can’t go back to the start', true); else if (!n.to.some(c => c.to === t.id)) { n.to.push({ to: t.id, label: '', chained: false }); touch(); } return draw(), panel(); }
       // Letting go over empty space offers a new step there
-      popMenu({ x: v.clientX, y: v.clientY }, ['Add and join', ...stepsOffered.filter(s => s.kind !== 'core.0').map(s => [GLYPH[s.kind] ? null : ICON(s.kind), s.label, () => { const id = add(s.kind, p); if (id) { n.to.push({ to: id, label: '', chained: false }); touch(); draw(); panel(); } }])]);
+      popMenu({ x: v.clientX, y: v.clientY }, ['Add and join', ...stepsOffered.filter(s => s.kind !== 'core.0').map(s => [GLYPH[s.kind] ? null : ICON(s.kind), s.label, () => add(s.kind, p, {}, n)])]);
     });
   }
   function keys(e, n) {
@@ -188,16 +227,18 @@ export async function modeler(st, body) {
     else { const gone = new Set([...sel].filter(i => node(i)?.kind !== 'core.0')); if (!gone.size) return sel.size && toast('A process needs its start', true); for (const i of gone) { const n = node(i), into = m.nodes.filter(x => !gone.has(x.id) && x.to.some(c => c.to === i)), next = n.to.filter(c => !gone.has(c.to)); if (gone.size === 1 && into.length === 1 && next.length === 1 && !into[0].to.some(c => c.to === next[0].to)) { into[0].to.find(c => c.to === i).to = next[0].to; for (const r of into[0].rules) if (r.to === i) r.to = next[0].to; if (into[0].defaultTo === i) into[0].defaultTo = next[0].to; } } m.nodes = m.nodes.filter(x => !gone.has(x.id)); for (const x of m.nodes) { x.to = x.to.filter(c => !gone.has(c.to)); x.rules = x.rules.filter(r => !gone.has(r.to)); x.exceptions = x.exceptions.filter(t => !gone.has(t.to)); if (gone.has(x.defaultTo)) x.defaultTo = null; } sel.clear(); }
     touch(); draw(); panel();
   }
-  const copy = () => { const l = [...sel].map(node).filter(n => n.kind !== 'core.0'); if (!l.length) return; clip = JSON.stringify(l); toast(l.length === 1 ? 'Step copied' : `${l.length} steps copied`); };
+  const copy = () => { const l = [...sel].map(node).filter(n => n.kind !== 'core.0'); if (!l.length) { toast('Select a step other than Start to copy', true); return false; } clip = { steps: JSON.stringify(l), at: Date.now(), model: st.o.uuid }; channel?.postMessage(clip); toast(l.length === 1 ? 'Step copied' : `${l.length} steps copied`); return true; };
   function paste(p) {
-    if (!clip) return; const l = JSON.parse(clip), ids = new Map(); let id = Math.max(...m.nodes.map(n => n.id)); const x0 = Math.min(...l.map(n => n.x)), y0 = Math.min(...l.map(n => n.y)), [dx, dy] = p ? [p[0] - x0, p[1] - y0] : [40, 80];
+    if (!clip) return toast('Copy a step first');
+    if (!p && clip.model !== st.o.uuid) p = [view[0] + view[2] / 2, view[1] + view[3] / 2];
+    const l = JSON.parse(clip.steps), ids = new Map(); let id = Math.max(0, ...m.nodes.map(n => n.id)); const x0 = Math.min(...l.map(n => n.x)), y0 = Math.min(...l.map(n => n.y)), [dx, dy] = p ? [p[0] - x0, p[1] - y0] : [40, 80];
     for (const n of l) ids.set(n.id, ++id); sel = new Set(ids.values()); flow = null;
-    for (const n of l) m.nodes.push({ ...n, id: ids.get(n.id), uuid: '', x: snap(n.x + dx), y: snap(n.y + dy), to: n.to.filter(c => ids.has(c.to)).map(c => ({ ...c, to: ids.get(c.to) })), rules: n.rules.filter(r => ids.has(r.to)).map(r => ({ ...r, key: ++ruleKey, to: ids.get(r.to) })), defaultTo: ids.get(n.defaultTo) ?? null, exceptions: [] });
+    for (const n of l) m.nodes.push({ ...n, id: ids.get(n.id), uuid: '', x: snap(n.x + dx), y: snap(n.y + dy), to: n.to.filter(c => ids.has(c.to)).map(c => ({ ...c, to: ids.get(c.to) })), rules: n.rules.filter(r => ids.has(r.to)).map(r => ({ ...r, key: ++ruleKey, to: ids.get(r.to) })), defaultTo: ids.get(n.defaultTo) ?? null, exceptions: n.exceptions.filter(t => ids.has(t.to)).map(t => ({ ...t, to: ids.get(t.to) })) });
     touch(); draw(); panel();
   }
   function align(k) { const l = [...sel].map(node), v = Math.round(l.reduce((s, n) => s + n[k], 0) / l.length / 10) * 10; l.forEach(n => { n[k] = v; }); touch(); draw(); }
-  function add(kind, pos, extra = {}) {
-    const from = only(), id = Math.max(...m.nodes.map(n => n.id)) + 1, [x, y] = pos || (from ? [from.x + 180, from.y] : [view[0] + view[2] / 2, view[1] + view[3] / 2]);
+  function add(kind, pos, extra = {}, join) {
+    const from = only(), id = Math.max(0, ...m.nodes.map(n => n.id)) + 1, [x, y] = pos || (from ? [from.x + 180, from.y] : [view[0] + view[2] / 2, view[1] + view[3] / 2]);
     const n = { id, uuid: '', kind, name: label(kind), x: snap(x), y: snap(y), params: [], outputs: [], to: [], rules: [], defaultTo: null, assignees: [], form: null, sub: null, multi: null, timers: [], conditions: [], exceptions: [], terminate: false, notify: kind === 'internal.17', deadline: null, escalations: [], lane: null, ownAssignees: false };
     if (kind === TASK) { n.assignees = [{ kind: 'expression', value: 'pp!initiator' }]; n.form = { expression: '', interface: null, inputs: [] }; }
     if (kind === SUB) n.sub = { model: '', asynchronous: false, inputs: [], outputs: [] };
@@ -206,7 +247,8 @@ export async function modeler(st, body) {
     Object.assign(n, extra);
     // Dropped on a flow, a step goes between; added after a selected step, it joins on and keeps what followed
     const split = pos && kind !== 'core.1' && near(pos);
-    if (split) { const [a, c] = split; n.to = [{ to: c.to, label: '', chained: c.chained }]; for (const r of a.rules) if (r.to === c.to) r.to = id; if (a.defaultTo === c.to) a.defaultTo = id; c.to = id; }
+    if (join) join.to.push({ to: id, label: '', chained: false });
+    else if (split) { const [a, c] = split; n.to = [{ to: c.to, label: '', chained: c.chained }]; for (const r of a.rules) if (r.to === c.to) r.to = id; if (a.defaultTo === c.to) a.defaultTo = id; c.to = id; }
     else if (from && !pos && from.kind !== 'core.1') {
       if (!GATE.has(from.kind) && from.to.length === 1) {
         // Subdivide the existing flow without moving downstream steps or
@@ -228,32 +270,37 @@ export async function modeler(st, body) {
     if (o.kind === 'interface') { const n = { params: [], form: null }; wire(n, 'form', d, 'ac'); return add(TASK, pos, { name: o.name.replace(/^[A-Z]+_/, '').replace(/([a-z])([A-Z])/g, '$1 $2'), ...n }); }
     return add(SCRIPT, pos, { name: o.name, outputs: [{ target: '', expr: `rule!${o.name}(${(d.data.params || []).map(p => `${p.name}: ${v(p.name) ? 'pv!' + v(p.name).name : 'null'}`).join(', ')})` }] });
   }
-  const menu = p => { const n = only(), some = sel.size > 0; popMenu(p, [n && ['pencil', 'Settings…', () => nodeBox(n), { key: 'Enter' }], n?.kind === SUB && n.sub?.model && ['external', 'Open its process model', () => window.open('/suite/design/object/' + enc(n.sub.model), '_blank', 'noopener')], null, ['copy', 'Copy', !ro && some && copy, { key: 'Ctrl+C' }], ['copy', 'Duplicate', !ro && some && (() => { copy(); paste(); }), { key: 'Ctrl+D' }], sel.size > 1 && ['columns', 'Line up in a row', !ro && (() => align('y'))], sel.size > 1 && ['columns', 'Line up in a column', !ro && (() => align('x'))], null, ['trash', 'Delete', !ro && remove, { danger: true, key: 'Del' }]]); };
+  const menu = p => { const n = only(), some = sel.size > 0; popMenu(p, [n && ['pencil', 'Settings…', () => nodeBox(n), { key: 'Enter' }], n?.kind === SUB && n.sub?.model && ['external', 'Open its process model', () => window.open('/suite/design/object/' + enc(n.sub.model), '_blank', 'noopener')], null, ['copy', 'Copy', !ro && some && copy, { key: 'Ctrl+C' }], ['copy', 'Duplicate', !ro && some && (() => { if (copy()) paste(); }), { key: 'Ctrl+D' }], sel.size > 1 && ['columns', 'Line up in a row', !ro && (() => align('y'))], sel.size > 1 && ['columns', 'Line up in a column', !ro && (() => align('x'))], null, ['trash', 'Delete', !ro && remove, { danger: true, key: 'Del' }]]); };
   const flowMenu = p => { const a = node(flow.from), c = a.to[flow.i]; popMenu(p, [['pencil', 'Label…', () => flowBox(a, c)], ['trash', 'Delete', !ro && remove, { danger: true, key: 'Del' }]]); };
   const flowBox = (a, c) => { const l = input(c.label, { readonly: ro }), chain = h('input', { type: 'checkbox', checked: c.chained, disabled: ro }); dialog(`${a.name} to ${node(c.to)?.name}`, [field('Label', l, 'Shown on the canvas'), h('label', { class: 'one' }, chain, 'Enable activity chaining')], ro ? [] : [['Cancel', () => {}], ['Done', () => { c.label = l.value; c.chained = chain.checked; touch(); draw(); panel(); }, 'primary']]); l.focus(); };
 
   // ---- Finding mistakes ----
 
+  let validation = 0;
   async function validate(quiet) {
-    const out = [], put = (n, t, warn) => out.push({ node: n?.id, name: n?.name || 'Process', t, warn }), ex = [], see = (n, w, e) => { if (e?.trim()) ex.push([n, w, e.replace(/^\s*=/, ' ')]); };
+    const request = ++validation;
+    const out = [], put = (n, t, warn, tab, field, index = 0) => out.push({ node: n?.id, name: n?.name || 'Process', t, warn, tab, field, index }), ex = [], see = (n, w, e, tab = 'Data', field = w, index = 0) => { if (e?.trim()) ex.push([n, w, e.replace(/^\s*=/, ' '), tab, field, index]); };
     const reach = new Set(), go = i => { if (reach.has(i)) return; reach.add(i); node(i)?.to.forEach(c => go(c.to)); node(i)?.exceptions.forEach(c => go(c.to)); }; m.nodes.filter(n => n.kind === 'core.0').forEach(n => go(n.id));
     const has = t => m.pvs.some(p => p.name.toLowerCase() === t.replace(/^pv!/i, '').split(/[.[]/)[0].trim().toLowerCase());
     for (const n of m.nodes) {
-      const k = n.kind; if (!n.name.trim()) put(n, 'It has no name'); if (!reach.has(n.id)) put(n, 'Nothing leads to this step', true); if (k !== 'core.1' && !n.to.length) put(n, 'Nothing follows this step. Join it to an end');
-      if ((k === 'core.3' || k === 'core.4')) { if (!n.rules.length && n.to.length > 1) put(n, 'It has no conditions'); if (n.defaultTo == null) put(n, 'It has no path for when no condition is true', true); n.rules.forEach((r, i) => { if (!r.expr.trim()) put(n, `Condition ${i + 1} is empty`); if (!n.to.some(c => c.to === r.to)) put(n, `Condition ${i + 1} leads nowhere`); see(n, `Condition ${i + 1}`, r.expr); }); for (const c of n.to) if (n.rules.length && !n.rules.some(r => r.to === c.to) && n.defaultTo !== c.to) put(n, `The flow to ${node(c.to)?.name} has no condition, so it is never taken`, true); }
-      if (k === TASK) { const ln = m.lanes[laneAt(n.y)]; if (!n.assignees.length && !(ln?.assign && ln.assignees.length)) put(n, 'It isn’t assigned to anyone'); if (!n.form?.expression?.trim() && !n.form?.interface) put(n, 'It has no form'); n.assignees.forEach(a => a.kind === 'expression' && see(n, 'Assignment', a.value)); see(n, 'Form', n.form?.expression); }
-      if (k === SUB) { if (!n.sub?.model) put(n, 'No process model is chosen'); else if (!all.some(o => o.uuid === n.sub.model)) put(n, 'Its process model isn’t here'); n.sub?.inputs.forEach(x => see(n, x.target, x.expr)); n.sub?.outputs.forEach(x => { if (!has(x.target)) put(n, `There is no variable named ${x.target || '(empty)'}`); }); }
-      if (k === 'core.7' && !n.timers.length && !n.conditions.length) put(n, 'It has nothing to wait for', true);
-      see(n, 'Message filter', n.messageFilter);
-      if (k === CALL && !n.params.find(p => p.name === 'Integration')?.expr.trim()) put(n, 'No integration is chosen');
+      const k = n.kind; if (!n.name.trim()) put(n, 'It has no name', false, 'General', 'Name'); if (!reach.has(n.id)) put(n, 'Nothing leads to this step', true); if (k !== 'core.1' && !n.to.length) put(n, 'Nothing follows this step. Join it to an end');
+      if ((k === 'core.3' || k === 'core.4')) { if (!n.rules.length && n.to.length > 1) put(n, 'It has no conditions', false, 'Decision', 'Add condition'); if (n.defaultTo == null) put(n, 'It has no path for when no condition is true', true, 'Decision', 'Otherwise go to'); n.rules.forEach((r, i) => { if (!r.expr.trim()) put(n, `Condition ${i + 1} is empty`, false, 'Decision', `Condition ${i + 1}`); if (!n.to.some(c => c.to === r.to)) put(n, `Condition ${i + 1} leads nowhere`, false, 'Decision', `Path ${i + 1}`); see(n, `Condition ${i + 1}`, r.expr, 'Decision'); }); for (const c of n.to) if (n.rules.length && !n.rules.some(r => r.to === c.to) && n.defaultTo !== c.to) put(n, `The flow to ${node(c.to)?.name} has no condition, so it is never taken`, true); }
+      if (k === TASK) { const ln = m.lanes[laneAt(n.y)]; if (!n.assignees.length && (n.ownAssignees || !ln?.assign || !ln.assignees.length)) put(n, 'It isn’t assigned to anyone', false, 'Assignment', 'Add person or group…'); if (!n.form?.expression?.trim() && !n.form?.interface) put(n, 'It has no form', false, 'Form', 'Form'); n.assignees.filter(a => a.kind === 'expression').forEach((a, i) => see(n, 'Assignment', a.value, 'Assignment', 'People or groups', i)); see(n, 'Form', n.form?.expression, 'Form'); }
+      if (k === SUB) { if (!n.sub?.model) put(n, 'No process model is chosen', false, 'Setup', 'Process model'); else if (!all.some(o => o.uuid === n.sub.model)) put(n, 'Its process model isn’t here', false, 'Setup', 'Process model'); n.sub?.inputs.forEach((x, i) => see(n, x.target, x.expr, 'Setup', 'Value', i)); n.sub?.outputs.forEach((x, i) => { if (!has(x.target)) put(n, `There is no variable named ${x.target || '(empty)'}`, false, 'Setup', 'Save into', i); }); }
+      if (k === 'core.7' && !n.timers.length && !n.conditions.length) put(n, 'It has nothing to wait for', true, 'Setup', 'Add timer');
+      see(n, 'Message filter', n.messageFilter, 'Message');
+      if (k === CALL && !n.params.find(p => p.name === 'Integration')?.expr.trim()) put(n, 'No integration is chosen', false, 'Data', 'Choose…');
       if (!known.has(k) && k !== 'core.5' && !/^(internal|appian|core)/.test(k)) put(n, `Papillon doesn’t recognize this ${term('smartService')}`, true);
-      n.params.forEach(p => { see(n, p.name, p.expr); if (p.saveTo && !has(p.saveTo)) put(n, `There is no variable named ${p.saveTo}`); }); n.outputs.forEach(x => { see(n, x.target || 'Output', x.expr); if (!x.target.trim()) put(n, 'A value isn’t saved to any variable'); else if (!has(x.target)) put(n, `There is no variable named ${x.target}`); }); n.conditions.forEach(c => see(n, 'Condition', c)); n.timers.forEach(t => { if (t.absolute) see(n, 'Timer', t.absolute); }); if (n.multi) see(n, 'Repeat', n.multi.expr);
+      n.params.forEach(p => { see(n, p.name, p.expr, 'Data', p.custom && [SCRIPT, TASK].includes(k) ? p.name + ' starts as' : p.name); if (p.saveTo && !has(p.saveTo)) put(n, `There is no variable named ${p.saveTo}`, false, 'Data', `Save ${p.name} into`); });
+      const outputTab = k === 'core.0' ? 'Message' : 'Data';
+      n.outputs.forEach((x, i) => { see(n, x.target || 'Output', x.expr, outputTab, 'Value', i); if (!x.target.trim()) put(n, 'A value isn’t saved to any variable', false, outputTab, 'Variable', i); else if (!has(x.target)) put(n, `There is no variable named ${x.target}`, false, outputTab, 'Variable', i); }); n.conditions.forEach((c, i) => see(n, `Condition ${i + 1}`, c, 'Setup')); n.timers.forEach(t => { if (t.absolute) see(n, 'Timer', t.absolute, 'Setup', 'Date or date and time'); }); if (n.multi) see(n, 'Repeat', n.multi.expr, 'Repeat', n.multi.kind === 2 ? 'List expression' : 'How many times');
     }
-    for (const a of m.alerts || []) if (a.kind === 'expression') see(null, 'Alert recipients', a.value);
-    see(null, 'Start form', m.startForm?.expression); if (/^\s*=/.test(m.processName)) see(null, 'Process name', m.processName);
-    if (ex.length) (await api('POST', 'studio/parse', { expressions: ex.map(x => x[2]) })).forEach((r, i) => r && put(ex[i][0], `${ex[i][1]}: ${r.message}`));
+    (m.alerts || []).filter(a => a.kind === 'expression').forEach((a, i) => see(null, 'Alert recipients', a.value, 'Alerts', 'Recipients', i));
+    see(null, 'Start form', m.startForm?.expression, 'Start form', 'Form'); if (/^\s*=/.test(m.processName)) see(null, 'Process name', m.processName, 'General', 'Name of each process');
+    if (ex.length) (await api('POST', 'studio/parse', { expressions: ex.map(x => x[2]) })).forEach((r, i) => r && put(ex[i][0], `${ex[i][1]}: ${r.message}`, false, ...ex[i].slice(3)));
+    if (request !== validation) return out;
     issues = out; const bad = out.filter(x => !x.warn).length;
-    bottom.hidden = false; fill(bottom, h('div', { class: 'row msg-h' }, h('strong', { class: 'grow' }, 'Messages: ', out.length ? `${bad} problem${bad === 1 ? '' : 's'}, ${out.length - bad} warning${out.length - bad === 1 ? '' : 's'}` : 'No problems found'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => { bottom.hidden = true; issues = null; draw(); } }, icon('times'))), out.length > 0 && h('ul', {}, out.sort((a, b) => !!a.warn - !!b.warn).map(x => h('li', {}, h('button', { type: 'button', onclick: () => { if (x.node == null) return props(); sel = new Set([x.node]); flow = null; const n = node(x.node); if (n) { view = [n.x - view[2] / 2, n.y - view[3] / 2, view[2], view[3]]; draw(); panel(); nodeBox(n); } } }, icon(x.warn ? 'info' : 'warning'), h('strong', {}, x.name), x.t)))));
+    bottom.hidden = false; fill(bottom, h('div', { class: 'row msg-h' }, h('strong', { class: 'grow' }, 'Messages: ', out.length ? `${bad} problem${bad === 1 ? '' : 's'}, ${out.length - bad} warning${out.length - bad === 1 ? '' : 's'}` : 'No problems found'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => { bottom.hidden = true; validation++; issues = null; draw(); } }, icon('times'))), out.length > 0 && h('ul', {}, out.sort((a, b) => !!a.warn - !!b.warn).map(x => h('li', {}, h('button', { type: 'button', onclick: () => { if (x.node == null) return props(0, x); sel = new Set([x.node]); flow = null; const n = node(x.node); if (n) { view = [n.x - view[2] / 2, n.y - view[3] / 2, view[2], view[3]]; draw(); panel(); if (x.tab) nodeBox(n, x); else svg.querySelector(`[data-id="${n.id}"]`)?.focus(); } } }, icon(x.warn ? 'info' : 'warning'), h('strong', {}, x.name), x.t)))));
     draw(); if (!quiet && !out.length) toast('No problems found'); return out;
   }
 
@@ -286,7 +333,7 @@ export async function modeler(st, body) {
   const formPick = (o, k, dom, again) => async () => { const p = await pick('Choose an interface', x => x.kind === 'interface'); if (!p) return; const d = await api('GET', 'studio/objects/' + enc(p.uuid)); if (dom === 'pv') for (const i of d.data.params || []) if (!o.pvs.some(v => v.name.toLowerCase() === i.name.toLowerCase())) o.pvs.push({ name: i.name, type: i.type, parameter: true, required: false, hidden: false, value: null }); const was = m.pvs; if (dom === 'pv') m.pvs = o.pvs; try { wire(o, k, d, dom); } finally { m.pvs = was; } again(); };
   const formTab = (o, k, dom) => function page(b) { const f = o[k] ??= { expression: '', interface: null, inputs: [] }, named = f.interface && !f.expression; fill(b, h('p', { class: 'muted sub' }, dom === 'pv' ? 'An interface to show before the process starts. Without one, it starts straight away.' : 'The interface people fill in. Its inputs are passed as ac! values, which are listed under Data.'), named ? h('p', {}, 'Interface ', h('strong', {}, all.find(x => x.uuid === f.interface)?.name || f.interface), f.inputs.length > 0 && grid(['Input', 'Value'], f.inputs.map(x => [x[0], h('code', {}, x[1])]))) : E(f, 'expression', 'Form', null, { height: '240px', placeholder: 'rule!APP_Form(title: ' + dom + '!title)', vars: () => [...(dom === 'ac' ? o.params.filter(p => p.custom).map(p => ['ac!' + p.name, typeName(p.type)]) : []), ...vars()] }), !ro && h('div', { class: 'row' }, btn('Choose an interface…', formPick(o, k, dom, () => page(b)), 'small'), (f.expression || f.interface) && btn('Remove form', () => { o[k] = dom === 'pv' ? null : { expression: '', interface: null, inputs: [] }; page(b); }, 'small ghost'))); };
   function tabs(pages, first = 0) { const bar = h('div', { class: 'cfg-tabs', role: 'group' }), box = h('div', { class: 'tab-page' }), show = i => { [...bar.children].forEach((x, k) => x.setAttribute('aria-pressed', String(k === i))); fill(box); pages[i][1](box); }; fill(bar, pages.map(([n], i) => h('button', { type: 'button', onclick: () => show(i) }, n))); show(Math.max(0, first)); return [pages.length > 1 && bar, box]; }
-  function nodeBox(n) {
+  function nodeBox(n, problem) {
     if (document.querySelector('dialog[open]')) return; const w = structuredClone(n), k = n.kind, pages = [], service = !ROUND.has(k) && !GATE.has(k) && ![TASK, SCRIPT, SUB].includes(k), acv = () => [...w.params.filter(p => p.custom).map(p => ['ac!' + p.name, typeName(p.type)]), ...vars()], others = w.to.map(c => [String(c.to), node(c.to)?.name || '?']);
     const joinable = k === 'core.3' || (!['core.0', 'core.2', 'core.5'].includes(k) && m.nodes.filter(a => a.to.some(c => c.to === n.id)).length > 1);
     pages.push(['General', b => fill(b, field('Name', input(w.name, { readonly: ro, oninput: e => { w.name = e.target.value; } })), h('p', { class: 'muted' }, ABOUT[k] || label(k)),
@@ -387,11 +434,20 @@ export async function modeler(st, body) {
     }]);
     else if (w.exceptions.length) pages.push(['Exceptions', b => fill(b, h('p', { class: 'muted sub' }, `Timers that interrupt this step. They run, but ${term('designer')} can’t edit them here.`), grid(['After', 'Go to'], w.exceptions.map(t => [t.amounts.map(a => a[1] + ' ' + a[0]).join(', ') || t.absolute, node(t.to)?.name || ''])))]);
     const first = { 'core.4': 1, 'core.3': 1, 'core.7': 1, [SUB]: 1, [SCRIPT]: 1, [TASK]: n.form?.expression || n.form?.interface ? 0 : 2 }[k] ?? (service ? 1 : 0);
-    const d = dialog(`${label(k)}: ${n.name}`, tabs(pages, first), ro ? [] : [['Cancel', () => {}], ['Done', () => { if (w.schedule) {
+    const d = dialog(`${label(k)}: ${n.name}`, tabs(pages, problem ? pages.findIndex(([name]) => name === problem.tab) : first), ro ? [] : [['Cancel', () => {}], ['Done', () => { if (w.schedule) {
       const s = w.schedule;
       const valid = (n, max) => Number.isInteger(n) && n >= 1 && n <= max;
       if (!s.at || s.repeat === 'weekly' && !s.days.length || ['minutes', 'hours', 'days'].includes(s.repeat) && !valid(s.every, 10000) || s.repeat === 'monthly' && !valid(s.day, 31)) throw new Error('Check the start date and repeat settings on the Timer tab');
     } if (!w.name.trim()) throw new Error('Give it a name'); if (w.timers.some(t => !t.amounts.length && !t.absolute.trim())) throw new Error('Enter the date to wait for'); if (w.multi && !w.multi.expr.trim()) throw new Error('Choose what decides how often the step repeats'); if (w.exceptions.some(x => x.to == null)) throw new Error('Choose a destination for each exception flow'); if (w.escalations?.some(e => !e.reassign.length && !e.email.length)) throw new Error('Each escalation gives the task to someone or emails someone'); w.outputs = w.outputs.filter(x => x.target || x.expr.trim()); w.params.push(...mailExtras.filter(p => p.expr.trim())); Object.assign(n, w); touch(); draw(); panel(); }, 'primary']], 'big'); d.el.classList.add('node-box');
+    focusProblem(d, problem);
+  }
+  function focusProblem(d, problem) {
+    if (problem) {
+      const page = d.el.querySelector('.tab-page');
+      const controls = [...page.querySelectorAll('input, select, textarea, button')];
+      const matches = controls.filter(e => e.getAttribute('aria-label') === problem.field || e.labels?.[0]?.textContent === problem.field || e.textContent === problem.field);
+      (matches[problem.index] || controls.find(e => !e.disabled))?.focus();
+    }
   }
   function lanesBox() {
     const ls = structuredClone(m.lanes), box = h('div', {}), again = () => fill(box, ls.length ? ls.map((l, i) => h('section', { class: 'card esc' },
@@ -403,10 +459,10 @@ export async function modeler(st, body) {
     dialog('Swim lanes', box, ro ? [] : [['Cancel', () => {}], ['Done', () => { if (ls.some(l => l.assign && !l.assignees.length)) throw new Error('Choose who gets the tasks of each lane that assigns them'); m.lanes = ls; touch(); draw(); panel(); }, 'primary']]);
   }
   function who(l, again) { const q = input('', { placeholder: 'Type a name', 'aria-label': 'Person or group' }), out = h('div', { class: 'pal switch' }), d = dialog('Assign to', [q, out]), find = async () => { const r = await api('GET', 'people?q=' + enc(q.value)); fill(out, r.map(x => h('button', { type: 'button', onclick: () => { l.push({ kind: x.$obj === 'group' ? 'group' : 'user', value: x.id }); d.close(); again(); } }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))); }; q.oninput = act(find); find().catch(() => {}); q.focus(); }
-  function props(first = 0) {
+  function props(first = 0, problem) {
     const w = structuredClone({ cleanup: m.cleanup || null, alerts: m.alerts || [], pvs: m.pvs, startForm: m.startForm, processName: m.processName }), uses = n => JSON.stringify({ ...m, pvs: [] }).toLowerCase().split(new RegExp(`pv!${n.toLowerCase()}\\b`)).length - 1 + m.nodes.filter(x => [...x.outputs, ...(x.sub?.outputs || [])].some(y => y.target === n) || x.params.some(p => p.saveTo === n)).length;
     const pv = async (p, again) => { const n = input(p?.name || '', { readonly: !!p }), t = await typeBox(p?.type || 'Text'), g = h('input', { type: 'checkbox', checked: p ? p.parameter : true }), r = h('input', { type: 'checkbox', checked: p?.required }); dialog(p ? p.name : 'New process variable', [field('Name', n, p ? 'Names stay fixed, because steps use them' : null), t.el, h('label', { class: 'one f' }, g, 'Can be given when the process starts'), h('label', { class: 'one' }, r, 'Must be given')], [['Cancel', () => {}], [p ? 'Done' : 'Add', () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if (w.pvs.some(x => x !== p && x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken'); const v = { name: n.value, type: t.type, parameter: g.checked, required: r.checked }; p ? Object.assign(p, v, p.type !== t.type && { value: null }) : w.pvs.push({ ...v, hidden: false, value: null }); again(); }, 'primary']]); n.focus(); };
-    const d = dialog('Process properties', tabs([['General', b => fill(b, field('Name of each process', input(w.processName, { readonly: ro, oninput: e => { w.processName = e.target.value; } }), 'Text, or = and an expression: ="Order " & pv!id'), h('p', { class: 'muted' }, 'The model’s own name and description are under its settings, at the top right.'))],
+    const pages = [['General', b => fill(b, field('Name of each process', input(w.processName, { readonly: ro, oninput: e => { w.processName = e.target.value; } }), 'Text, or = and an expression: ="Order " & pv!id'), h('p', { class: 'muted' }, 'The model’s own name and description are under its settings, at the top right.'))],
       ['Variables', function page(b) { const again = () => page(b); fill(b, grid(['Name', 'Type', 'Given at start', 'Used', ''], w.pvs.map((p, i) => [ro ? p.name : h('button', { type: 'button', class: 'linkish', onclick: act(() => pv(p, again)) }, p.name), typeName(p.type), p.parameter ? (p.required ? 'Required' : 'Yes') : '–', uses(p.name) ? `${uses(p.name)} times` : 'No', drop(w.pvs, i, again, p.name)]), 'None yet. Variables hold the data a process works with.'), more('Add variable', act(() => pv(null, again)))); }], ['Start form', formTab(w, 'startForm', 'pv')],
       ['Clean-up', function page(b) {
         const disabled = ro || st.o.level !== 'admin';
@@ -423,7 +479,9 @@ export async function modeler(st, body) {
         fill(b, h('p', {}, 'When a step stops on an error, notify these people on Home and by email. Leave empty to use the system default.'),
           w.alerts.map((a, i) => h('div', { class: 'row line' }, h('div', { class: 'grow' }, a.kind === 'expression' ? E(a, 'value', 'Recipients', 'Return users or groups', { compact: true }) : all.find(o => o.uuid === a.value)?.name || a.value), drop(w.alerts, i, again, 'recipient'))),
           !ro && h('div', { class: 'row' }, btn('Add person or group…', () => who(w.alerts, again), 'small'), btn('Add expression', () => { w.alerts.push({ kind: 'expression', value: 'pp!initiator' }); again(); }, 'small')));
-      }]], first), ro ? [] : [['Cancel', () => {}], ['Done', () => { if (w.cleanup && (!Number.isInteger(w.cleanup.days) || w.cleanup.days < 1 || w.cleanup.days > 365000)) throw new Error('Enter 1 to 365000 whole days'); if (w.startForm && !w.startForm.expression?.trim() && !w.startForm.interface) w.startForm = null; Object.assign(m, w); touch(); draw(); panel(); }, 'primary']], 'big'); d.el.classList.add('node-box');
+      }]];
+    const d = dialog('Process properties', tabs(pages, problem ? pages.findIndex(([name]) => name === problem.tab) : first), ro ? [] : [['Cancel', () => {}], ['Done', () => { if (w.cleanup && (!Number.isInteger(w.cleanup.days) || w.cleanup.days < 1 || w.cleanup.days > 365000)) throw new Error('Enter 1 to 365000 whole days'); if (w.startForm && !w.startForm.expression?.trim() && !w.startForm.interface) w.startForm = null; Object.assign(m, w); touch(); draw(); panel(); }, 'primary']], 'big'); d.el.classList.add('node-box');
+    focusProblem(d, problem);
   }
 
   // ---- Panes ----
@@ -445,16 +503,17 @@ export async function modeler(st, body) {
     const t = q.value.toLowerCase(), hit = n => n.toLowerCase().includes(t), steps = stepsOffered.filter(s => s.kind !== 'core.0' && hit(s.label)), objs = { processModel: 'Process models', interface: 'Interfaces', rule: 'Rules', integration: 'Integrations' };
     fill(pal, (tab === 'Nodes' || t) && ['Human Tasks', 'Activities', 'Events', 'Gateways', 'smartServices'].map(g => { const l = steps.filter(s => GROUP(s.kind) === g); return l.length > 0 && h('details', { class: 'group', open: true }, h('summary', {}, g === 'smartServices' ? term(g) : g), h('div', { class: 'pal' }, l.map(s => tile(GLYPH[s.kind] ? h('span', { class: 'icon glyph' }, GLYPH[s.kind]) : icon(ICON(s.kind)), s.label, ABOUT[s.kind], { kind: s.kind }, () => add(s.kind))))); }),
       (tab === 'Objects' || t) && Object.entries(objs).map(([k, g]) => { const l = all.filter(o => o.kind === k && o.uuid !== st.o.uuid && hit(o.name)).slice(0, 60); return l.length > 0 && h('details', { class: 'group', open: !!t || k === 'processModel' }, h('summary', {}, g), h('div', { class: 'pal' }, l.map(o => tile(icon({ processModel: 'sitemap', interface: 'desktop', rule: 'code', integration: 'bolt' }[k]), o.name, o.description || KIND[k], { object: o }, () => addObject(o))))); }), tab === 'Nodes' && !t && h('p', { class: 'muted hint' }, 'With a step selected, a new one goes after it. Drag from the round handle on a step to draw a flow.'), tab === 'Objects' && !t && h('p', { class: 'muted hint' }, 'Drag a process model to run it, an interface to make a task, a rule to save its result, or an integration to call it.'));
+    if (!pal.querySelector('button')) pal.append(h('p', { class: 'muted' }, t ? 'No matches. Try another name.' : 'There are no other objects you can add.'));
   }
   const pt = h('div', { class: 'cfg-tabs', role: 'group', 'aria-label': 'Palette' }, ['Nodes', 'Objects'].map(x => h('button', { type: 'button', 'aria-pressed': String(x === tab), onclick: e => { tab = x; for (const b of pt.children) b.setAttribute('aria-pressed', String(b === e.currentTarget)); palette(); } }, x)));
   const free = f => e => { if (e.target.closest?.('input,textarea,select,dialog,.ctx') || getSelection()?.toString()) return false; f(); return true; };
-  Object.assign(st.keys, { 'ctrl+a': free(all_), escape: free(() => { sel.clear(); flow = null; draw(); panel(); }) }, !ro && { delete: free(remove), backspace: free(remove), 'ctrl+c': free(copy), 'ctrl+x': free(() => { copy(); remove(); }), 'ctrl+v': free(() => paste()), 'ctrl+d': free(() => { copy(); paste(); }) });
+  Object.assign(st.keys, { 'ctrl+a': free(all_), escape: free(() => { sel.clear(); flow = null; draw(); panel(); }) }, !ro && { delete: free(remove), backspace: free(remove), 'ctrl+c': free(copy), 'ctrl+x': free(() => { if (copy()) remove(); }), 'ctrl+v': free(() => paste()), 'ctrl+d': free(() => { if (copy()) paste(); }) });
   // ---- Menus and toolbar ----
-  const reset = () => { view = null; draw(); }, cut = () => { copy(); remove(); }, n1 = () => only(), leave = () => document.querySelector('.dz-top a')?.click(), box_ = k => () => settingsBox(k);
+  const reset = () => { view = null; draw(); }, cut = () => { if (copy()) remove(); }, n1 = () => only(), leave = () => document.querySelector('.dz-top a')?.click(), box_ = k => () => settingsBox(k);
   const settingsBox = k => k === 'sec' ? securityBox(st.o.uuid, st) : k === 'ver' ? versionsBox(st.o.uuid, () => location.reload(), st) : propertiesBox(st, () => { document.querySelector('.dz-title h1').textContent = st.o.name; tabName(); });
   const MENUS = {
     File: () => [['plus', 'New…', () => createBox('processModel', st.app || '')], ['folder', 'Open…', act(async () => { const p = await pick('Open a process model', x => x.kind === 'processModel'); if (p) openObj(p, st.app); })], ['times', 'Close', leave], null, ['file', 'Save Draft', !ro && act(saveDraft)], ['save', 'Save & Publish', !ro && act(() => st.dirty && st.save()), { key: 'Ctrl+S' }], st.o.draft && ['trash', 'Discard Draft…', !ro && discardDraft], ['copy', 'Save As…', () => duplicateBox(st.o, st.app)], null, ['clock', 'Versions…', box_('ver')], ['lock', 'Security…', box_('sec')], ['pencil', 'Name and Description…', box_('prop')], null, ['play', 'Start Process for Debugging…', !ro && act(start), { key: 'Ctrl+Alt+D' }], null, ['file', 'Print…', () => print()], ['cog', 'Properties…', () => props()]],
-    Edit: () => [['undo', 'Undo', past.canUndo && (() => past.undo()), { key: 'Ctrl+Z' }], ['redo', 'Redo', past.canRedo && (() => past.redo()), { key: 'Ctrl+Y' }], null, ['minus', 'Cut', !ro && sel.size > 0 && cut, { key: 'Ctrl+X' }], ['copy', 'Copy', sel.size > 0 && copy, { key: 'Ctrl+C' }], ['file', 'Paste', !ro && clip && (() => paste()), { key: 'Ctrl+V' }], ['copy', 'Duplicate', !ro && sel.size > 0 && (() => { copy(); paste(); }), { key: 'Ctrl+D' }], ['trash', 'Delete', !ro && (sel.size > 0 || flow) && remove, { key: 'Del' }], null, ['grip', 'Select All', all_, { key: 'Ctrl+A' }]],
+    Edit: () => [['undo', 'Undo', past.canUndo && (() => past.undo()), { key: 'Ctrl+Z' }], ['redo', 'Redo', past.canRedo && (() => past.redo()), { key: 'Ctrl+Y' }], null, ['minus', 'Cut', !ro && sel.size > 0 && cut, { key: 'Ctrl+X' }], ['copy', 'Copy', sel.size > 0 && copy, { key: 'Ctrl+C' }], ['file', 'Paste', !ro && clip && (() => paste()), { key: 'Ctrl+V' }], ['copy', 'Duplicate', !ro && sel.size > 0 && (() => { if (copy()) paste(); }), { key: 'Ctrl+D' }], ['trash', 'Delete', !ro && (sel.size > 0 || flow) && remove, { key: 'Del' }], null, ['grip', 'Select All', all_, { key: 'Ctrl+A' }]],
     View: () => [['plus', 'Zoom In', () => zoom(.8)], ['minus', 'Zoom Out', () => zoom(1.25)], ['desktop', 'Fit in Window', reset], null, [left.classList.contains('gone') ? null : 'check', 'Palette', () => a1.click()], [side.classList.contains('gone') ? null : 'check', 'Details', () => a2.click()], [bottom.hidden ? null : 'check', 'Messages', () => bottom.hidden ? validate(true) : (bottom.hidden = true)]],
     Tools: () => [['check', 'Validate', () => validate()], ['columns', 'Line Up in a Row', !ro && sel.size > 1 && (() => align('y'))], ['columns', 'Line Up in a Column', !ro && sel.size > 1 && (() => align('x'))], null, ['pencil', 'Configure Node…', n1() && (() => nodeBox(n1())), { key: 'Enter' }], ['cog', 'Process Variables…', () => props(1)], ['form', 'Process Start Form…', () => props(2)]],
   };

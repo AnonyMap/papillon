@@ -7119,6 +7119,7 @@ def main():
     exercise_model_functions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql, sql_one)
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_grid_parameters(Client(a,key=dk), sql)
+    exercise_chart_formats(Client(a,key=dk))
     exercise_grid_permissions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_grid_downloads(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql_one)
     exercise_archive_pages(Client(a, key=dk), Client(a,"dee",passwords["dee"]), sql)
@@ -7472,6 +7473,20 @@ def exercise_palette(adm, designer, sql, sql_one):
     start(model("missing identifiers", "a!syncRecords"), "paused")
     start(model("missing entity", "a!writeToMultipleDataStoreEntities", ValuesToStore="a!map(data: 1)"), "paused")
 
+
+def exercise_chart_formats(adm):
+    section("Measure displays and raw selections")
+    # Use the three rows created in exercise_grid_parameters.
+    for kind in ("line", "bar", "column", "area", "pie"):
+        expr = f"""a!{kind}ChartField(data:'recordType!XPA Batch',config:a!{kind}ChartConfig(
+          primaryGrouping:a!grouping(field:'recordType!XPA Batch.fields.other'),
+          measures:a!measure(function:"SUM",field:'recordType!XPA Batch.fields.id',alias:"amount",formatValue:fv!value & " kg"),
+          link:a!dynamicLink(value:fv!selection.amount)))"""
+        chart = Screen(adm, kind="preview", expression=expr).ui
+        points = [(v, d, link["value"]) for s in chart["series"] for v, d, link in zip(s["data"], s["display"], s["links"])]
+        eq(kind + " links keep their numeric values", sorted(points, key=lambda p:p[1]), [({"$dec":n}, f"{n} kg", {"$dec":n}) for n in (1, 2, 3)])
+        if kind != "pie":
+            eq(kind + " axis", chart["tickDisplay"], ["0 kg", "1 kg", "2 kg", "3 kg"])
 
 if __name__ == "__main__":
     name = f"papillon-e2e-{os.getpid()}"
