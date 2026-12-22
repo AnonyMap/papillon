@@ -1,6 +1,6 @@
 import { term, product } from './terms.js';
 // Papillon Designer: the frame around every page, object editors, and the windows objects share.
-import { where, Left, timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account, lastUse } from './core.js';
+import { where, visit, Left, timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account, lastUse } from './core.js';
 import { exprEditor, catalog, forgetNames } from './expr.js';
 import { describe } from './plan.js';
 import * as V from './views.js';
@@ -75,11 +75,13 @@ export let current = null;
 
 const APP_VIEWS = { explore: V.explore, build: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor, insights: V.insights }, ENV_VIEWS = { objects: V.build, packages: V.packages, deploy: V.deploy, monitor: V.monitor, insights: V.insights, deleted: V.deleted, tags: V.tags, plugins: V.plugins };
 export async function open([a, id, obj]) {
-  typeNames = new Map((await objects()).filter(o => o.kind === 'recordType').map(o => [o.uuid, o.name]));
+  // Someone who has already gone on mustn't be brought back: this page also changes the address
+  const here = visit(), all = await objects(); here();
+  typeNames = new Map(all.filter(o => o.kind === 'recordType').map(o => [o.uuid, o.name]));
   if (a === 'app' && id) {
     current = id;
     if (obj && !APP_VIEWS[obj]) return editor(obj, id);
-    const app = await api('GET', 'studio/objects/' + enc(id)); if (app.kind !== 'application') return go('/suite/design/object/' + enc(id), true);
+    const app = await api('GET', 'studio/objects/' + enc(id)); here(); if (app.kind !== 'application') return go('/suite/design/object/' + enc(id), true);
     const seen = 'pp-app-' + id, view = obj || localStorage.getItem(seen) || 'explore';
     if (['explore', 'build'].includes(view)) localStorage.setItem(seen, view);
     if (!obj) history.replaceState({}, '', `/suite/design/app/${enc(id)}/${view}`);

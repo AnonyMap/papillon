@@ -705,6 +705,19 @@ with sync_playwright() as p:
     kept.evaluate("async () => { const c = await import('/suite/static/core.js'); c.go('/suite/admin/users'); }"); expect(kept.get_by_role("heading", name="Users", exact=True)).to_be_visible()
     slow[0].continue_(); kept.wait_for_timeout(500); expect(kept.get_by_role("heading", name="Users", exact=True)).to_be_visible()
     done("a page that loads late doesn't replace the one opened after it")
+    # The same in Workbench, where opening an application also settles its address
+    some_app = next(o["uuid"] for o in kept.evaluate("fetch('/suite/api/studio/objects').then(r => r.json())") if o["kind"] == "application")
+    kept.goto(f"{URL}/suite/design"); expect(kept.get_by_role("button", name="New Application")).to_be_visible()
+    kept.evaluate("id => localStorage.removeItem('pp-app-' + id)", some_app); slow_app = []
+    def hold_app(route): slow_app.append(route) if not slow_app else route.continue_()
+    kept.route(f"**/suite/api/studio/objects/{some_app}", hold_app)
+    jump = "async p => { (await import('/suite/static/core.js')).go(p); }"
+    kept.evaluate(jump, f"/suite/design/app/{some_app}"); kept.wait_for_timeout(500); assert len(slow_app) == 1
+    kept.evaluate(jump, f"/suite/design/app/{some_app}/build"); expect(kept.locator(".objects-box")).to_be_visible()
+    slow_app[0].continue_(); kept.wait_for_timeout(700)
+    expect(kept.locator(".objects-box")).to_be_visible(); assert kept.url.endswith("/build"), kept.url
+    kept.unroute(f"**/suite/api/studio/objects/{some_app}")
+    done("an application that opens late doesn't leave Build")
     problems[before:] = [x for x in problems[before:] if "Failed to load resource" not in x]
     kept.context.close()
     expired = person("admin")
