@@ -22,7 +22,7 @@ impl ObjInner {
             let body = match self.kind.as_str() {
                 "rule" | "interface" | "decision" => {
                     let src = self.data["definition"].as_str().unwrap_or("");
-                    Body::Expr(papillon_expr::parse(src).unwrap_or_else(|e| papillon_expr::parse(&format!("error(\"{} has a mistake: {}\")", self.name, e.message.replace('"', "'"))).unwrap()))
+                    Body::Expr(papillon_expr::parse(src).unwrap_or_else(|e| papillon_expr::parse(&format!("error(\"{} has a mistake: {}\")", self.name.replace('"', "'"), e.message.replace('"', "'"))).unwrap()))
                 }
                 "constant" => Body::Const(Value::from_json(&self.data["value"])),
                 "integration" => Body::Native,

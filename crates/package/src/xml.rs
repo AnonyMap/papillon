@@ -13,7 +13,8 @@ fn attribute_values_round_trip_in_both_quote_styles() {
     }
 }
 /// The parser calls itself for every nested element, so a small file nested thousands deep would use up the
-/// stack and end the whole process. Run this before parsing anything that came from outside.
+/// stack and end the whole process. It also compares each attribute with all the others on its element, so one tag
+/// with a great many would keep it busy for minutes. Run this before parsing anything that came from outside.
 pub fn check_depth(s: &str, max: usize) -> Result<()> {
     let b = s.as_bytes();
     let (mut i, mut depth) = (0, 0usize);
@@ -28,11 +29,12 @@ pub fn check_depth(s: &str, max: usize) -> Result<()> {
             else if rest.starts_with(b"<!") { None }
             else {
                 // To the end of the tag: a quoted value may hold a >
-                let mut quote = 0;
+                let (mut quote, mut attributes) = (0, 0usize);
                 let end = rest.iter().position(|c| {
-                    if quote != 0 { if *c == quote { quote = 0 } } else if matches!(c, b'"' | b'\'') { quote = *c }
+                    if quote != 0 { if *c == quote { quote = 0 } } else if matches!(c, b'"' | b'\'') { quote = *c; attributes += 1 }
                     *c == b'>' && quote == 0
                 });
+                if attributes > 1000 { return Err(anyhow!("An XML element may have at most 1,000 attributes")) }
                 if end.is_none_or(|e| rest[e - 1] != b'/') {
                     depth += 1;
                     if depth > max { return Err(anyhow!("XML elements may nest at most {max} levels deep")) }
@@ -53,6 +55,12 @@ pub fn doc(s: &str) -> Result<Document<'_>> {
         _ => anyhow!("This file isn't valid XML at {}", e.pos()),
     })?;
     Ok(d)
+}
+#[test]
+fn xml_attribute_budget() {
+    let tag = |n: usize| format!("<a {}/>", (0..n).map(|i| format!("a{i}='>'")).collect::<Vec<_>>().join(" "));
+    assert!(doc(&tag(1000)).is_ok());
+    assert!(doc(&tag(1001)).is_err_and(|e| e.to_string().contains("attributes")));
 }
 #[test]
 fn xml_node_budget() {

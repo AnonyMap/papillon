@@ -43,6 +43,8 @@ impl Resp {
     pub fn file(self, name: &str) -> Self { let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_. ".contains(c) { c } else { '_' }).collect(); self.with("content-disposition", format!("attachment; filename=\"{safe}\"")) }
 }
 
+/// The text of a script the pages use, or nothing.
+pub fn script(name: &str) -> &'static str { WEB.iter().find(|w| w.0 == name).map_or("", |w| w.2) }
 const WEB: &[(&str, &str, &str)] = &[
     ("tour.css", "text/css", include_str!("../../../web/tour.css")),
     ("tour.js", "text/javascript", include_str!("../../../web/tour.js")),

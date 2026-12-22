@@ -382,3 +382,6 @@ create trigger pp_user_reactivated before update of active on pp_user for each r
 
 -- Deployments held for review keep their customization file and database scripts until approved
 alter table pp_deployment add column if not exists scripts jsonb;
+
+-- Who made each table by publishing a data store, so they can use it again after removing the entity
+create table if not exists pp_table_maker (name text primary key, id oid not null, username text not null);

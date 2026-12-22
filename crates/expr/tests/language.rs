@@ -730,6 +730,7 @@ fn interval_text() {
     is(r#"text(tointervalds("-1 02:03:04.125"))"#, "-1 02:03:04.125");
     is(r#"tointervalds("12:00:00") = intervalds(12,0,0)"#, "Yes");
     is(r#"minute(tointervalds({"01:23:45", "00:01:00"}))"#, "23; 1");
+    is(r#"text(totime(time(15,0,0) - time(3,30,0)), "HH:mm")"#, "11:30");
     fails(r#"tointervalds("1:65:00")"#, "interval");
     fails("intervalds(1e300,0,0)", "interval");
     let v = run("intervalds(0,0,0.001)");

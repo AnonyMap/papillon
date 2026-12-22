@@ -26,6 +26,7 @@ pub fn advice(message: &str, mode: &str) -> String {
         _ if key.contains(" step (internal3.exec_robotic_process2)") => "Papillon cannot run robots. Under Plug-ins, configure a step stand-in that finishes without waiting and returns the expected outputs, or replace this step.",
         _ if key.contains(" step (") => "Replace the process step or configure a step stand-in under Plug-ins.",
         _ if key.starts_with("calls a ") => "Rebuild the request as an HTTP integration.",
+        _ if key.ends_with("has no effect here") => "Check the spelling. If the setting matters, get the same result another way in {designer}.",
         _ if key.starts_with("uses a!") => "Rewrite this call using supported functions in {designer}.",
         _ if key.starts_with("uses ") => "Replace the call with an expression rule or configure a function stand-in under Plug-ins.",
         _ if key.starts_with("has record-level") => "Set up Record-Level Security before granting access.",
@@ -61,7 +62,7 @@ pub fn gaps_with(objects: &[Object], covered: &HashSet<String>) -> Vec<(Object, 
         }
         if o.kind == "integration" && o.data["type"].as_str().is_some_and(|t| !t.is_empty() && t != "system.http" && t != "papillon.ai") { miss.insert(format!("calls a {} integration", o.data["type"].as_str().unwrap_or(""))); }
         if o.data["recordSecurity"] == true && o.data["rowSecurity"].as_array().is_none_or(|a| a.is_empty()) { miss.insert("has record-level security rules. Papillon can't read them, so it shows these records to administrators only until rules are added under Record-Level Security".into()); }
-        for e in src { if e.trim().is_empty() { continue } match papillon_expr::parse(&e) { Err(x) => { miss.insert(format!("has an expression that can't be read: {x}")); } Ok(t) => papillon_expr::parser::walk(&t, &mut |x| if let Some(f) = unknown(&x.kind) { if !covered.contains(&f.trim_end_matches("()").to_lowercase()) { miss.insert(format!("uses {f}")); } }) } }
+        for e in src { if e.trim().is_empty() { continue } match papillon_expr::parse(&e) { Err(x) => { miss.insert(format!("has an expression that can't be read: {x}")); } Ok(t) => papillon_expr::parser::walk(&t, &mut |x| if let Some(f) = unknown(&x.kind) { if !covered.contains(&f.trim_end_matches("()").to_lowercase()) { miss.insert(format!("uses {f}")); } } else { for (c, k) in idle(&x.kind) { miss.insert(format!("sets {k} on a!{c}(), which has no effect here")); } }) } }
         out.extend(miss.into_iter().map(|m| (o.clone(), m)));
     }
     out
@@ -69,6 +70,19 @@ pub fn gaps_with(objects: &[Object], covered: &HashSet<String>) -> Vec<(Object, 
 const STEPS: &[&str] = &["appian.system.smart-services.post-custom-event-to-feed-5", "appian.system.smart-services.post-comment-to-feed-2", "internal3.createGroup", "internal.adduser", "internal2.deactivateuser", "internal2.changeusertype", "internal.9", "internal2.movedocument", "internal2.deletedocument", "internal2.deletefolder", "core.0", "core.1", "core.2", "core.3", "core.4", "core.5", "core.7", "internal.16", "internal.17", "internal.38", "internal.19", "papillon.receive-message", "papillon.send-message", "papillon.remove-group-members", "papillon.update-user-profile", "papillon.change-user-groups", "internal2.lockdocument", "internal2.unlockdocument", "internal2.setgroupattributes", "papillon.edit-document-properties", "papillon.create-knowledge-center", "papillon.generate-pdf", "papillon.generate-docx",  "internal.sendemail", "internal.sendemail2", "internal3.sendemail3", "internal3.integration", "internal3.write_records_to_source", "internal3.write_records_to_source_23r3", "internal3.delete_records_from_source", "internal3.delete_records_from_source_23r4", "appian.system.smart-services.write-to-data-store", "appian.system.smart-services.delete-from-data-store", "appian.system.smart-services.start-process-2"];
 const OTHER: &[&str] = &["queryprocessanalytics", "localvariables", "foreach", "match", "save", "refreshvariable", "queryrecordtype", "queryentity", "queryrecordbyidentifier", "writerecords", "deleterecords", "writetodatastoreentity", "deletefromdatastoreentities", "startprocess", "sendmessage", "sendemail", "submituploadedfiles", "addmemberstogroup", "createfolder", "movedocument", "deletedocument", "deletefolder", "createknowledgecenter", "editdocumentproperties", "cancelprocess", "completetask", "isusermemberofgroup", "getgroupattribute", "groupmembers", "groupsbyname", "decisiondesigner_cache", "sectionlayoutcolumns"];
 const PLATFORM: &[&str] = &["if", "and", "or", "choose", "load", "with", "override_exception_appian_internal", "getprocessmodelemail", "user", "group", "document", "isusermemberofgroup", "getdistinctusers", "topeople", "isusernametaken"];
+/// Component settings the server uses itself, or works out by name, so the page's code never mentions them.
+/// Forms never move the cursor by themselves, so skipAutoFocus is already met.
+const SERVER_SETTINGS: &[&str] = &["masked", "groupfilter", "filenames", "pagesize", "initialsorts", "userfilters", "sortfield", "primarygrouping", "secondarygrouping", "xaxismeasure", "yaxismeasure", "xaxismin", "xaxismax", "yaxismin", "yaxismax", "showallancestors", "nodeconfigs", "pathvalue", "nextlevelvalues", "firstcolumnvalues", "nextcolumnvalues", "config", "processmodel", "processparameters", "recordidentifier", "operations", "actors", "paginginfo", "changedfields", "eventdata", "skipautofocus"];
+/// Settings given to interface components that nothing here reads: (component, setting).
+fn idle(k: &papillon_expr::ExprKind) -> Vec<(&'static str, String)> {
+    use papillon_expr::{eval, ExprKind::*};
+    static DRAWN: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    let Call(c, args) = k else { return vec![] };
+    let name = match &c.kind { Name(d, n) if d == "a" => n.as_str(), Ref(id) => eval::sysrule(id).unwrap_or(""), _ => "" };
+    let Some(component) = eval::component_name(name) else { return vec![] };
+    let drawn = DRAWN.get_or_init(|| ["core.js", "render.js", "run.js"].iter().flat_map(|f| crate::http::script(f).split(|c: char| !c.is_ascii_alphanumeric() && c != '_')).filter(|w| w.len() > 1).map(str::to_ascii_lowercase).collect());
+    args.iter().filter_map(|a| a.name.as_ref()).filter(|n| { let l = n.to_ascii_lowercase(); !drawn.contains(&l) && !SERVER_SETTINGS.contains(&l.as_str()) }).map(|n| (component, n.clone())).collect()
+}
 fn unknown(k: &papillon_expr::ExprKind) -> Option<String> {
     use papillon_expr::{eval, functions, ExprKind::*};
     let Call(c, _) = k else { return None };
@@ -620,4 +634,15 @@ fn process_dependencies_and_robot_advice() {
     assert_eq!(warnings.len(), 1);
     assert!(advice(&warnings[0].1, "papillon").contains("robots"));
     assert!(gaps_with(&objects, &["internal3.exec_robotic_process2".into()].into_iter().collect()).is_empty());
+}
+
+#[test]
+fn settings_without_effect_are_reported() {
+    let idle = |src: &str| {
+        let mut out = vec![];
+        papillon_expr::parser::walk(&papillon_expr::parse(src).unwrap(), &mut |x| out.extend(idle(&x.kind)));
+        out.into_iter().map(|(c, k)| format!("{c}.{k}")).collect::<Vec<_>>()
+    };
+    assert_eq!(idle("a!textField(label: \"A\", glowInTheDark: true, SAVEINTO: ri!a, helpTooltip: \"?\", showWhen: true)"), ["textField.glowInTheDark"]);
+    assert_eq!(idle("{ #\"SYSTEM_SYSRULES_textField_v1\"(glitterLevel: 1), rule!own(glitterLevel: 1), a!map(glitterLevel: 1), a!pieChartField(config: a!pieChartConfig(primaryGrouping: 1)) }"), ["textField.glitterLevel"]);
 }

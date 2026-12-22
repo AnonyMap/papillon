@@ -4737,9 +4737,26 @@ def main():
     o = dee("GET", S + "objects/" + ds)[1]
     c, r = dee("PUT", S + "objects/" + ds, {"version": o["version"], "lists": {"entities": o["data"]["entities"] + [{"name": "pay", "type": spy["uuid"]}]}})
     check("nor add it to one they have", c == 403 and "pay_secret already exists" in json.dumps(r), (c, r))
-    eq("nor map a record type to it through the data type", dee("POST", S + "objects", {"kind": "recordType", "name": "pay_secret", "app": mine["uuid"], "fields": [{"name": "id", "type": "Integer", "key": True}, {"name": "amount", "type": "Integer"}]})[0], 403)
+    eq("nor map a record type to it", dee("POST", S + "objects", {"kind": "recordType", "name": "FLT Peek", "table": "pay_secret", "app": mine["uuid"], "fields": [{"name": "id", "type": "Integer", "key": True}, {"name": "amount", "type": "Integer"}]})[0], 403)
     eq("the table is untouched", sql_one("select count(*) from information_schema.columns where table_schema='appdata' and table_name='pay_secret'"), "2")
     c, r = adm("POST", S + "objects", {"kind": "dataStore", "name": "FLT Pay", "app": mine["uuid"], "entities": [{"name": "pay", "type": spy["uuid"]}]}); check("an administrator can", c == 200, r)
+    # Nor may a store reach one by a detour: restoring an old version, or a data type that grows to match a record type
+    pay = S + "objects/" + r["uuid"]; first = adm("GET", pay)[1]["version"]
+    c, r = adm("PUT", pay, {"version": first, "lists": {"entities": []}}); check("the administrator takes the table away again", c == 200, r)
+    c, r = dee("POST", pay + "/restore", {"version": first})
+    check("a designer can't bring it back by restoring", c == 403 and "pay_secret already exists" in json.dumps(r), (c, r))
+    assert sql("create table appdata.payvault(id bigint primary key, amount bigint); insert into appdata.payvault values (1, 70000)")
+    c, vault = adm("POST", S + "objects", {"kind": "recordType", "name": "Vault Pay", "table": "payvault", "importTable": True}); assert c == 200, vault
+    c, grow = dee("POST", S + "objects", {"kind": "datatype", "name": "Pay_Vault", "app": mine["uuid"], "fields": [{"name": "id", "type": "Integer", "key": True}]}); assert c == 200, grow
+    c, r = dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT Grow", "app": mine["uuid"]}); assert c == 200, r
+    path = S + "objects/" + r["uuid"]; entity = [{"name": "grow", "type": grow["uuid"]}]
+    c, r = dee("PUT", path, {"version": dee("GET", path)[1]["version"], "lists": {"entities": entity}}); check("a data type of their own gets its own table", c == 200 and sql_one("select to_regclass('appdata.pay_vault')") != "", r)
+    kind = S + "objects/" + quote(grow["uuid"], safe=""); o = dee("GET", kind)[1]
+    c, r = dee("PUT", kind, {"version": o["version"], "lists": {"fields": o["data"]["fields"] + [{"name": "amount", "type": "Integer"}]}})
+    check("adding fields can't turn it into someone else's table", c == 403 and "payvault already exists" in json.dumps(r), (c, r))
+    c, r = dee("PUT", path, {"version": dee("GET", path)[1]["version"], "lists": {"entities": []}}); assert c == 200, r
+    c, r = dee("PUT", path, {"version": dee("GET", path)[1]["version"], "lists": {"entities": entity}})
+    check("whoever's store made a table can add it back", c == 200, r)
     # Changing one field of a row leaves the table's other required columns alone
     assert sql("alter table appdata.flt_car alter column plate set not null")
     one_field = Screen(dee, kind="preview", expression=f'a!buttonWidget(label: "Save", saveInto: a!writeToDataStoreEntity(dataStoreEntity: cons!FLT_DSE_cars, valueToStore: a!map(id: 1, seats: 9)))')
@@ -5538,7 +5555,7 @@ def main():
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": rules}}); check("an administrator sets rules", c == 200, r)
     check("they're kept with the record type", "<?papillon-row-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
     roles_were = adm("GET", S + "objects/" + rt)[1]["data"]["roles"]
-    c, r = adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "roles": {**roles_were, "readers": {"users": ["dee"]}}}); assert c == 200, r
+    c, r = adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "roles": {**roles_were, "record_type_viewer": {"users": ["dee"]}}}); assert c == 200, r
     c, r = dee("POST", f"{S}objects/{rt}/duplicate", {"name": "EQ Copy"})
     check("a designer who can only see it can't copy it to take the rules off", c == 403 and "only its administrators can duplicate it" in json.dumps(r), (c, r))
     c, r = adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "roles": roles_were}); assert c == 200, r

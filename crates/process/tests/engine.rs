@@ -629,3 +629,36 @@ fn first_gateway_rule_keeps_the_empty_list_settings() {
         assert_eq!(s.done.values().sum::<i64>(), prior + 2);
     }
 }
+
+#[test] fn a_timer_whose_output_fails_shows_the_error_on_the_step() {
+    let mut t = n(1, "core.7", &[2]); t.outputs = vec![out("left", "1/pv!zero"), out("left", "error(\"no\")")];
+    t.timers = vec![Timer { amounts: vec![("days".into(), "1".into())], ..Default::default() }];
+    let m = Model { pvs: vec![pv("zero", "Integer"), pv("left", "Integer")], nodes: vec![n(0, "core.0", &[1]), t, n(2, "core.1", &[])], ..Default::default() };
+    let h = H::default(); let (mut s, mut p, f) = go(&m, &h, &[]);
+    assert_eq!((f, s.tokens[0].state.as_str()), (Flow::Active, "timer"));
+    let e = eng(&m, &h); let id = s.tokens[0].id;
+    assert!(e.timer(&mut s, &mut p, id).unwrap());
+    assert_eq!((s.tokens.len(), s.tokens[0].state.as_str()), (1, "error"));
+    assert!(s.tokens[0].message.contains("no"), "{}", s.tokens[0].message);
+    assert!(p["left"].is_null());
+    assert_eq!(e.run(&mut s, &mut p), Flow::Failed);
+}
+#[test] fn settings_missing_from_an_imported_step_are_saved() {
+    let (_, xml) = blank("Bare", "", "");
+    let mut m = parse(&xml).unwrap();
+    m.nodes.push(Node { id: 7, kind: "internal.17".into(), name: "Ask".into(), ..Default::default() });
+    let mut xml = write(&xml, &m).unwrap();
+    for tag in ["deadline", "escalations", "exception-flow", "event-producers", "multiple-instance"] {
+        for (open, close) in [(format!("<{tag}/>"), String::new()), (format!("<{tag}>"), format!("</{tag}>"))] {
+            while let Some(i) = xml.find(&open) { let j = if close.is_empty() { i + open.len() } else { i + xml[i..].find(&close).unwrap() + close.len() }; xml.replace_range(i..j, ""); }
+        }
+    }
+    let mut m = parse(&xml).unwrap();
+    let n = m.nodes.iter_mut().find(|n| n.id == 7).unwrap();
+    n.deadline = Some(Deadline { unit: "days".into(), amount: "2".into(), ..Default::default() });
+    n.multi = Some(Multi { kind: 4, expr: "3".into(), ..Default::default() });
+    let back = parse(&write(&xml, &m).unwrap()).unwrap();
+    let n = back.nodes.iter().find(|n| n.id == 7).unwrap();
+    assert_eq!(n.deadline.as_ref().map(|d| d.amount.as_str()), Some("2"));
+    assert!(n.multi.is_some());
+}

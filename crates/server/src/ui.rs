@@ -1276,3 +1276,10 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     Ok(result)
 }
 impl crate::store::Registry { pub fn named_site(&self, url: &str) -> Option<crate::store::Obj> { self.of("site").into_iter().find(|o| o.data["urlStub"] == url) } }
+
+#[test]
+fn the_case_sample_keeps_its_ids() {
+    // A rebuilt sample with new IDs would be added beside the installed one instead of updating it: run tools/keep_ids.py
+    let k = papillon_package::read(include_bytes!("../../../examples/case-management.zip")).unwrap();
+    assert!(k.objects.iter().any(|o| o.uuid == "ae240c90-b55c-48d2-a878-938b5b7663a9" && o.name == "Case Control Panel"));
+}

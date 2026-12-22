@@ -7,6 +7,7 @@ Case workers open, claim and work cases in the Workspace site. Requesters follow
 
 Usage: PAPILLON_URL=http://localhost:8080 PAPILLON_API_KEY=... tools/build_cases.py [output.zip]
 The key's user must be an administrator. examples/case-management.sql adds sample setup afterwards.
+Every build makes new IDs. Give it the released ones with tools/keep_ids.py, or upgrades add a second application.
 """
 import json, os, sys, urllib.request, urllib.error
 

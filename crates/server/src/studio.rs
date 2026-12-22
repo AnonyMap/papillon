@@ -190,7 +190,11 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             c.execute("delete from pp_job where kind='start' and payload->>'model'=$1", &[id])?;
             c.execute("delete from pp_member where uuid=$1 or app=$1", &[id])?;
             c.execute("delete from pp_draft where uuid=$1", &[id])?;
-            store::audit(&mut **c, &u.username, "delete", id, &o.name)
+            store::audit(&mut **c, &u.username, "delete", id, &o.name)?;
+            drop(c);
+            // Without this record type, an entity can fall back to following another one
+            if o.kind == "recordType" { check_stores(h)? }
+            Ok(())
         })?; js(json!({ "ok": true })) }
         // Which AI service AI skills use. Never the key
         #[cfg(not(target_arch = "wasm32"))]
@@ -442,6 +446,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             }
             // Record the change against the same version whose permissions we checked.
             let (made, n) = store::save_xml(&mut **h.c.borrow_mut(), &o.path, &x, &u.username, Some(o.version))?;
+            if MOVES_STORES.contains(&made.kind.as_str()) { check_stores(h)? }
             if made.kind == "document" { sync_document(h, &made.uuid, &made.name, made.parent.as_deref())? }
             audit_security(h, &o, &made, n)?;
             if o.kind == "connectedSystem" {
@@ -588,10 +593,11 @@ const TAKEN: &str = "A table of that name already exists. Choose another name, o
 /// Whether this designer already works with a table, through a record type or a data store they can edit.
 /// A data type alone proves nothing: anyone can make one named after someone else's table.
 /// Row security needs its administrator, or a second mapping would be a way around it.
-fn uses_table(h: &PHost, reg: &store::Registry, table: &str, except: &str) -> bool {
+/// Data stores count as they were before this change, so two stores moved together can't vouch for each other.
+fn uses_table(h: &PHost, reg: &store::Registry, table: &str) -> bool {
     reg.of("recordType").into_iter().any(|o| level_of(h, &o) >= if row_secured(&o.data) { Level::Admin } else { Level::Editor }
             && crate::records::Table::record(reg, &o).is_ok_and(|t| t.name == table))
-        || reg.of("dataStore").into_iter().any(|o| o.uuid != except && level_of(h, &o) >= Level::Editor && store_tables(reg, &o.data, &o.uuid).iter().any(|t| t == table))
+        || h.reg.of("dataStore").into_iter().any(|o| level_of(h, &o) >= Level::Editor && store_tables(&h.reg, &o.data, &o.uuid).iter().any(|t| t == table))
 }
 fn row_secured(o: &J) -> bool { o["recordSecurity"] == true || o["rowSecurity"].as_array().is_some_and(|a| !a.is_empty()) }
 /// The tables a data store's entities use.
@@ -599,18 +605,30 @@ fn store_tables(reg: &store::Registry, ds: &J, uuid: &str) -> Vec<String> {
     ds["entities"].as_array().into_iter().flatten()
         .filter_map(|e| crate::records::Table::entity(reg, &format!("{}@{uuid}", e["uuid"].as_str().unwrap_or(""))).ok()).map(|t| t.name).collect()
 }
-/// A data store reaches its tables' rows without row security. So an entity that is new to it can't use
-/// a table that is already there, unless this person works with that table or may map existing ones.
-fn check_store(h: &PHost, ds: &Object) -> Result<()> {
+/// Saved changes that can move a data store onto another table: the store itself, a data type (its name and fields
+/// pick the table) and a record type (an entity without its own table follows a matching one).
+const MOVES_STORES: [&str; 3] = ["dataStore", "datatype", "recordType"];
+/// A data store reaches its tables' rows without row security. So after a change no store may use a table that is
+/// new to it and already there, unless this person works with that table or may map existing ones.
+/// Call it after saving in the same transaction, before making tables. `h.reg` is how things were.
+fn check_stores(h: &PHost) -> Result<()> {
     if h.user.admin() { return Ok(()) }
     let reg = store::Store::default().fresh(&mut h.c.borrow_mut())?;
-    let had = h.reg.get(&ds.uuid).map(|o| store_tables(&h.reg, &o.data, &o.uuid)).unwrap_or_default();
-    for table in store_tables(&reg, &ds.data, &ds.uuid) {
-        if had.contains(&table) { continue }
-        let taken: bool = h.c.borrow_mut().query_one("select to_regclass('appdata.' || quote_ident($1)) is not null", &[&table])?.get(0);
-        if taken && !uses_table(h, &reg, &table, &ds.uuid) && !can_map_tables(h)? { return deny(403, format!("The table {table} already exists, and you don't have a record type or data store that uses it. Ask an administrator to give you one, or use a data type with another name")) }
+    for ds in reg.of("dataStore") {
+        let had = h.reg.get(&ds.uuid).map(|o| store_tables(&h.reg, &o.data, &o.uuid)).unwrap_or_default();
+        for table in store_tables(&reg, &ds.data, &ds.uuid) {
+            if had.contains(&table) { continue }
+            let taken: bool = h.c.borrow_mut().query_one("select to_regclass('appdata.' || quote_ident($1)) is not null", &[&table])?.get(0);
+            if taken && !uses_table(h, &reg, &table) && !made_table(h, &reg, &table)? && !can_map_tables(h)? { return deny(403, format!("The table {table} already exists, and you don't have a record type or data store that uses it. Ask an administrator to give you one, or use a data type with another name")) }
+        }
     }
     Ok(())
+}
+/// Whether publishing this person's own data store made the table, and nobody has limited its rows since.
+/// The table's own number is compared too, so a table dropped and made again by someone else doesn't count.
+fn made_table(h: &PHost, reg: &store::Registry, table: &str) -> Result<bool> {
+    if reg.of("recordType").into_iter().any(|o| row_secured(&o.data) && level_of(h, &o) < Level::Admin && crate::records::Table::record(reg, &o).is_ok_and(|t| t.name == table)) { return Ok(false) }
+    Ok(h.c.borrow_mut().query_opt("select from pp_table_maker where name=$1 and lower(username)=lower($2) and id=to_regclass('appdata.' || quote_ident($1))::oid", &[&table, &h.user.username])?.is_some())
 }
 
 fn table_name(name: &str) -> bool { !name.starts_with("pp_") && column_name(name) }
@@ -697,7 +715,7 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
             } else {
                 // The setting only grants access through the checked import path above.
                 let taken: bool = h.c.borrow_mut().query_one("select to_regclass('appdata.' || quote_ident($1)) is not null", &[&table])?.get(0);
-                if taken && !h.user.admin() && !uses_table(h, &h.reg, &table, "") { return deny(403, TAKEN) }
+                if taken && !h.user.admin() && !uses_table(h, &h.reg, &table) { return deny(403, TAKEN) }
                 j["fields"].clone()
             };
             if f.as_array().is_none_or(|a| a.is_empty()) { f = json!([{ "name": "id", "label": "ID", "type": "Integer", "key": true }, { "name": "title", "label": "Title", "type": "Text" }]) }
@@ -733,7 +751,7 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
     if !h.user.admin() { xml = own(h, &o, &xml)? }
     if !app_id.is_empty() && (generated || s("parent").is_empty()) && kind != "datatype" { xml = crate::design::app_roles(h, app_id, &path, &xml)? }
     let (o, _) = store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &h.user.username, None)?;
-    if o.kind == "dataStore" { check_store(h, &o)? }
+    if MOVES_STORES.contains(&o.kind.as_str()) { check_stores(h)? }
     if !app_id.is_empty() { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&app_id, &u])?; }
     // Keep direct membership local, like Admin console changes. The object, parent
     // link and roster share the create transaction, even if the last member fails.
@@ -875,6 +893,7 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
         }
     }
     // Saving a data store publishes it, as in Appian: each entity's table is made, or given the columns it lacks
+    if MOVES_STORES.contains(&obj.kind.as_str()) { check_stores(h)? }
     if obj.kind == "dataStore" { publish(h, &obj)?; }
     // Entity queries immediately see new fields. Add their columns in the
     // same transaction, using the same table resolution as the query.
@@ -929,7 +948,6 @@ fn portal_rules(h: &PHost, old: Option<&Obj>, uuid: &str, p: &J) -> Result<()> {
     Ok(())
 }
 fn publish(h: &PHost, ds: &Object) -> Result<()> {
-    check_store(h, ds)?;
     // The same table its queries use, which can follow a matching record type
     let reg = store::Store::default().fresh(&mut h.c.borrow_mut())?;
     for e in ds.data["entities"].as_array().into_iter().flatten() {
@@ -937,7 +955,11 @@ fn publish(h: &PHost, ds: &Object) -> Result<()> {
         let t = h.reg.get(ty).filter(|t| t.kind == "datatype").with_context(|| format!("The data type of {n} isn't here"))?;
         let table = crate::records::Table::entity(&reg, &format!("{}@{}", e["uuid"].as_str().unwrap_or(""), ds.uuid)).map_err(|e| anyhow::anyhow!("{n}: {e}"))?;
         if !table.cols.iter().any(|c| c.key) { bail!("{} has no primary key, so {n} can't store it. Mark one field as the key", t.name) }
-        table.ensure(&mut **h.c.borrow_mut()).with_context(|| format!("Couldn't make the table for {n}"))?;
+        let did = table.ensure(&mut **h.c.borrow_mut()).with_context(|| format!("Couldn't make the table for {n}"))?;
+        if did.iter().any(|d| d.starts_with("created table")) {
+            h.c.borrow_mut().execute("insert into pp_table_maker(name,id,username) values ($1, to_regclass('appdata.' || quote_ident($1))::oid, $2)
+                on conflict (name) do update set id=excluded.id, username=excluded.username", &[&table.name, &h.user.username])?;
+        }
     }
     Ok(())
 }

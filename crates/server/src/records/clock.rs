@@ -4,7 +4,7 @@ use papillon_expr::{eval::Body, Expr, ExprKind};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-// Fields blocked by a live cycle retain this rank. They read as null.
+// Fields blocked by a live cycle retain this rank. They keep the value from the last save.
 pub(super) const UNRESOLVED: usize = usize::MAX;
 
 pub(super) fn columns(reg: &Registry, record: &Obj) -> Vec<Col> {

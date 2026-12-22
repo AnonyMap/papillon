@@ -350,7 +350,7 @@ export async function designer(st, body) {
   const iconBox = (id, v, set) => h('div', { class: 'color' }, h('span', { class: 'icon-show' }, v && icon(v)), input(v ?? '', { id, readonly: ro, placeholder: 'None', onchange: e => set(e.target.value.trim()) }), !ro && h('button', { type: 'button', class: 'btn small', onclick: () => iconPick(set) }, 'Browse'));
 
   // Rule inputs and local variables, with their current values
-  const val = v => v == null ? h('i', {}, 'null') : v?.$long != null ? `${v.$long} items` : typeof v === 'object' && !('$obj' in v) && !('$date' in v) && !('$dt' in v) && !('$dec' in v) ? (Array.isArray(v) ? `List, ${v.length} item${v.length === 1 ? '' : 's'}` : 'Map') : plainText(v).slice(0, 80);
+  const val = v => v == null ? h('i', {}, 'null') : v?.$long != null ? `${v.$long} items` : typeof v === 'object' && !('$obj' in v) && !('$date' in v) && !('$dt' in v) && !('$dec' in v) && !('$interval' in v) ? (Array.isArray(v) ? `List, ${v.length} item${v.length === 1 ? '' : 's'}` : 'Map') : plainText(v).slice(0, 80);
   const seeValue = (n, v, more) => dialog(n, [more, h('pre', { class: 'out' }, JSON.stringify(v, (_, x) => x && typeof x === 'object' && '$obj' in x ? `${x.$obj}: ${x.label}` : x?.$date ?? x?.$dt ?? x?.$dec ?? x, 2) ?? 'null')], []);
   function drawData() {
     const ls = S.locals(src) || [], has = (d, n) => vars[d]?.[n.toLowerCase()];

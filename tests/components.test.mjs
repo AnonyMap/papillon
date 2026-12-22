@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { PARAMS, PALETTE, groupOf } from '../web/components.js';
 import { components, setArg, args } from '../web/source.js';
@@ -37,4 +38,12 @@ test('choice fields expose automatic, always and never search settings', () => {
     assert.deepEqual(PARAMS[type].searchDisplay, ['AUTO', 'ON', 'OFF']);
     assert.equal(groupOf('searchDisplay'), 'Behavior');
   }
+});
+
+test('Designer only offers settings that the page or the server uses', () => {
+  const page = ['render', 'core', 'run'].map(f => readFileSync(new URL(`../web/${f}.js`, import.meta.url), 'utf8')).join('');
+  const server = readFileSync(new URL('../crates/server/src/deploy.rs', import.meta.url), 'utf8').match(/const SERVER_SETTINGS[^;]*;/)[0];
+  const used = new Set((page + server).toLowerCase().match(/\w+/g));
+  const idle = Object.entries(PARAMS).flatMap(([c, p]) => Object.keys(p).filter(k => !used.has(k.toLowerCase())).map(k => c + '.' + k));
+  assert.deepEqual(idle, []);
 });

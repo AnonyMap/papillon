@@ -598,7 +598,17 @@ impl<'a> Engine<'a> {
         let n = self.node(t.node)?;
         match t.state.as_str() {
             "timer" => if let Some(to) = t.exception_to { self.timeout(s, &t, n, to) }
-                else { self.finish(s, pvs, &t, Fields::new())?; },
+                else {
+                    // A failure here must show on the step like any other. Failing the job instead would leave the
+                    // process waiting for a timer that never fires again
+                    let before = pvs.clone();
+                    if let Err(e) = self.host.run_node(&self.model.uuid, t.node, &mut || self.finish(s, pvs, &t, Fields::new())) {
+                        *pvs = before;
+                        s.tokens.retain(|x| x.id != token);
+                        s.tokens.push(Token { state: "error".into(), message: e.message.clone(), ..t.clone() });
+                        self.log(s, t.node, "error", &format!("{}: {}", n.name, e.message));
+                    }
+                },
             "rule" => if let Some(x) = s.tokens.iter_mut().find(|x| x.id == token) { x.state = "ready".into() },
             "task" => { // an exception timer replaces the task's normal exit
                 // Existing waiting tasks predate saved exception destinations.

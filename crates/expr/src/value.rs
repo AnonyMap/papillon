@@ -204,6 +204,7 @@ impl Value {
                 Value::Time(_) => v,
                 Value::DateTime(d) => Value::Time(d.time()),
                 Value::Int(ms) => ms_time(*ms),
+                Value::Interval(ms) => ms_time(*ms),
                 Value::Text(t) => parse_time(t).map_or(Value::Null, Value::Time),
                 _ => Value::Null,
             },

@@ -2,8 +2,13 @@
 import { timeZone, fill, h, icon, api, act, uid, toast, select, dialog } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
+/** Milliseconds as days and time, the way expressions show an interval: 1 02:03:04 */
+function elapsed(ms) {
+  const t = Math.abs(ms), two = n => String(n).padStart(2, '0'), part = t % 1000;
+  return `${ms < 0 ? '-' : ''}${Math.floor(t / 864e5)} ${[t / 36e5 % 24, t / 6e4 % 60, t / 1e3 % 60].map(n => two(Math.floor(n))).join(':')}${part ? '.' + String(part).padStart(3, '0') : ''}`;
+}
 /** Reads server values: dates, decimals and references arrive wrapped. */
-export function plain(v) { if (v && typeof v === 'object' && !Array.isArray(v)) { for (const k of ['$dec', '$date', '$dt', '$time']) if (k in v) return v[k]; if ('$obj' in v) return v.label ?? v.id; } return v; }
+export function plain(v) { if (v && typeof v === 'object' && !Array.isArray(v)) { for (const k of ['$dec', '$date', '$dt', '$time']) if (k in v) return v[k]; if ('$interval' in v) return elapsed(v.$interval); if ('$obj' in v) return v.label ?? v.id; } return v; }
 export function text(v) {
   if (v == null) return '';
   if (Array.isArray(v)) return v.map(text).join(', ');
@@ -96,15 +101,29 @@ const unknown = v => h('div', { class: 'unknown' }, `Papillon doesn’t draw ${v
 const kids = (v, cx) => list(v).map(x => render(x, cx));
 
 /** Label, help, control and messages in one block. */
+/** What a validation says, and whether it waits for the form to be submitted. */
+const says = x => text(x?.message ?? x), waits = x => text(x?.validateAfter).toUpperCase() === 'SUBMIT';
+/** Messages for a layout: they have no field to touch first, so they show at once unless they wait for submit. */
+function notices(v, cx) {
+  const all = [...list(v.validations).filter(x => !waits(x)).map(says).filter(Boolean), ...(cx.errors?.[v['#id']] ? [cx.errors[v['#id']]] : [])];
+  return [...new Set(all)].map(m => h('p', { class: 'error', role: 'alert' }, m));
+}
+/** The help icon beside a label. Pointing at it or focusing it shows the text; Escape hides it. */
+function helpTip(v) {
+  const t = text(v.helpTooltip).trim(), id = uid();
+  return t && h('button', { type: 'button', class: 'tip', 'aria-label': 'Help', 'aria-describedby': id, onclick: e => { e.preventDefault(); e.currentTarget.focus(); }, onkeydown: e => { if (e.key === 'Escape') e.currentTarget.blur(); } },
+    icon('question-circle'), h('span', { class: 'tip-text', role: 'tooltip', id }, t));
+}
 function wrap(v, cx, control, o = {}) {
   const id = v['#id'], pos = v.labelPosition || 'ABOVE';
-  const msgs = [...list(v.validations).map(x => text(x?.message ?? x)).filter(m => m && cx.tried?.has(id)), ...(cx.errors?.[id] ? [cx.errors[id]] : [])];
+  const msgs = [...list(v.validations).filter(x => !waits(x)).map(says).filter(m => m && cx.tried?.has(id)), ...(cx.errors?.[id] ? [cx.errors[id]] : [])];
   const c = control.matches?.('input,select,textarea') ? control : control.querySelector?.('input,select,textarea');
   const cid = c && (c.id || (c.id = uid())), lid = uid(), mid = uid();
   if (c) { c.dataset.f = id; if (msgs.length) { c.setAttribute('aria-invalid', 'true'); c.setAttribute('aria-describedby', mid); } if (v.required) c.setAttribute('aria-required', 'true'); if (pos === 'COLLAPSED' && v.label) c.setAttribute('aria-label', text(v.label)); }
   const lab = v.label && pos !== 'COLLAPSED' && (c && !o.group ? h('label', { class: 'lbl', for: cid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')) : h('div', { class: 'lbl', id: lid }, text(v.label), v.required && !v.readOnly && h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')));
   if (o.group) { control.setAttribute('role', o.group); if (lab) control.setAttribute('aria-labelledby', lid); else if (v.label) control.setAttribute('aria-label', text(v.label)); }
-  return h('div', { class: 'field' + (pos === 'ADJACENT' ? ' side' : '') + (msgs.length ? ' bad' : '') }, lab, h('div', { class: 'ctl' }, v.instructions && pos !== 'COLLAPSED' && h('p', { class: 'help' }, text(v.instructions)), o.search, control,
+  const tip = lab && helpTip(v);
+  return h('div', { class: 'field' + (pos === 'ADJACENT' ? ' side' : '') + (msgs.length ? ' bad' : '') }, tip ? h('div', { class: 'lbl-row' }, lab, tip) : lab, h('div', { class: 'ctl' }, v.instructions && pos !== 'COLLAPSED' && h('p', { class: 'help' }, text(v.instructions)), o.search, control,
     h('div', { id: mid, class: 'msgs' }, [...new Set(msgs)].map(m => h('p', { class: 'error' }, m)))));
 }
 const readonly = (v, cx, shown) => wrap(v, cx, h('div', { class: 'ro' }, shown || h('span', { class: 'muted' }, '–')));
@@ -570,6 +589,15 @@ function tabs(v, cx) {
 // The components of one wizard step, for checking it before moving on
 const walk = (x, f) => { if (Array.isArray(x)) x.forEach(y => walk(y, f)); else if (x && typeof x === 'object') { if (x['#id']) f(x); for (const [k, y] of Object.entries(x)) if (k !== 'validations' && typeof y === 'object') walk(y, f); } };
 const blank = x => x == null || x === '' || (Array.isArray(x) && !x.length);
+const LABEL = { EXTRA_SMALL: '.85rem', SMALL: '.95rem', STANDARD: '1rem', MEDIUM: '1.15rem', MEDIUM_PLUS: '1.3rem', LARGE: '1.5rem', LARGE_PLUS: '1.8rem', EXTRA_LARGE: '2.2rem' };
+function section(v, cx) {
+  const fold = v.isCollapsible, rule = text(v.divider).toUpperCase(), tag = /^H[1-6]$/.test(v.labelHeadingTag) ? v.labelHeadingTag.toLowerCase() : 'h2';
+  const label = [v.labelIcon && icon(text(v.labelIcon)), text(v.label)], style = { color: color(v.labelColor), fontSize: LABEL[v.labelSize], borderBottom: rule ? 'none' : null };
+  const line = '1px solid var(--line)', issues = notices(v, cx);
+  // A folded section would hide the reason a form can't be submitted
+  return h(fold ? 'details' : 'section', { class: 'section', open: fold && (!v.isInitiallyCollapsed || issues.length > 0), style: { borderTop: rule === 'ABOVE' ? line : null, paddingTop: rule === 'ABOVE' ? '12px' : null, borderBottom: rule === 'BELOW' ? line : null, paddingBottom: rule === 'BELOW' ? '12px' : null } },
+    v.label && h(fold ? 'summary' : tag, { class: 'section-title', style }, label), kids(v.contents, cx), issues);
+}
 function wizard(v, cx) {
   const st = visibleItems(v.steps), key = v['#id'];
   // After a submit, problems on another step bring the person back to it
@@ -579,12 +607,12 @@ function wizard(v, cx) {
   const next = () => {
     // Validation messages show once a field is tried; required ones are added here
     const need = {}; let stop = false;
-    walk(st[cur]?.contents, x => { if (text(x.validationGroup).trim()) return; const id = x['#id']; cx.tried?.add(id); if (list(x.validations).some(y => text(y?.message ?? y))) stop = true; else if (x.required && !x.readOnly && !x.disabled && blank(x.value)) { need[id] = text(x.requiredMessage) || `${text(x.label) || 'This field'} is required`; stop = true; } });
+    walk(st[cur]?.contents, x => { if (text(x.validationGroup).trim()) return; const id = x['#id']; cx.tried?.add(id); const late = list(x.validations).filter(waits).map(says).find(Boolean); if (late) need[id] = late; if (list(x.validations).some(says)) stop = true; else if (x.required && !x.readOnly && !x.disabled && blank(x.value)) { need[id] = text(x.requiredMessage) || `${text(x.label) || 'This field'} is required`; stop = true; } });
     if (stop) { cx.errors = Object.assign(cx.errors || {}, need); cx.redraw(); requestAnimationFrame(() => document.querySelector('[aria-invalid]')?.focus?.()); return; }
     to(cur + 1)();
   };
   const steps = v.style !== 'MINIMAL' && h('ol', { class: 'steps' }, st.map((s, i) => h('li', { class: i < cur ? 'done' : '', 'aria-current': i === cur ? 'step' : null }, text(s.label))));
-  return form(v, cx, steps, kids(st[cur]?.contents, cx), h('div', { class: 'buttons' }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', disabled: st[cur]?.disableNextButton, onclick: next }, 'Next') : kids(v.primaryButtons, cx))));
+  return form(v, cx, steps, kids(st[cur]?.contents, cx), h('div', { class: 'buttons' + (v.showButtonDivider ? ' divider' : '') }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', disabled: st[cur]?.disableNextButton, onclick: next }, 'Next') : kids(v.primaryButtons, cx))));
 }
 const WIDTH = { AUTO: null, EXTRA_NARROW: 1, NARROW: 2, NARROW_PLUS: 2.5, MEDIUM: 3, MEDIUM_PLUS: 4, WIDE: 5, WIDE_PLUS: 6, MINIMIZE: 0 };
 const progress = (v, cx) => { const p = Math.max(0, Math.min(100, +plain(v.percentage) || 0)); return wrap(v, cx, h('div', { class: 'bar' }, h('div', { role: 'progressbar', 'aria-valuenow': p, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': text(v.label) || 'Progress' }, h('i', { style: { width: p + '%', background: color(v.color) } })), v.showPercentage !== false && h('span', {}, Math.round(p) + '%'))); };
@@ -858,14 +886,14 @@ function form(v, cx, steps, ...body) {
 const C = {
   scatterChartField: scatter, orgChartField: hierarchy, hierarchyBrowserFieldTree: hierarchy, hierarchyBrowserFieldColumns: hierarchy,
   sidebarTemplate: sidebar, headerTemplateSidebar: sidebar,
-  formLayout: (v, cx) => form(v, cx, null, v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), list(v.validations).map(x => h('p', { class: 'error' }, text(x?.message ?? x))), render(v.buttons, cx)),
+  formLayout: (v, cx) => form(v, cx, null, v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), notices(v, cx), render(v.buttons, cx)),
   pluginField, headerContentLayout: headerPage, headerTemplateFull: fullHeader, headerTemplateImage: fullHeader, webContentField: webContent,
   headerTemplateSimple: v => h('div', { class: 'hero' }, h('h1', {}, text(v.title)), v.secondaryText && h('p', {}, text(v.secondaryText))),
   billboardLayout: billboard, fullOverlay: overlay, barOverlay: overlay, columnOverlay: overlay,
   paneLayout: (v, cx) => h('div', { class: 'cols' }, kids(v.panes, cx)), pane: (v, cx) => h('div', { class: 'col', style: { flexGrow: WIDTH[v.width] ?? 3 } }, kids(v.contents, cx)),
   columnsLayout: columns,
   columnLayout: (v, cx) => h('div', { class: 'col', style: width(v.width) }, kids(v.contents, cx)),
-  sectionLayout: (v, cx) => h(v.isCollapsible ? 'details' : 'section', { class: 'section', open: v.isCollapsible && !v.isInitiallyCollapsed }, v.label && h(v.isCollapsible ? 'summary' : 'h2', { class: 'section-title', style: { color: color(v.labelColor) } }, v.labelIcon && icon(text(v.labelIcon)), text(v.label)), kids(v.contents, cx)),
+  sectionLayout: section,
   boxLayout: (v, cx) => h(v.isCollapsible ? 'details' : 'section', { class: 'box', open: v.isCollapsible && !v.isInitiallyCollapsed, style: { borderRadius: RADIUS[v.shape] } },
     v.label && h(v.isCollapsible ? 'summary' : 'h2', { style: surface(v.style || 'STANDARD') }, text(v.label)),
     h('div', { style: { padding: SPACE[v.padding] } }, kids(v.contents, cx))),

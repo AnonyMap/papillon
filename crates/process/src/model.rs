@@ -497,11 +497,13 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
                 } else { e.content(c, conns(n)) }
             }
         }
+        // An imported step can lack the element for a setting nobody used yet
+        let put = |e: &mut Edits, tag: &str, body: String| if let Some(c) = x.child(tag) { e.content(c, body) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<{tag}>{body}</{tag}>")) };
         if !same(&n.assignees, &o.assignees) { match x.child("assignments") { Some(c) => e.content(c, assignments(n)), None => if let Some(a) = x.child("ac") { e.insert(a.range().start, format!("<assignments>{}</assignments>", assignments(n))) } } }
         if n.schedule != o.schedule || !same(&n.timers, &o.timers) || !same(&n.conditions, &o.conditions) { if let Some(c) = x.child("pre-triggers") { e.content(c, timers(n)) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<pre-triggers>{}</pre-triggers>", timers(n))) } }
-        if !same(&n.exceptions, &o.exceptions) { if let Some(c) = x.child("exception-flow") { e.content(c, exception_xml(n)) } }
-        if !same(&n.escalations, &o.escalations) { if let Some(c) = x.child("escalations") { e.content(c, escalations_xml(n)) } }
-        if n.deadline != o.deadline { if let Some(c) = x.child("deadline") { e.content(c, deadline_xml(&n.deadline)) } }
+        if !same(&n.exceptions, &o.exceptions) { put(&mut e, "exception-flow", exception_xml(n)) }
+        if !same(&n.escalations, &o.escalations) { put(&mut e, "escalations", escalations_xml(n)) }
+        if n.deadline != o.deadline { put(&mut e, "deadline", deadline_xml(&n.deadline)) }
         if n.join != o.join {
             if let Some(c) = x.child("papillonJoin") { e.text(c, n.join.xml()) }
             else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<papillonJoin>{}</papillonJoin>", n.join.xml())) }
@@ -523,10 +525,10 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
             else if let Some(c) = x.child("ac") { e.insert(c.range().start, "<papillonDisableReassignment>true</papillonDisableReassignment>".into()) }
         }
         if n.notify != o.notify { if let Some(c) = x.child("notify") { e.text(c, &n.notify.to_string()) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<notify>{}</notify>", n.notify)) } }
-        if n.lane != o.lane { if let Some(c) = x.child("lane") { e.text(c, &n.lane.map(|l| l.to_string()).unwrap_or_default()) } }
-        if n.own_assignees != o.own_assignees { if let Some(c) = x.child("overrideLaneAssignment") { e.text(c, &n.own_assignees.to_string()) } }
-        if !same(&n.multi, &o.multi) { if let Some(c) = x.child("multiple-instance") { e.content(c, n.multi.as_ref().map(multi_xml).unwrap_or_default()) } }
-        if n.terminate != o.terminate { if let Some(c) = x.child("event-producers") { e.content(c, if n.terminate { "<terminate-producer index=\"0\"/>" } else { "" }.into()) } }
+        if n.lane != o.lane { put(&mut e, "lane", n.lane.map(|l| l.to_string()).unwrap_or_default()) }
+        if n.own_assignees != o.own_assignees { put(&mut e, "overrideLaneAssignment", n.own_assignees.to_string()) }
+        if !same(&n.multi, &o.multi) { put(&mut e, "multiple-instance", n.multi.as_ref().map(multi_xml).unwrap_or_default()) }
+        if n.terminate != o.terminate { put(&mut e, "event-producers", if n.terminate { "<terminate-producer index=\"0\"/>" } else { "" }.into()) }
         let Some(ac) = x.child("ac") else { continue };
         if !same(&n.outputs, &o.outputs) { if let Some(c) = ac.child("output-exprs") { e.content(c, outputs(n)) } }
         if !same(&n.form, &o.form) { if let (Some(c), Some(f)) = (ac.child("form-map"), &n.form) { e.content(c, form_xml(f)) } }

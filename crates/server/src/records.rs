@@ -107,12 +107,12 @@ impl Table {
         live.sort_by_key(|x| x.0);
         for (order, col, expr) in live {
             for row in rows.iter_mut() {
-                if order == clock::UNRESOLVED { row.insert(col.name.clone(), Value::Null); continue }
+                if order == clock::UNRESOLVED { continue }
                 let env = papillon_expr::Env::root();
                 env.set("rv", "record", Value::Typed(Arc::from(self.id.as_str()), Arc::new(row.clone())));
-                // One row the expression can't handle mustn't hide the others: it reads as empty
-                let v = ctx.eval(expr, &env).and_then(|v| v.cast(&col.ty)).unwrap_or(Value::Null);
-                row.insert(col.name.clone(), v);
+                // One row the expression can't handle mustn't hide the others. It keeps the value from the last save,
+                // which can come from a rule that queries: that is allowed when saving but not here
+                if let Ok(v) = ctx.eval(expr, &env).and_then(|v| v.cast(&col.ty)) { row.insert(col.name.clone(), v); }
             }
         }
         Ok(())
@@ -1560,6 +1560,7 @@ mod tests {
             field("stored", r##"rv!record[#"urn:appian:record-field:v1:Box/first"]"##),
             field("indexed", r#"index(rv!record, "last", 0)"#),
             field("cycle", "rv!record.cycle + year(today())"),
+            field("fails", "year(today()) + rule!Missing()"),
             field("plain", "1"), field("loopA", "rv!record.loopB"), field("loopB", "rv!record.loopA"),
             field("recursive", "rule!Cycle()")
         ]}));
@@ -1567,8 +1568,8 @@ mod tests {
         let reg = Registry::test(vec![record.clone(), rule("Outer", r##"#"Inner"()"##), rule("Inner", "year(now())"), rule("Cycle", "rule!Cycle()")]);
         let t = Table::record(&reg, &record).unwrap();
         let live: Vec<_> = t.cols.iter().filter(|c| c.live.is_some()).map(|c| c.name.as_str()).collect();
-        assert_eq!(live, ["last","middle","first","byRule","byName","stored","indexed","cycle"]);
-        let mut rows = [Fields::from_iter([("first".into(), Value::Int(1)), ("plain".into(), Value::Int(12))])];
+        assert_eq!(live, ["last","middle","first","byRule","byName","stored","indexed","cycle","fails"]);
+        let mut rows = [Fields::from_iter([("first".into(), Value::Int(1)), ("plain".into(), Value::Int(12)), ("cycle".into(), Value::Int(7)), ("fails".into(), Value::Int(8))])];
         struct Reader(Registry);
         impl papillon_expr::Host for Reader {
             fn rule_by_id(&self, id: &str) -> Option<Arc<papillon_expr::RuleDef>> { self.0.get(id)?.rule() }
@@ -1589,7 +1590,8 @@ mod tests {
         assert_eq!(year, 2026);
         for key in ["byRule", "byName", "stored"] { assert_eq!(rows[0][key], Value::Int(2026), "{key}") }
         assert_eq!(rows[0]["indexed"], Value::Int(2028));
-        assert!(rows[0]["cycle"].is_null());
+        // What can't be worked out while reading keeps the value from the last save
+        for (key, saved) in [("cycle", 7), ("fails", 8)] { assert_eq!(rows[0][key], Value::Int(saved), "{key}") }
         assert_eq!(rows[0]["last"], Value::Int(year + 2));
         assert_eq!(rows[0]["plain"], Value::Int(12));
     }
