@@ -631,7 +631,9 @@ impl<'h> Ctx<'h> {
                     if matches!(value, Value::List(_)) && !ty.ends_with("?list") && !ty.ends_with("[]") && !crate::eval::any_type(ty) {
                         return Err(ExprError::new(format!("{name} in {id} needs a single value")));
                     }
-                    f.insert(name.clone(), value.cast(ty)?);
+                    if f.insert(name.clone(), self.cast_field(&value, ty, 0)?).is_some() {
+                        return Err(ExprError::new(format!("Duplicate field {name} in {id}")));
+                    }
                 }
                 return Ok(Value::Typed(Arc::from(id), Arc::new(f)));
             }
@@ -1180,7 +1182,7 @@ impl<'h> Ctx<'h> {
         let lazy: &[&str] = if browser { &["showwhen", "nodeconfigs", "nextlevelvalues", "nextcolumnvalues"] } else if c.ends_with("ChartConfig") { &["showwhen", "link"] }
             else if c == "kpiField" { &["showwhen", "trend", "trendformat", "trendicon", "trendcolor", "tooltip", "secondarytext"] }
             else if c == "tabLayout" { &["showwhen", "selectedtabsaveinto"] }
-            else if c == "gridField" { &["showwhen", "disablerowselectionwhen"] }
+            else if c == "gridField" { &["showwhen", "disablerowselectionwhen", "recordactions"] }
             else if c == "cardChoiceField" { &["showwhen", "cardtemplate"] }
             else if c == "fileUploadField" { &["showwhen", "validations", "filenames", "filedescriptions"] }
             else if c == "signatureField" { &["showwhen", "filename", "filedescription"] } else { &["showwhen"] };
@@ -1189,6 +1191,19 @@ impl<'h> Ctx<'h> {
         if let Some(v) = visibility {
             f.retain(|k, _| !k.eq_ignore_ascii_case("showWhen"));
             f.insert("showWhen".into(), v);
+        }
+        if c == "recordActionItem" {
+            // The launch endpoint takes one record. Never let a scalar key cast
+            // silently choose the first of several selected rows.
+            if let Some(Value::List(ids)) = f.get("identifier") {
+                if let [id] = ids.as_slice() { f.insert("identifier".into(), id.clone()); }
+                else { f.insert("identifier".into(), Value::Null); f.insert("disabled".into(), Value::Bool(true)); }
+            }
+        }
+        if c == "recordActionField" {
+            for (key, default) in [("style", "TOOLBAR"), ("display", "LABEL_AND_ICON"), ("openActionsIn", "DIALOG")] {
+                if f.get(key).is_none_or(Value::is_empty) { f.insert(key.into(), Value::text(default)); }
+            }
         }
         if matches!(c, "dropdownField" | "multipleDropdownField" | "radioButtonField" | "checkboxField") && f.get("data").is_some_and(|v| !v.is_null()) {
             let data = f.shift_remove("data").unwrap();
@@ -1694,6 +1709,16 @@ impl<'h> Ctx<'h> {
         let shown = sorts.first().cloned();
         let disable = f.shift_remove("disableRowSelectionWhen");
         let is_record = matches!(&data, Value::Obj(o) if o.kind == "recordType") || data.field("#t").is_some_and(|t| t.to_text() == "recordData");
+        if let Some(Value::Func(action)) = f.shift_remove("recordActions") {
+            if let Closure::Lazy(x, en) = &*action {
+                if is_record {
+                    let selected = en.child("");
+                    let ids = f.get("selectionValue").map(Value::items).unwrap_or_default();
+                    selected.set("fv", "identifier", Value::list(ids));
+                    f.insert("recordActions".into(), self.eval(x, &selected)?);
+                }
+            }
+        }
         let refresh = is_record && f.get("showRefreshButton").is_none_or(|v| v.is_null() || v.truthy());
         f.insert("showRefreshButton".into(), Value::Bool(refresh));
         let r = if is_record {
@@ -1940,6 +1965,36 @@ impl<'h> Ctx<'h> {
         if !ty.starts_with('{') || ty.ends_with("?list") || ty.starts_with("{http://www.appian.com/ae/types/") || ty.starts_with("{http://www.w3.org/") { return None }
         (!self.host.type_fields(ty).is_empty()).then(|| ty.into())
     }
+    // Follow supplied values only. Recursive type declarations do not create
+    // children, and omitted fields must stay absent on a partial entity update.
+    pub(crate) fn cast_field(&self, value: &Value, ty: &str, depth: usize) -> Result<Value> {
+        if depth > 16 { return Err(ExprError::new("Data types are nested more than 16 deep")) }
+        if let Some(one) = ty.strip_suffix("?list").or_else(|| ty.strip_suffix("[]")) {
+            return Ok(Value::list(value.items().iter().map(|x| self.cast_field(x, one, depth)).collect::<Result<_>>()?))
+        }
+        let Some(input) = value.fields() else { return value.cast(ty) };
+        let fields = self.host.type_fields(ty);
+        if fields.is_empty() { return value.cast(ty) }
+        let mut out = Fields::new();
+        for (key, v) in input {
+            let Some((name, kind)) = fields.iter().find(|(n, _)| n.eq_ignore_ascii_case(key)) else { continue };
+            // Many functions give a list even for one value
+            let none = Value::Null;
+            let v = match v {
+                Value::List(l) if !kind.ends_with("?list") && !kind.ends_with("[]") && !any_type(kind) => match l.as_slice() {
+                    [] => &none,
+                    [one] => one,
+                    _ => return Err(ExprError::new(format!("{name} in {ty} needs a single value"))),
+                },
+                v => v,
+            };
+            if out.insert(name.clone(), self.cast_field(v, kind, depth + 1)?).is_some() {
+                return Err(ExprError::new(format!("Duplicate field {name} in {ty}")));
+            }
+        }
+        Ok(Value::Typed(Arc::from(ty), Arc::new(out)))
+    }
+
     /// A map given to an input of a custom data type becomes a value of that type, as in Appian: declared field names,
     /// declared field types, and null for the fields it leaves out.
     fn shape(&self, v: Value, ty: &str) -> Value {
@@ -2294,6 +2349,33 @@ mod grid_tests {
         assert_eq!(cards[0].field("id").unwrap().int(), Some(2));
         assert_eq!(cards[1].field("primaryText").unwrap().to_text(), "Row 3");
         assert!(cards[0].field("code").is_none());
+    }
+
+    #[test]
+    fn record_action_defaults_and_visibility() {
+        let ctx = Ctx::new(&NullHost);
+        let run = |s| ctx.run(s, &Env::root()).unwrap();
+        let field = run("a!recordActionField(actions:a!recordActionItem(identifier:{2,4}),style:null)");
+        for (k, v) in [("style","TOOLBAR"), ("display","LABEL_AND_ICON"), ("openActionsIn","DIALOG")] {
+            assert_eq!(field.field(k).unwrap().to_text(), v);
+        }
+        assert!(field.field("actions").unwrap().field("disabled").unwrap().truthy());
+        assert!(run("a!recordActionItem(action:1/0, showWhen:false)").is_null());
+        assert!(run("a!recordActionField(actions:1/0, showWhen:false)").is_null());
+        assert_eq!(run(r#"a!recordActionField(openActionsIn:"NEW_TAB")"#).field("openActionsIn").unwrap().to_text(), "NEW_TAB");
+    }
+
+    #[test]
+    fn grid_action_uses_the_current_selection() {
+        let ctx = Ctx::new(&Records);
+        let env = Env::root();
+        env.set("ri", "type", Value::obj("recordType", "sample"));
+        for ids in ["{}", "{7}", "{7,9}"] {
+            let field = ctx.run(&format!("a!gridField(data:ri!type,recordActions:a!recordActionItem(identifier:fv!identifier),selectable:true,selectionValue:{ids})"), &env).unwrap();
+            let action = field.field("recordActions").unwrap();
+            assert_eq!(action.field("disabled").is_some_and(Value::truthy), ids != "{7}");
+            if ids == "{7}" { assert_eq!(action.field("identifier"), Some(&Value::Int(7))); }
+        }
     }
 
     #[test]

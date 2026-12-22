@@ -1535,6 +1535,9 @@ impl Host for PHost<'_> {
                 if let Value::Bool(count) = arg(a, "fetchTotalCount") { q.insert("fetchTotalCount".into(), Value::Bool(*count)); }
                 return records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &records::Guards::new(), self)
             }
+            if kind == "queryrecordbyidentifier" && matches!(arg(a, "identifier"), Value::List(ids) if ids.len() != 1) {
+                return err("Choose a single record identifier")
+            }
             if kind == "queryrecordbyidentifier" && oid(arg(a, "recordType")) == "papillon-user" {
                 let rows: Vec<_> = self.user_record(&oid(arg(a, "identifier")))?.into_iter().collect();
                 return Ok(QueryResult { columns: vec![], total: rows.len() as i64, rows, start: 1, batch: 1, ids: vec![], sort: Value::Null })
@@ -1543,6 +1546,7 @@ impl Host for PHost<'_> {
             let t = Table::shape(&self.reg, &o)?;
             let mut q = a.clone();
             if kind == "queryrecordbyidentifier" {
+                q.insert("#byIdentifier".into(), Value::Bool(true));
                 let k = t.cols.iter().find(|c| c.key).ok_or_else(|| ExprError::new("This record type has no primary key"))?;
                 let f: Fields = [("#t", Value::text("queryFilter")), ("field", Value::text(&k.name)), ("operator", Value::text("=")), ("value", arg(a, "identifier").clone())].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
                 q.insert("filters".into(), Value::map(f));

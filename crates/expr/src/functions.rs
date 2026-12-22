@@ -1112,6 +1112,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
                 if list { g(1).cast(&format!("{ty}?list"))? } else { g(1).cast(ty)? }
             }
             Value::Obj(o) if o.kind == "type" && Value::encrypted_type(&o.id) => map1(&g(1), &|v| v.cast(&o.id))?,
+            Value::Obj(o) if o.kind == "type" && !ctx.host.type_fields(&o.id).is_empty() =>
+                map1(&g(1), &|v| if v.fields().is_some() { ctx.cast_field(v, &o.id, 0) } else { Ok(Value::Null) })?,
             Value::Obj(o) if o.kind == "recordType" || o.kind == "type" => {
                 let id: std::sync::Arc<str> = std::sync::Arc::from(o.id.as_str());
                 map1(&g(1), &|v| Ok(v.fields().map_or(Value::Null, |f| Value::Typed(id.clone(), std::sync::Arc::new(f.clone())))))?
