@@ -4336,6 +4336,33 @@ def main():
     mid, two = wizard("Forward Wizard")
     eq("no way back unless the step allows it", (Screen(ben,kind="task",id=two).r["task"]["back"],ben("POST",f"/suite/api/tasks/{two}/back")[0]), (False,409))
 
+    # Three forms: the first for a group and after a wait, the second works its starting value out again each time
+    note = lambda v, e="": dict(params=[dict(name="note",type="Text",expr=e,value=None,saveTo=v,custom=True)])
+    nodes = [step(0,"core.0","Start",[1]),
+        step(1,"internal.17","Trio one",[2],form=ask("One"),assignees=[dict(kind="group",value=groups["EQ Approvers"])],allowsBack=True,timers=[dict(amounts=[["minutes","0.01"]],to=None,absolute="")],**note("one")),
+        step(2,"internal.17","Trio two",[3],form=ask("Two"),assignees=[dict(kind="user",value="ben")],allowsBack=True,refresh=True,**note("two",'"worked out"')),
+        step(3,"internal.17","Trio three",[4],form=ask("Three"),assignees=[dict(kind="user",value="ben")],**note("three")),step(4,"core.1","End",[])]
+    for x in nodes[:4]: x["to"][0]["chained"] = True
+    mid = model("Trio",[("one","Text"),("two","Text"),("three","Text")],nodes); started(mid,{})
+    first = until(lambda: next((x["id"] for x in ben("GET","/suite/api/tasks")[1] if x["name"]=="Trio one"),None))
+    assert ben("POST",f"/suite/api/tasks/{first}/accept",{})[0] == 200
+    def fill_in(id_,label,text):
+        s = Screen(ben,kind="task",id=id_); s.send(label,text); code, r = s.send("Done"); assert code == 200, r; return r.get("nextTask")
+    def step_back(id_,label):
+        offered = Screen(ben,kind="task",id=id_).r["task"]["back"]; code, r = ben("POST",f"/suite/api/tasks/{id_}/back")
+        assert offered and code == 200, (offered,code,r)
+        return r["task"], find(Screen(ben,kind="task",id=r["task"]).ui,labelled(label))["value"]
+    two = fill_in(first,"One","a"); three = fill_in(two,"Two","b")
+    two, was = step_back(three,"Two"); eq("a value typed before isn't worked out again", was, "b")
+    one, was = step_back(two,"One"); eq("two steps back, to a group's task that waited before it opened", was, "a")
+    eq("which is theirs already", [x["name"] for x in ana("GET","/suite/api/tasks")[1] if x["name"].startswith("Trio")], [])
+    three = fill_in(fill_in(one,"One","a2"),"Two","b2")
+    two, was = step_back(three,"Two"); eq("and back again after going on", was, "b2")
+    three = fill_in(two,"Two","b3")
+    eq("somebody else's task offers no way back", (ben("POST",f"/suite/api/tasks/{three}/reassign",{"username":"ana"})[0],Screen(ana,kind="task",id=three).r["task"]["back"]), (200,False))
+    s = Screen(ana,kind="task",id=three); s.send("Three","c"); eq("the last form ends it", s.send("Done")[0], 200)
+    eq("with what was typed last", sql_one(f"select status||' '||(pvs->>'one')||' '||(pvs->>'two')||' '||(pvs->>'three') from pp_process where model='{mid}'"), "completed a2 b3 c")
+
     def gateway_chain(title,kind,take_left,mark_right,fork=False):
         def task(i,name,to):
             return step(i,"internal.17",name,to,assignees=[dict(kind="user",value="admin")])
@@ -7825,7 +7852,7 @@ def exercise_row_identity(adm, dee, sql, sql_one):
         link = find(s.ui,labelled("Pick b"))["#id"]
         assert sql("insert into appdata.rwx_crate(id,rank,code) values (9,1,'z')")
         c, r = s.event(link)
-        eq(f"a {name} link stays with its record", (c,find(s.ui,labelled("Got"))["value"]), (200,"2"))
+        eq(f"a {name} link stays with its record", (c,find(s.ui,labelled("Got"))["value"]), (200,2))
         assert sql("delete from appdata.rwx_crate where id=9")
         link = find(s.ui,labelled("Pick b"))["#id"]
         assert sql("delete from appdata.rwx_crate where id=2")
@@ -7895,14 +7922,14 @@ def exercise_row_identity(adm, dee, sql, sql_one):
     if c == 200:
         eq("delete the store", dee("DELETE",studio+"/"+store)[0], 200)
         o = dee("GET",studio+"/"+ty)[1]
-        c, r = dee("PUT",studio+"/"+ty,dict(version=o["version"],lists=dict(fields=o["data"]["fields"]+[dict(name="wage",type="Text")]))); eq("its type may change", c, 200)
+        c, r = dee("PUT",studio+"/"+ty,dict(version=o["version"],lists=dict(fields=o["data"]["fields"]+[dict(name="wage",type="Text")]))); check("its type may change", c == 200, r)
         eq("the store can't come back onto someone else's table", dee("POST","/suite/api/studio/deleted/"+store,{})[0], 403)
     else: eq("a store can't take someone else's table", c, 403)
     ty = dee_make("datatype","RWX_Shelf",fields=[num("id",key=True)]); store = dee_make("dataStore","RWX Shelves")
     eq("their own table is fine", dee("PUT",studio+"/"+store,dict(version=1,lists=dict(entities=[dict(name="shelves",type=ty)])))[0], 200)
     dee("DELETE",studio+"/"+store)
     o = dee("GET",studio+"/"+ty)[1]
-    dee("PUT",studio+"/"+ty,dict(version=o["version"],lists=dict(fields=o["data"]["fields"]+[dict(name="room",type="Text")])))
+    c, r = dee("PUT",studio+"/"+ty,dict(version=o["version"],lists=dict(fields=o["data"]["fields"]+[dict(name="room",type="Text")]))); assert c == 200, r
     c, r = dee("POST","/suite/api/studio/deleted/"+store,{}); eq("and comes back", c, 200)
     eq("with the columns its type has now", sql_one("select count(*) from information_schema.columns where table_schema='appdata' and table_name='rwx_shelf' and column_name='room'"), "1")
 

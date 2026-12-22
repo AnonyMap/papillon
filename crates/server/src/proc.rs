@@ -291,7 +291,7 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     crate::store::audit(&mut **c, &h.user.username, "process-upgrade", &id.to_string(), &format!("Version {version} to {target}"))
 }
 
-pub struct Task { pub can_go_back: bool, pub process_name: String, pub started: chrono::NaiveDateTime, pub priority: i32, pub instance: Option<J>, pub types: J, pub version: i32, pub shared: bool, pub can_return: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
+pub struct Task { pub can_go_back: bool, pub restored: bool, pub process_name: String, pub started: chrono::NaiveDateTime, pub priority: i32, pub instance: Option<J>, pub types: J, pub version: i32, pub shared: bool, pub can_return: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
 impl Task {
     fn allows_back(&self) -> bool { self.instance.is_none() && self.model.nodes.iter().any(|n| n.id == self.node && n.allows_back) }
     pub fn can_reassign(&self, user: &User) -> bool {
@@ -314,11 +314,13 @@ fn task_with(h: &PHost, id: i64, lock: bool) -> Result<Task> {
     let r = h.c.borrow_mut().query_opt("select t.process,t.token,t.node,t.name,t.inputs,t.status,p.model,p.model_version,p.pvs,p.initiator,
         (select count(*)>1 or coalesce(bool_or(kind='group'),false) from pp_task_assignee where task=t.id),
         cardinality(t.return_groups)>0,p.type_versions,
-        (select tok from jsonb_array_elements(p.state->'tokens') tok where tok->>'id'=t.token::text and tok->'instance' <> 'null'::jsonb),t.priority,p.name,p.started_at,t.previous is not null
+        (select tok from jsonb_array_elements(p.state->'tokens') tok where tok->>'id'=t.token::text and tok->'instance' <> 'null'::jsonb),t.priority,p.name,p.started_at,t.status in ('assigned','accepted') and jsonb_array_length(p.state->'tokens')=1
+            and exists(select 1 from pp_task b where b.id=t.previous and b.status='completed' and lower(b.owner)=lower($2))
+            and (select count(*)=1 and bool_and(kind='user' and lower(id)=lower($2)) from pp_task_assignee where task=t.id),t.restored
         from pp_task t join pp_process p on p.id=t.process where t.id=$1 and (exists(select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($2)) or (a.kind='group' and a.id=any($3)))) or $4)", &[&id, &h.user.username, &groups, &h.user.admin()])?;
     let Some(r) = r else { bail!("This task doesn't exist or isn't assigned to you") };
     if !matches!(r.get::<_, String>(5).as_str(), "assigned" | "accepted") { return crate::http::deny(409, "This task is already finished") }
-    Ok(Task { can_go_back: r.get(17), process_name: r.get(15), started: r.get::<_, chrono::DateTime<chrono::Utc>>(16).naive_utc(), priority: r.get(14), instance: r.get(13), types: r.get(12), version: r.get(7), shared: r.get(10), can_return: r.get(11), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
+    Ok(Task { can_go_back: r.get(17), restored: r.get(18), process_name: r.get(15), started: r.get::<_, chrono::DateTime<chrono::Utc>>(16).naive_utc(), priority: r.get(14), instance: r.get(13), types: r.get(12), version: r.get(7), shared: r.get(10), can_return: r.get(11), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
 }
 pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
     use crate::http::deny;
@@ -376,7 +378,7 @@ pub fn next_task(h: &PHost, process: i64, origin: i64, previous: i64) -> Result<
     let row = h.c.borrow_mut().query_opt("select t.id from pp_task t join pp_process p on p.id=t.process
         join pp_task_assignee a on a.task=t.id
         where t.process=$1 and (p.state->'tokens'->0->'chain'->>0)::bigint=$2 and t.id>$3
-        and (p.state->'tokens'->0->>'id')::bigint=t.token and t.status='assigned' and p.status='active'
+        and (p.state->'tokens'->0->>'id')::bigint=t.token and t.status in ('assigned','accepted') and p.status='active'
         and jsonb_array_length(p.state->'tokens')=1
         and a.kind='user' and lower(a.id)=lower($4)
         and (select count(*) from pp_task_assignee where task=t.id)=1",
@@ -387,7 +389,11 @@ pub fn next_task(h: &PHost, process: i64, origin: i64, previous: i64) -> Result<
 /// The next form in a chain, which can lead back to the one that was just finished.
 pub fn follow(h: &PHost, t: &Task) -> Result<Option<i64>> {
     let next = next_task(h, t.process, t.token, t.id)?;
-    if let Some(id) = next.filter(|_| t.allows_back()) { h.c.borrow_mut().execute("update pp_task set previous=$2 where id=$1", &[&id, &t.id])?; }
+    if let Some(id) = next.filter(|_| t.allows_back()) {
+        // Not past a join that used up what other paths brought: it would wait for them again
+        h.c.borrow_mut().execute("update pp_task t set previous=$2 from pp_process p where t.id=$1 and p.id=t.process
+            and p.state->'tokens'->0->'merged' is distinct from 'true'::jsonb", &[&id, &t.id])?;
+    }
     Ok(next)
 }
 /// Steps back to the task before this one in a chain, with what was typed there. Returns the reopened task.
@@ -395,14 +401,19 @@ pub fn back(h: &PHost, id: i64) -> Result<i64> {
     let no = || crate::http::deny(409, "You can't go back from this task");
     let t = task(h, id)?;
     // Only one's own, and only while nothing else has moved the process on
-    let r = h.c.borrow_mut().query_opt("select p.id,p.node,p.inputs,p.previous,p.token from pp_task t join pp_task p on p.id=t.previous
+    let r = h.c.borrow_mut().query_opt("select p.id,p.node,p.inputs,p.previous,p.token,coalesce((select b.token from pp_task b where b.id=p.previous),0) from pp_task t join pp_task p on p.id=t.previous
         where t.id=$1 and p.process=t.process and p.status='completed' and lower(p.owner)=lower($2)", &[&id, &h.user.username])?;
     let Some(r) = r else { return no() };
     if t.instance.is_some() || next_task(h, t.process, r.get(4), r.get(0))? != Some(id) { return no() }
-    let node: i64 = r.get(1);
-    resume(h, t.process, &|e, s, _| { e.back(s, t.token, node)?; Ok(true) })?;
-    let Some(again) = next_task(h, t.process, r.get(4), id)? else { return no() };
-    h.c.borrow_mut().execute("update pp_task set inputs=$2,previous=$3 where id=$1", &[&again, &r.get::<_, J>(2), &r.get::<_, Option<i64>>(3)])?;
+    let (node, origin): (i64, i64) = (r.get(1), r.get(5));
+    resume(h, t.process, &|e, s, _| { e.back(s, t.token, node, origin)?; Ok(true) })?;
+    // A task for a group is theirs again without another Accept, if they are still one of its people
+    let shared = h.c.borrow_mut().query_opt("select t.id from pp_task t join pp_process p on p.id=t.process where p.id=$1 and t.id>$2 and t.status='assigned'
+        and (p.state->'tokens'->0->>'id')::bigint=t.token and exists(select 1 from pp_task_assignee a where a.task=t.id and (a.kind='group' and a.id=any($3) or a.kind='user' and lower(a.id)=lower($4)))
+        and (select count(*)>1 or bool_or(kind='group') from pp_task_assignee where task=t.id)", &[&t.process, &id, &h.user.groups.iter().cloned().collect::<Vec<String>>(), &h.user.username])?.map(|r| r.get::<_, i64>(0));
+    if let Some(shared) = shared { handoff(h, shared, "accept", "")? }
+    let Some(again) = next_task(h, t.process, origin, id)? else { return no() };
+    h.c.borrow_mut().execute("update pp_task set inputs=$2,previous=$3,restored=true where id=$1", &[&again, &r.get::<_, J>(2), &r.get::<_, Option<i64>>(3)])?;
     Ok(again)
 }
 

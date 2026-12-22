@@ -103,7 +103,7 @@ with sync_playwright() as p:
 
     bc = page(b.new_context(viewport={"width": 1500, "height": 900}), "compliance"); bc.goto(URL + "/"); bc.locator("a[href*='as=carla']").click(); ready(bc)
     expect(bc.get_by_text("Open findings").first).to_be_visible(timeout=30000); shot(bc, "compliance"); done("Building Compliance opens from the first page")
-    bc.get_by_role("link", name="Schedule").click(); bc.get_by_label("Building").select_option(label="St Agnes Clinic")
+    bc.get_by_role("link", name="Schedule").click(); bc.get_by_role("combobox", name="Building").select_option(label="St Agnes Clinic")
     expect(bc.get_by_label("Equipment").locator("option", has_text="Boiler")).to_have_count(1); bc.get_by_label("Equipment").select_option(label="Boiler (Plant room)")
     bc.get_by_label("Requirement").select_option(index=1); expect(bc.get_by_label("Requirement")).not_to_have_value("")
     for _ in range(3):  # a redraw from the last choice can clear what's being typed

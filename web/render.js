@@ -1808,15 +1808,18 @@ export function runScreen(el, opened, o) {
   // The task before this one in a chain opens again, in the same place
   async function enter(task) {
     opened = await api('POST', 'screen', { kind: 'task', id: task });
+    outbox.length = 0;
     opening = true; typed = false; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.defaults.clear(); cx.legends.clear(); o.chain(opened.title);
     schedule(opened.refreshMs); if (opened.responsive) watchWidth();
     soon();
   }
   async function goBack() {
+    // A second click was meant for the form it was made on
+    const { id } = opened.task;
     const leave = () => { queue = queue.then(async () => {
-      if (finished || stopped) return;
+      if (finished || stopped || opened.task?.id !== id) return;
       try {
-        const { task } = await api('POST', 'tasks/' + opened.task.id + '/back');
+        const { task } = await api('POST', 'tasks/' + id + '/back');
         if (!o.chain) { delete el.dataset.touched; o.go.to('/suite/tasks/' + task); return; }
         await enter(task);
       } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }

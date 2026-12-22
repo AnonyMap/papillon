@@ -35,6 +35,8 @@ pub struct Token {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub deadline: Option<NaiveDateTime>,
     /// The wait before this step starts is over, or a person cut it short.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub delayed: bool,
+    /// The chain went through a join that used other paths' arrivals up, so stepping back would wait for them for ever.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub merged: bool,
     /// Of a repeated step, how many instances have to finish before the process moves on. 0: it moves on after each
     #[serde(default, skip_serializing_if = "Option::is_none")] pub quota: Option<i64>,
     /// Set once an escalation changed it
@@ -118,7 +120,7 @@ impl<'a> Engine<'a> {
         self.push(&mut s, node, -1);
         s
     }
-    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, chain: None, entered: Some(self.millis()), waiting: None, join_started: None, joined: false, alerted: false, deadline: None, delayed: false, quota: None, priority: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null, results: None }) }
+    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, chain: None, entered: Some(self.millis()), waiting: None, join_started: None, joined: false, alerted: false, deadline: None, delayed: false, merged: false, quota: None, priority: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null, results: None }) }
     fn millis(&self) -> i64 { self.host.now().and_utc().timestamp_millis() }
     fn arrival(times: &mut BTreeMap<i64, VecDeque<i64>>, have: &[i64], t: &Token) {
         let round = have.iter().filter(|&&from| from == t.from).count();
@@ -465,7 +467,9 @@ impl<'a> Engine<'a> {
             _ => t.chain,
         };
         if let Some((id,steps)) = origin.filter(|&(_,count)| count < 50) {
-            s.tokens.last_mut().unwrap().chain = Some((id,steps+1));
+            let next = s.tokens.last_mut().unwrap();
+            next.chain = Some((id,steps+1));
+            next.merged = n.kind != "internal.17" && (t.merged || matches!(n.kind.as_str(), "core.2" | "core.5") && self.incoming(n.id).len() > 1);
         }
     }
 
@@ -552,16 +556,19 @@ impl<'a> Engine<'a> {
 
     /// Leaves the task `id` undone and opens the task at `node` again, the one before it in a chain. What the steps
     /// between them did stays, and they run again when the task is finished again.
-    pub fn back(&self, s: &mut State, id: i64, node: i64) -> R<()> {
+    /// `origin` is the task before that one, or 0, so people can step back again.
+    pub fn back(&self, s: &mut State, id: i64, node: i64, origin: i64) -> R<()> {
         let to = self.node(node)?;
         let i = s.tokens.iter().position(|t| t.id == id && t.state == "task").ok_or_else(|| ExprError::new("This task is no longer open"))?;
         let single = |n: &Node| n.kind == "internal.17" && n.multi.is_none();
-        if !to.allows_back || !single(to) || !single(self.node(s.tokens[i].node)?) { return Err(ExprError::new("You can't go back from this task")) }
-        let old = s.tokens.remove(i);
+        if !to.allows_back || s.tokens[i].merged || !single(to) || !single(self.node(s.tokens[i].node)?) { return Err(ExprError::new("You can't go back from this task")) }
+        s.tokens.remove(i);
         self.push(s, node, to.id);
         let t = s.tokens.last_mut().unwrap();
         t.joined = true;
-        t.chain = old.chain;
+        // It opens at once: whatever it waited for before it started has been
+        t.delayed = true;
+        t.chain = Some((origin, 1));
         self.log(s, node, "back", &to.name);
         Ok(())
     }

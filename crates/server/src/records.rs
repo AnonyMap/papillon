@@ -1717,7 +1717,8 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                 let kids = Value::list(kids.items().iter().map(|k| papillon_expr::eval::set_path(k, &[Value::text(&tc)], &pv)).collect::<R<_>>()?);
                 let mut w = write(c, reg, &to, &kids, actor, depth + 1, guards)?;
                 // The stored link isn't part of the answer: this person may not be allowed to see it on the parent
-                if !given { for k in &mut w { if let Value::Typed(ty, x) = k { let mut x = (**x).clone(); x.shift_remove(&tc); *k = Value::Typed(ty.clone(), Arc::new(x)); } } }
+                // unless it is their key, which custom fields are worked out again by
+                if !given && to.key().map_or(true, |k| k.name != tc) { for k in &mut w { if let Value::Typed(ty, x) = k { let mut x = (**x).clone(); x.shift_remove(&tc); *k = Value::Typed(ty.clone(), Arc::new(x)); } } }
                 f.insert(rn.into(), Value::list(w));
             }
         }

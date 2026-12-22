@@ -107,8 +107,8 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             }
             env.set("tp", "owner", Value::obj("user", &h.user.username));
             let mut start = t.inputs.clone();
-            // Not over what someone already typed, or a draft
-            if n.refresh && !ctx.ui.borrow().vars.contains_key("ac") {
+            // Not over what someone already typed, before stepping back or now, or a draft
+            if n.refresh && !t.restored && !ctx.ui.borrow().vars.contains_key("ac") {
                 for p in n.params.iter().filter(|p| !papillon_process::model::clean(&p.expr).is_empty()) {
                     let v = ctx.run(&p.expr, &env)?;
                     start.insert(p.name.clone(), if p.custom || Value::encrypted_type(&p.ty) { v.coerce(&p.ty)? } else { v });

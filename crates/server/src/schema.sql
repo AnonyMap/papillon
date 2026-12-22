@@ -399,3 +399,5 @@ alter table pp_deployment add column if not exists node text;
 alter table pp_task add column if not exists priority int not null default 1;
 -- The task this one followed in a chain, when its step lets people step back to it
 alter table pp_task add column if not exists previous bigint;
+-- Somebody stepped back to this task: its inputs are what they typed there
+alter table pp_task add column if not exists restored boolean not null default false;

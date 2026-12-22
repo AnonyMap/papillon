@@ -1283,20 +1283,20 @@ def quick_presses(g):
     ui = preview(g, """a!localVariables(local!rows:{"Ash","Elm","Oak","Yew"},{
       a!forEach(local!rows,a!linkField(links:a!dynamicLink(label:"Remove " & fv!item,saveInto:a!save(local!rows,remove(local!rows,fv!index))))),
       a!textField(label:"Left",readOnly:true,value:joinarray(local!rows,","))})""")
-    left = ui.get_by_label("Left")
+    left = lambda now: expect(ui.get_by_text(now, exact=True)).to_be_visible()
     ui.get_by_text("Remove Elm").evaluate("e => { e.click(); e.click(); }")
-    expect(left).to_have_value("Ash,Oak,Yew")
+    left("Ash,Oak,Yew")
     ui.get_by_text("Remove Yew").click()
-    expect(left).to_have_value("Ash,Oak")
+    left("Ash,Oak")
     ui = preview(g, """a!localVariables(local!rows:{a!map(n:1,t:"Ash"),a!map(n:2,t:"Elm"),a!map(n:3,t:"Oak")},{
       a!gridLayout(label:"Trees",allowRowReordering:true,rowOrderData:local!rows,rowOrderField:"n",headerCells:a!gridLayoutHeaderCell(label:"Tree"),
         rows:a!forEach(local!rows,a!gridRowLayout(contents:a!textField(value:fv!item.t,saveInto:fv!item.t)))),
       a!textField(label:"Saved",readOnly:true,value:joinarray(a!forEach(local!rows,fv!item.n & fv!item.t)," "))})""")
-    saved = ui.get_by_label("Saved")
+    saved = lambda now: expect(ui.get_by_text(now, exact=True)).to_be_visible()
     ui.get_by_role("button", name="Move row 3 up").press("ArrowUp")
     expect(ui.get_by_role("button", name="Move row 2 up")).to_be_focused()
     g.keyboard.press("ArrowUp")
-    expect(saved).to_have_value("1Oak 2Ash 3Elm")
+    saved("1Oak 2Ash 3Elm")
     expect(ui.locator(".edit input").first).to_have_value("Oak")
     expect(ui.get_by_role("button", name="Move row 1 down")).to_be_focused()
     # Answers can be slow. Until the new order is drawn, nothing in the rows may act for the row that was there before
@@ -1308,6 +1308,6 @@ def quick_presses(g):
         expect(ui.locator(".edit tbody td[inert]")).to_have_count(0)
         ui.locator(".edit input").first.fill("Birch")
         ui.locator(".edit input").first.press("Tab")
-        expect(saved).to_have_value("1Birch 2Oak 3Elm")
+        saved("1Birch 2Oak 3Elm")
     finally:
         g.evaluate("window.fetch = window.real")
