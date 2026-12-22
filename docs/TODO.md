@@ -62,7 +62,7 @@ Order within a section is roughly by value.
 
 - [ ] Aggregate across separate to-many relationships when grouping by items from one of them. Grouping and measuring the same collection works, and data store entities can measure an independent list (each parent counted once per group).
 - [ ] Excel imports with custom mappings and formats, plus merges preserving styles and formulas
-- [ ] Custom fields with indirect clock dependencies and SQL filtering, ordering and aggregation on fields calculated at read time
+- [ ] Current values of custom fields calculated at read time in row rules, relationships, exports, and lists of more than 10,000 records
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
 - [ ] Function cursor results, INOUT cursors and parameter types beyond the [PostgreSQL subset](COMPATIBILITY.md#stored-procedures)
@@ -100,8 +100,6 @@ Order within a section is roughly by value.
 
 ## Papillon Workbench (Designer)
 
-- [ ] In [security change history](ARCHITECTURE.md#security-changes), let administrators compare old and new grants in Versions without copying filters or membership lists into audit logs. [Lead lab L4](COURSE-LABS.md#l4-review-access) checks Designer saves and the resulting access.
-
 - [ ] Extend [Wheel Desk progress checks](COURSE-LABS.md) beyond Associate labs 1–10. Distinguish saved Senior and Lead work from exercises that need a person to verify the result.
 
 - [ ] Check AI responses with a live provider under both sets of [product names](TERMS.md). The browser suite already checks each name on its page in both modes.
@@ -118,10 +116,6 @@ Order within a section is roughly by value.
 - [ ] Check [Ledger Lane](EVALUATE.md) with real vision models and fictional invoices, including rotated photos, missing totals and unsupported PDF input. The browser tests use a fake service and manual entry.
 
 - [ ] [AI Abilities](AI.md#plan): Appian's AI skill objects and the Execute Generative AI Skill smart service from packages, live checks of Vertex and Azure identities, streaming answers to the browser, more Workbench help, and asking about records in words
-
-## Case management
-
-- [ ] [Case management](CASES.md): attachments from visitors on the public request form
 
 ## Probably never
 
