@@ -314,11 +314,29 @@ pub fn browses(component: &str) -> Option<(bool, &'static [&'static str])> {
 }
 fn positional(name: &str) -> &'static [&'static str] {
     match name {
+        "pickerfieldusers" => &["label", "instructions", "required", "requiredMessage", "readOnly", "disabled", "maxSelections", "groupFilter", "value", "validations", "validationGroup", "saveInto", "labelPosition", "placeholder", "helpTooltip", "accessibilityText", "showWhen", "marginAbove", "marginBelow"],
+        "pickerfieldusersandgroups" | "pickerfieldgroups" => &["label", "instructions", "required", "readOnly", "disabled", "maxSelections", "groupFilter", "value", "validations", "saveInto", "validationGroup", "requiredMessage", "labelPosition", "placeholder", "helpTooltip", "accessibilityText", "showWhen", "marginAbove", "marginBelow"],
+        "buttonwidget" => &["label", "style", "confirmMessage", "value", "saveInto", "disabled", "submit", "validate", "validationGroup", "size", "width", "confirmHeader", "confirmButtonLabel", "cancelButtonLabel", "showWhen", "icon", "accessibilityText", "tooltip", "recaptchaSaveInto", "loadingIndicator", "iconPosition", "color"],
+        "sectionlayout" => &["label", "contents", "validations", "validationGroup", "isCollapsible", "isInitiallyCollapsed", "showWhen", "divider", "marginBelow", "accessibilityText", "labelIcon", "iconAltText", "labelSize", "labelHeadingTag", "labelColor", "dividerColor", "dividerWeight", "marginAbove", "labelFontWeight"],
+        "richtextdisplayfield" => &["label", "labelPosition", "instructions", "align", "value", "helpTooltip", "accessibilityText", "showWhen", "preventWrapping", "tooltip", "marginAbove", "marginBelow"],
+        "gridfield" => &["label", "labelPosition", "instructions", "helpTooltip", "emptyGridMessage", "data", "columns", "pageSize", "initialSorts", "secondarySorts", "pagingSaveInto", "selectable", "selectionStyle", "selectionValue", "selectionSaveInto", "selectionRequired", "selectionRequiredMessage", "disableRowSelectionWhen", "validations", "validationGroup", "showWhen", "spacing", "height", "borderStyle", "shadeAlternateRows", "rowHeader", "accessibilityText", "refreshAlways", "refreshAfter", "refreshInterval", "refreshOnReferencedVarChange", "refreshOnVarChange", "userFilters", "showSearchBox", "showRefreshButton", "showExportButton", "exportConfig", "recordActions", "openActionsIn", "actionsDisplay", "actionsStyle", "maxSelections", "showSelectionCount", "loadDataAsync", "similarityScoreThreshold", "pagingControls", "showManageFiltersMenu", "smartSearchType", "searchFields"],
+        "pickerfieldcustom" => &["label", "instructions", "required", "readOnly", "disabled", "maxSelections", "suggestFunction", "selectedLabels", "selectedTooltips", "value", "validations", "saveInto", "validationGroup", "requiredMessage", "labelPosition", "placeholder", "helpTooltip", "selectedLinks", "accessibilityText", "showWhen", "marginAbove", "marginBelow"],
+        "pickerfieldrecords" => &["label", "labelPosition", "instructions", "helpTooltip", "placeholder", "maxSelections", "recordType", "filters", "value", "saveInto", "required", "requiredMessage", "readOnly", "disabled", "validations", "validationGroup", "accessibilityText", "showWhen", "showRecordLinks", "marginAbove", "marginBelow"],
+        "pickerfielddocuments" | "pickerfieldfolders" | "pickerfielddocumentsandfolders" => &["label", "labelPosition", "instructions", "required", "requiredMessage", "readOnly", "disabled", "maxSelections", "folderFilter", "value", "validations", "validationGroup", "saveInto", "placeholder", "helpTooltip", "accessibilityText", "showWhen", "marginAbove", "marginBelow"],
+        "barchartfield" | "columnchartfield" => &["label", "instructions", "categories", "series", "xAxisTitle", "yAxisTitle", "yAxisMin", "yAxisMax", "stacking", "referenceLines", "showLegend", "showDataLabels", "showTooltips", "allowDecimalAxisLabels", "labelPosition", "helpTooltip", "accessibilityText", "showWhen", "colorScheme", "height", "xAxisStyle", "yAxisStyle", "data", "config", "refreshAlways", "refreshAfter", "refreshInterval", "refreshOnReferencedVarChange", "refreshOnVarChange", "allowImageDownload", "loadDataAsync", "allowLegendFiltering"],
+        "linechartfield" => &["label", "instructions", "categories", "series", "xAxisTitle", "yAxisTitle", "yAxisMin", "yAxisMax", "referenceLines", "showLegend", "showDataLabels", "showTooltips", "allowDecimalAxisLabels", "labelPosition", "helpTooltip", "showWhen", "connectNulls", "accessibilityText", "colorScheme", "height", "xAxisStyle", "yAxisStyle", "data", "config", "refreshAlways", "refreshAfter", "refreshInterval", "refreshOnReferencedVarChange", "refreshOnVarChange", "allowImageDownload", "loadDataAsync", "allowLegendFiltering"],
+        "areachartfield" => &["label", "instructions", "categories", "series", "xAxisTitle", "yAxisTitle", "yAxisMin", "yAxisMax", "stacking", "referenceLines", "showLegend", "showDataLabels", "showTooltips", "allowDecimalAxisLabels", "labelPosition", "helpTooltip", "showWhen", "connectNulls", "accessibilityText", "colorScheme", "height", "xAxisStyle", "yAxisStyle", "data", "config", "refreshAlways", "refreshInterval", "refreshOnReferencedVarChange", "refreshOnVarChange", "refreshAfter", "allowImageDownload", "loadDataAsync", "allowLegendFiltering"],
+        "integerfield" => &["label", "instructions", "required", "readOnly", "disabled", "value", "validations", "saveInto", "validationGroup", "requiredMessage", "align", "labelPosition", "refreshAfter", "placeholder", "helpTooltip", "masked", "accessibilityText", "showWhen", "marginAbove", "marginBelow"],
+        "paragraphfield" => &["label", "instructions", "required", "readOnly", "disabled", "value", "validations", "saveInto", "refreshAfter", "labelPosition", "validationGroup", "requiredMessage", "height", "placeholder", "helpTooltip", "showWhen", "accessibilityText", "characterLimit", "showCharacterCount", "marginAbove", "marginBelow"],
+        "checkboxfield" => &["label", "instructions", "required", "disabled", "choiceLabels", "choiceValues", "value", "validations", "saveInto", "validationGroup", "requiredMessage", "align", "labelPosition", "helpTooltip", "choiceLayout", "accessibilityText", "showWhen", "choiceStyle", "spacing", "data", "sort", "marginAbove", "marginBelow", "choicePosition"],
+        "radiobuttonfield" => &["label", "instructions", "required", "disabled", "choiceLabels", "choiceValues", "value", "validations", "saveInto", "validationGroup", "requiredMessage", "labelPosition", "choiceLayout", "helpTooltip", "accessibilityText", "showWhen", "choiceStyle", "spacing", "data", "sort", "marginAbove", "marginBelow", "choicePosition"],
+        "boxlayout" => &["label", "contents", "style", "showWhen", "isCollapsible", "isInitiallyCollapsed", "marginBelow", "accessibilityText", "padding", "shape", "marginAbove", "showBorder", "showShadow", "labelSize", "labelHeadingTag", "borderWeight", "borderColor", "labelFontWeight"],
+        "encryptedtextfield" => &["label", "instructions", "required", "readOnly", "disabled", "value", "saveInto", "refreshAfter", "validationGroup", "requiredMessage", "align", "labelPosition", "placeholder", "helpTooltip", "masked", "accessibilityText", "showWhen", "inputPurpose", "marginAbove", "marginBelow"],
         "kpifield" => &["data", "primaryMeasure", "primaryText", "icon", "helpTooltip", "align", "accessibilityText", "tooltip", "showWhen", "secondaryMeasure", "trend", "trendFormat", "trendIcon", "trendColor", "secondaryText", "iconColor", "primaryTextColor", "primaryMeasureColor", "secondaryTextColor", "iconStyle", "template", "refreshAlways", "refreshInterval", "refreshOnReferencedVarChange", "refreshOnVarChange", "refreshAfter", "size", "primaryTextStyle", "loadDataAsync"],
         "tablayout" => &["tabs", "showWhen", "marginAbove", "marginBelow", "highlightColor", "contentsPadding", "selectedTab", "selectedTabSaveInto"],
         "tabitem" => &["label", "icon", "contents", "showWhen", "validations", "validationGroup", "loadBehavior", "id"],
         "areachartconfig" | "linechartconfig" | "barchartconfig" | "columnchartconfig" => &["primaryGrouping", "secondaryGrouping", "measures", "sort", "dataLimit", "link", "showIntervalsWithNoData"],
-        "gridlayout" => &["label", "instructions", "headerCells", "columnConfigs", "rows", "validations", "validationGroup", "selectable", "selectionDisabled", "selectionRequired", "selectionValue", "selectionSaveInto", "addRowLink", "totalCount", "emptyGridMessage", "helpTooltip", "labelPosition", "showWhen", "shadeAlternateRows", "spacing", "height", "borderStyle", "selectionStyle", "rowHeader"],
+        "gridlayout" => &["label", "instructions", "headerCells", "columnConfigs", "rows", "validations", "validationGroup", "selectable", "selectionDisabled", "selectionRequired", "selectionValue", "selectionSaveInto", "addRowLink", "totalCount", "emptyGridMessage", "helpTooltip", "labelPosition", "showWhen", "shadeAlternateRows", "spacing", "height", "borderStyle", "selectionStyle", "rowHeader", "accessibilityText", "allowRowReordering", "rowOrderTooltip", "rowOrderData", "rowOrderField"],
         "gridrowlayout" => &["contents", "id", "selectionDisabled", "showWhen"],
         "recordlink" => &["label", "recordType", "identifier", "dashboard", "showWhen", "openLinkIn", "targetLocation"],
         "recordfilterdaterange" => &["name", "field", "defaultFrom", "defaultTo", "isVisible"],
@@ -335,7 +353,7 @@ fn positional(name: &str) -> &'static [&'static str] {
         "userbrowserfieldcolumns" | "userandgroupbrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "rootGroup", "pathValue", "pathSaveInto", "selectionValue", "selectionSaveInto", "readOnly", "height", "accessibilityText", "showWhen"],
         "groupbrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "rootGroup", "pathValue", "pathSaveInto", "selectionValue", "selectionSaveInto", "readOnly", "height", "hideUsers", "accessibilityText", "showWhen"],
         "orgchartfield" => &["label", "labelPosition", "instructions", "value", "saveInto", "showAllAncestors", "helpTooltip", "accessibilityText", "showWhen", "showTotalCounts"],
-        "piechartfield" => &["label", "instructions", "series", "showDataLabels", "showTooltips", "showAsPercentage", "labelPosition", "helpTooltip", "accessibilityText", "showWhen", "colorScheme", "style", "seriesLabelStyle", "height", "data", "config"],
+        "piechartfield" => &["label", "instructions", "series", "showDataLabels", "showTooltips", "showAsPercentage", "labelPosition", "helpTooltip", "accessibilityText", "showWhen", "colorScheme", "style", "seriesLabelStyle", "height", "data", "config", "refreshAlways", "refreshAfter", "refreshInterval", "refreshOnReferencedVarChange", "refreshOnVarChange", "allowImageDownload", "loadDataAsync", "allowLegendFiltering"],
         "scatterchartfield" => &["data", "label", "instructions", "xAxisTitle", "yAxisTitle", "xAxisMin", "xAxisMax", "yAxisMin", "yAxisMax", "referenceLines", "showDataLabels", "showLegend", "showTooltips"],
         "chartreferenceline" => &["label", "value", "showWhen", "color", "style"],
         "richtextitem" => &["text", "style", "size", "color", "link"],
@@ -398,7 +416,7 @@ fn positional(name: &str) -> &'static [&'static str] {
         "cardchoicefield" => &["label", "labelPosition", "instructions", "helpTooltip", "data", "sort", "cardTemplate", "value", "saveInto", "maxSelections", "align", "showShadow", "required", "requiredMessage", "disabled", "validations", "validationGroup", "showWhen", "accessibilityText", "spacing", "marginAbove", "marginBelow"],
         "cardtemplatetile" | "cardtemplatebartextstacked" | "cardtemplatebartextjustified" => &["id", "primaryText", "secondaryText", "icon", "iconColor", "iconAltText", "tooltip", "showWhen"],
         "timedisplayfield" => &["label", "instructions", "value", "labelPosition", "helpTooltip", "accessibilityText", "showWhen"],
-        "textfield" => &["label", "instructions", "required", "readOnly", "disabled", "value", "validations", "saveInto"],
+        "textfield" => &["label", "instructions", "required", "readOnly", "disabled", "value", "validations", "saveInto", "refreshAfter", "validationGroup", "requiredMessage", "align", "labelPosition", "placeholder", "helpTooltip", "masked", "accessibilityText", "showWhen", "inputPurpose", "characterLimit", "showCharacterCount", "marginAbove", "marginBelow"],
         _ => &["label"],
     }
 }
@@ -1598,10 +1616,62 @@ impl<'h> Ctx<'h> {
             }
             Ok(Value::list(out))
         };
-        let serie = |label: Value, data: Vec<Value>, links: Value| Value::map([("label".to_string(), label), ("data".to_string(), Value::list(data)), ("links".to_string(), links)].into_iter().filter(|(k, v)| k != "links" || !v.is_null()).collect());
-        let series: Vec<Value> = if pie { cats.iter().map(|c| Ok(serie(show(&groups[0], c)?, vec![at(c, None, 0)], links(vec![(c, None, None)])?))).collect::<Result<_>>()? }
-            else if let Some(g) = groups.get(1) { distinct("g1").iter().map(|s| Ok(serie(show(g, s)?, cats.iter().map(|c| at(c, Some(s), 0)).collect(), links(cats.iter().map(|c| (c, Some(s), None)).collect())?))).collect::<Result<_>>()? }
-            else { measures.iter().enumerate().map(|(i, m)| Ok(serie(m.field("label").filter(|l| !l.is_null()).cloned().unwrap_or_else(|| Value::text(m.field("function").map(|v| v.to_text()).unwrap_or_default())), cats.iter().map(|c| at(c, None, i)).collect(), links(cats.iter().map(|c| (c, None, Some(i))).collect())?))).collect::<Result<_>>()? };
+        // Keep raw points for geometry and fv!selection. A shared axis uses the first measure.
+        let kind = f.get("#t").map(Value::to_text).unwrap_or_default();
+        let stacking = f.get("stacking").map(Value::to_text).unwrap_or_else(|| if kind == "areaChartField" { "NORMAL" } else { "NONE" }.into());
+        let axis = !pie && measures[0].field("formatValue").is_some() && (stacking != "PERCENT_TO_TOTAL" || kind == "lineChartField")
+            && f.get("yAxisStyle").is_none_or(|v| v.to_text() != "NONE");
+        let mut bounds = vec![(0.0_f64, 0.0_f64); if axis { cats.len() } else { 0 }];
+        let mut series = vec![];
+        let mut push = |measure: &Value, label: Value, data: Vec<Value>, links: Value| -> Result<()> {
+            for (v, (low, high)) in data.iter().zip(&mut bounds) {
+                let x = v.num().unwrap_or_default();
+                if stacking == "NORMAL" && kind != "lineChartField" {
+                    *low += x.min(0.);
+                    *high += x.max(0.);
+                } else {
+                    *low = low.min(x);
+                    *high = high.max(x);
+                }
+            }
+            let mut fields = Fields::new();
+            fields.insert("label".into(), label);
+            if measure.field("formatValue").is_some() {
+                let display = data.iter().map(|v| if v.is_null() { Ok(Value::Null) } else { show(measure, v) }).collect::<Result<_>>()?;
+                fields.insert("display".into(), Value::list(display));
+            }
+            fields.insert("data".into(), Value::list(data));
+            if !links.is_null() { fields.insert("links".into(), links); }
+            series.push(Value::map(fields));
+            Ok(())
+        };
+        if pie {
+            for c in &cats { push(&measures[0], show(&groups[0], c)?, vec![at(c, None, 0)], links(vec![(c, None, None)])?)?; }
+        } else if let Some(g) = groups.get(1) {
+            for s in distinct("g1") {
+                push(&measures[0], show(g, &s)?, cats.iter().map(|c| at(c, Some(&s), 0)).collect(), links(cats.iter().map(|c| (c, Some(&s), None)).collect())?)?;
+            }
+        } else {
+            for (i, m) in measures.iter().enumerate() {
+                let label = m.field("label").filter(|l| !l.is_null()).cloned().unwrap_or_else(|| Value::text(m.field("function").map(Value::to_text).unwrap_or_default()));
+                push(m, label, cats.iter().map(|c| at(c, None, i)).collect(), links(cats.iter().map(|c| (c, None, Some(i))).collect())?)?;
+            }
+        }
+        if axis && !bounds.is_empty() {
+            // Select ticks here so custom expressions can run in the same environment as the points.
+            let (min, max) = bounds.into_iter().fold((0.0_f64, 0.0_f64), |(a, b), (x, y)| (a.min(x), b.max(y)));
+            let target = if max == min { 0.2 } else { max / 5. - min / 5. };
+            let unit = 10_f64.powf(target.log10().floor());
+            let mut step = [1., 2., 5., 10.].map(|n| n * unit).into_iter().find(|n| *n >= target).unwrap_or(1.);
+            if !f.get("allowDecimalAxisLabels").is_some_and(Value::truthy) { step = step.max(1.); }
+            if step.is_finite() && step > 0. {
+                let lo = (min / step + 1e-10).floor() as i32;
+                let hi = ((max / step - 1e-10).ceil() as i32).max(i32::from(lo == 0));
+                let labels = (lo..=hi).map(|n| show(&measures[0], &Value::Dec(n as f64 * step))).collect::<Result<_>>()?;
+                f.insert("tickStep".into(), Value::Dec(step));
+                f.insert("tickDisplay".into(), Value::list(labels));
+            }
+        }
         f.insert("categories".into(), Value::list(cats.iter().map(|c| show(&groups[0], c)).collect::<Result<_>>()?));
         f.insert("series".into(), Value::list(series));
         Ok(())
@@ -2252,6 +2322,49 @@ mod grid_tests {
         assert!(!auto.field("trendPercent").unwrap().truthy());
         let hidden = ctx.run(r#"a!kpiField(primaryMeasure:7,secondaryMeasure:3,trend:"NONE",trendIcon:1/0)"#, &Env::root()).unwrap();
         assert!(hidden.field("trendValue").is_none() && hidden.field("trendIcon").is_none());
+    }
+
+    #[test]
+    fn positional_display_settings() {
+        let ctx = Ctx::new(&NullHost);
+        for (expr, key, value) in [
+            (r#"a!buttonWidget("Go","SOLID")"#, "style", "SOLID"),
+            (r#"a!sectionLayout("Tools", "Inside")"#, "contents", "Inside"),
+            (r#"a!richTextDisplayField("Help","ABOVE","","END","Hello")"#, "value", "Hello"),
+            (r#"a!pickerFieldRecords("Bin","ABOVE","Choose","Tip","Find a bin")"#, "placeholder", "Find a bin"),
+            (r#"a!pickerFieldFolders("Where","ABOVE","Pick")"#, "instructions", "Pick"),
+            (r#"a!integerField("Total","",false,false,false,8)"#, "value", "8"),
+            (r#"a!pickerFieldUsers("Owner","Choose one")"#, "instructions", "Choose one"),
+            (r#"a!gridField("List","ABOVE","","Tip","Empty",{}, {})"#, "emptyGridMessage", "Empty"),
+        ] {
+            assert_eq!(ctx.run(expr, &Env::root()).unwrap().field(key).unwrap().to_text(), value);
+        }
+    }
+
+    #[test]
+    fn chart_formats_values_without_changing_points() {
+        let ctx = Ctx::new(&Records);
+        for kind in ["line", "column", "bar", "area", "pie"] {
+            let source = format!(r#"a!{kind}ChartField(data:a!map(filters:a!map(g0:"Tin",m0:12)),config:a!{kind}ChartConfig(primaryGrouping:a!grouping(field:"bin"),measures:a!measure(function:"SUM",field:"cost",formatValue:fv!value & " kg")))"#);
+            let chart = ctx.run(&source, &Env::root()).unwrap();
+            let series = &chart.field("series").unwrap().items()[0];
+            assert_eq!(series.field("data").unwrap().items()[0].int(), Some(12));
+            assert_eq!(series.field("display").unwrap().items()[0].to_text(), "12 kg");
+            if kind != "pie" { assert_eq!(chart.field("tickDisplay").unwrap().items()[1].to_text(), "5 kg"); }
+        }
+    }
+
+    #[test]
+    fn stacked_axis_uses_the_sum_and_points_keep_their_own_formats() {
+        let ctx = Ctx::new(&Records);
+        let chart = ctx.run(r#"a!areaChartField(data:a!map(filters:a!map(g0:"Tin",m0:6,m1:8)),
+            config:a!areaChartConfig(primaryGrouping:a!grouping(field:"bin"),measures:{
+                a!measure(function:"SUM",field:"first",formatValue:fv!value & " m"),
+                a!measure(function:"SUM",field:"second",formatValue:"DECIMAL")}))"#, &Env::root()).unwrap();
+        assert_eq!(chart.field("tickDisplay").unwrap().items().last().unwrap().to_text(), "15 m");
+        let series = chart.field("series").unwrap().items();
+        assert_eq!(series[0].field("display").unwrap().items()[0].to_text(), "6 m");
+        assert_eq!(series[1].field("display").unwrap().items()[0].to_text(), "DECIMAL");
     }
 
     #[test]

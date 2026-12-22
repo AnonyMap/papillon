@@ -304,12 +304,32 @@ function upload(v, cx) {
       actions.includes('PREVIEW') && h('button', { type: 'button', class: 'linkish', disabled: v.disabled,
         onclick: () => dialog(label, viewer({ document: d, height: 'EXTRA_TALL', hideDownload: !download }, cx), [], 'big') }, 'Preview')];
   };
-  const names = h('ul', { class: 'files' }, cur.map((d, i) => h('li', { title: v.fileDescriptions?.[i] }, icon('file'), file(d),
+  const names = h('ul', { class: 'files', style: cur.length && v.showBorder !== false ? { border: '1px solid var(--line)', padding: '8px' } : null }, cur.map((d, i) => h('li', { title: v.fileDescriptions?.[i] }, icon('file'), file(d),
     !v.readOnly && !v.disabled && (!cx.go?.portalPage || cx.go.upload) && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + (d.label || 'file'), title: 'Remove', onclick: () => change(v, cx, cur.filter(x => x !== d).map(x => x.id)) }, icon('times')))));
   if (v.readOnly || cx.go?.portalPage && !cx.go.upload) return wrap(v, cx, names);
-  const e = h('input', { type: 'file', 'aria-label': text(v.label) || 'Upload', accept: cx.go?.portalPage ? '.pdf,.png,.jpg,.jpeg' : null, multiple: v.maxSelections !== 1, disabled: v.disabled, onchange: async () => { const f = new FormData(); for (const x of e.files) f.append('file', x); try { const r = cx.go?.portalPage ? await cx.go.upload(f) : await api('POST', 'documents', f); change(v, cx, [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)]); } catch (x) { toast(x.message, true); } } });
-  return wrap(v, cx, h('div', {}, names, h('div', { class: 'btn-row' }, fileButton(v, 'Upload', null, e),
-    !cur.length && v.placeholder && h('span', { class: 'muted' }, text(v.placeholder)))));
+  const expanded = v.dropZoneStyle === 'EXPANDED';
+  const e = h('input', { type: 'file', 'aria-label': text(v.label) || 'Upload', accept: cx.go?.portalPage ? '.pdf,.png,.jpg,.jpeg' : null, multiple: v.maxSelections !== 1, disabled: v.disabled, onchange: () => send([...e.files]) });
+  async function send(files) {
+    if (!files.length || e.disabled || cx.design) return;
+    if (v.maxSelections > 0 && files.length + (v.maxSelections === 1 ? 0 : cur.length) > v.maxSelections) {
+      toast('Choose at most ' + v.maxSelections + ' files in total', true);
+      e.value = '';
+      return;
+    }
+    const f = new FormData();
+    for (const x of files) f.append('file', x);
+    e.disabled = true;
+    try {
+      const r = cx.go?.portalPage ? await cx.go.upload(f) : await api('POST', 'documents', f);
+      change(v, cx, [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)]);
+    } catch (x) { toast(x.message, true); }
+    finally { e.disabled = !!v.disabled; e.value = ''; }
+  }
+  const zone = h('div', { class: 'btn-row', style: expanded ? { padding: '32px 12px', border: '1px dashed var(--muted)', justifyContent: 'center' } : null,
+    ondragover: event => event.preventDefault(), ondrop: event => { event.preventDefault(); send([...event.dataTransfer.files]); } },
+    fileButton(v, 'Upload', null, e), !v.disabled && expanded && h('span', { class: 'muted' }, 'or drop files here'),
+    !cur.length && v.placeholder && h('span', { class: 'muted' }, text(v.placeholder)));
+  return wrap(v, cx, h('div', {}, names, zone));
 }
 // A ring filled to the percentage. The middle shows the percentage, a fraction, an icon or text.
 function gauge(v, cx) {
@@ -349,13 +369,14 @@ function picker(v, cx) {
   if (v.readOnly) return readonly(v, cx, cur.length ? cur.flatMap((c, i) => [i ? ', ' : '', link(c, i)]) : null);
   const without = i => named ? { keep: cur.map((_, n) => n).filter(n => n !== i) } : cur.filter((_, n) => n !== i).map(({ $obj, id }) => ({ $obj, id }));
   const max = Number(v.maxSelections) || Infinity, full = max > 1 && cur.length >= max;
-  const pop = h('ul', { class: 'pop', hidden: true });
+  const pop = h('ul', { class: 'pop', hidden: true, id: uid() });
   let seq = 0;
   const add = (x, at, q, page) => change(v, cx, named ? { keep: max === 1 ? [] : cur.map((_, n) => n), add: { q, at, page, label: x.label } } : [...(max === 1 ? [] : cur), x].map(({ $obj, id }) => ({ $obj, id })));
-  const e = h('input', { type: 'text', 'data-live': '1', autocomplete: 'off', placeholder: text(v.placeholder) || (named ? 'Type to search' : 'Type a name'), disabled: v.disabled || full, oninput: () => search(0) });
+  const e = h('input', { type: 'text', 'data-live': '1', autocomplete: 'off', placeholder: text(v.placeholder) || (named ? 'Type to search' : 'Type a name'), disabled: v.disabled || full, 'aria-controls': pop.id, 'aria-expanded': 'false', oninput: () => search(0) });
+  const hide = () => { seq++; pop.hidden = true; e.setAttribute('aria-expanded', 'false'); };
   async function search(page) {
     const n = ++seq, q = e.value.trim();
-    pop.hidden = true;
+    pop.hidden = true; e.setAttribute('aria-expanded', 'false');
     if (!q || !cx.ask) return;
     const result = await cx.ask(v['#id'], q, page);
     if (n !== seq || !result) return;
@@ -365,9 +386,16 @@ function picker(v, cx) {
       r.length ? r.map(([x, at]) => h('li', {}, h('button', { type: 'button', onclick: () => add(x, at, q, page) }, x.$obj && icon({ group: 'users', user: 'user', folder: 'folder' }[x.$obj] || 'file'), x.label))) : h('li', { class: 'muted' }, 'No matches'),
       result.more && step('Next suggestions', page + 1));
     pop.scrollTop = 0;
-    pop.hidden = false;
+    pop.hidden = false; e.setAttribute('aria-expanded', 'true');
   }
-  const box = h('div', { class: 'picker' }, cur.map((c, i) => h('span', { class: 'chip' }, link(c, i), !v.disabled && h('button', { type: 'button', 'aria-label': 'Remove ' + label(c, i), onclick: () => change(v, cx, without(i)) }, icon('times')))), e, pop);
+  const box = h('div', { class: 'picker', onfocusout: event => { if (event.relatedTarget && !box.contains(event.relatedTarget)) hide(); }, onkeydown: event => {
+    if (event.key === 'Escape' && (!pop.hidden || e.value)) { event.preventDefault(); event.stopPropagation(); hide(); e.value = ''; e.focus(); return; }
+    if (pop.hidden || !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    const choices = [e, ...pop.querySelectorAll('button')], i = choices.indexOf(event.target);
+    if (i < 0) return;
+    event.preventDefault();
+    choices[(i + choices.length + (event.key === 'ArrowDown' ? 1 : -1)) % choices.length].focus();
+  } }, cur.map((c, i) => h('span', { class: 'chip' }, link(c, i), !v.disabled && h('button', { type: 'button', 'aria-label': 'Remove ' + label(c, i), onclick: () => change(v, cx, without(i)) }, icon('times')))), e, pop);
   return wrap(v, cx, box);
 }
 function cards(v, cx) {
@@ -400,7 +428,10 @@ function confirmed(v, cx) {
 function button(v, cx) {
   const st = (v.style || 'OUTLINE').toUpperCase(), c = v.color && color(v.color);
   const id = v['#id'];
-  const el = h('button', { type: 'button', class: `btn ${({ SOLID: 'primary', PRIMARY: 'primary', LINK: 'ghost', GHOST: '', DESTRUCTIVE: 'danger' })[st] ?? ''} ${v.color === 'NEGATIVE' ? 'danger' : ''} ${v.width === 'FILL' ? 'wide' : ''}`, style: c && v.color !== 'NEGATIVE' && st === 'SOLID' ? { background: c, borderColor: c, color: on(c) } : null, disabled: v.disabled, title: v.tooltip,
+  const el = h('button', { type: 'button', class: `btn ${({ SOLID: 'primary', PRIMARY: 'primary', LINK: 'ghost', GHOST: '', DESTRUCTIVE: 'danger' })[st] ?? ''} ${v.color === 'NEGATIVE' ? 'danger' : ''} ${v.width === 'FILL' ? 'wide' : ''}`, style: {
+      ...({ SMALL: { minHeight: '30px', fontSize: '.9rem', padding: '3px 10px' }, LARGE: { minHeight: '48px', fontSize: '1.1rem', padding: '10px 20px' } })[v.size],
+      ...c && v.color !== 'NEGATIVE' && (st === 'SOLID' ? { background: c, borderColor: c, color: on(c) } : { color: c, borderColor: st === 'OUTLINE' ? c : null })
+    }, disabled: v.disabled, title: v.tooltip,
     onclick: async () => {
       if (!await confirmed(v, cx)) return;
       const body = { value: null, submit: !!v.submit, validate: v.validate };
@@ -664,8 +695,10 @@ function gridCell(v, i, content, style) {
 function grid(v, cx) {
   const cols = list(v.columns), cells = v.rows?.cells || [], id = v['#id'], size = v.batch > 0 ? v.batch : cells.length, from = v.startIndex || 1, total = v.totalCount ?? cells.length;
   const sort = list(v.sort)[0], op = g => cx.send(id, { grid: g });
-  const widths = { ICON: '3rem', NARROW: '7rem', NARROW_PLUS: '10rem', MEDIUM: '14rem', WIDE: '22rem', '1X': '8rem', '2X': '16rem', '3X': '24rem' };
-  const al = c => ({ width: widths[c.width], textAlign: { END: 'right', CENTER: 'center', RIGHT: 'right' }[c.align] });
+  const widths = { ICON: '3rem', ICON_PLUS: '5rem', NARROW: '7rem', NARROW_PLUS: '10rem', MEDIUM: '14rem', MEDIUM_PLUS: '18rem', WIDE: '22rem' };
+  const units = c => /^(10|[1-9])X$/.test(c.width) ? parseInt(c.width, 10) : 0;
+  const sum = cols.reduce((n, c) => n + (units(c) || 1), 0);
+  const al = c => ({ padding: v.spacing === 'DENSE' ? '4px 8px' : null, border: v.borderStyle === 'STANDARD' ? '1px solid var(--line)' : null, width: units(c) ? 100 * units(c) / sum + '%' : widths[c.width], textAlign: { END: 'right', CENTER: 'center', RIGHT: 'right' }[c.align] });
   // Several clicks can precede the first reply. Include pending choices, even
   // across an intermediate redraw, without dropping picks on other pages.
   const selection = () => cx.picks?.get(id) ?? list(v.selectionValue);
@@ -674,7 +707,7 @@ function grid(v, cx) {
     const next = v.selectionStyle === 'ROW_HIGHLIGHT' || v.maxSelections === 1 ? (yes ? [k] : []) : yes ? [...selection(), k] : selection().filter(p => !same(p, k));
     cx.send(id, { value: next }, true);
   };
-  const height = { SHORT: '12rem', MEDIUM: '20rem', TALL: '30rem', EXTRA_SHORT: '8rem', EXTRA_TALL: '40rem' }[v.height];
+  const height = { SHORT_PLUS: '16rem', MEDIUM_PLUS: '25rem', TALL_PLUS: '35rem', SHORT: '12rem', MEDIUM: '20rem', TALL: '30rem', EXTRA_SHORT: '8rem', EXTRA_TALL: '40rem' }[v.height];
   const count = v.selectable && v.showSelectionCount && h('span', { class: 'muted', role: 'status' }, picked.length + ' selected');
   const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: picked.some(p => same(p, k)), disabled: !!v.disabledRows?.[n], onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return gridCell(v, i, render(cell ? x.value : x, cx), { ...al(c), background: bg || null, color: bg ? on(bg) : null }); })); });
   // Enter can fire both change and submit before the grid redraws.
@@ -695,10 +728,12 @@ function grid(v, cx) {
     if (!f.multiple) return select([['', `${name}: All`], ...opts.map(o => [o.id, text(o.label)])], sel[0] || '', { 'aria-label': name, class: sel.length ? 'on' : '', onchange: e => choose(f.id, e.target.value ? [e.target.value] : []) });
     return h('details', { class: 'uf' + (sel.length ? ' on' : '') }, h('summary', {}, sel.length ? `${name} (${sel.length})` : name), h('div', { class: 'uf-pop' }, opts.length ? opts.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: sel.includes(o.id), onchange: e => choose(f.id, e.target.checked ? [...(current()[f.id] ?? []), o.id] : (current()[f.id] ?? []).filter(x => x !== o.id)) }), text(o.label))) : h('p', { class: 'muted' }, 'No choices'), sel.length > 0 && h('button', { type: 'button', class: 'linkish', onclick: () => choose(f.id, []) }, 'Clear')));
   }), fl.some(set) && h('button', { type: 'button', class: 'linkish', onclick: () => op({ filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
-  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), v.recordActions && actions({ actions: v.recordActions, openActionsIn: v.openActionsIn }, cx), search, refresh, download, count), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
-    h('div', { style: { height }, class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: v.shadeAlternateRows ? 'table shaded' : 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label), helpTip(c)); }))),
+  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label), helpTip(v)), v.recordActions && actions({ actions: v.recordActions, display: v.actionsDisplay, style: v.actionsStyle, openActionsIn: v.openActionsIn }, cx), search, refresh, download, count), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
+    h('div', { style: { height, border: v.borderStyle === 'LIGHT_WITH_OUTER_BORDERS' ? '1px solid var(--line)' : null }, class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: v.shadeAlternateRows ? 'table shaded' : 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label), helpTip(c), c.accessibilityText && h('span', { class: 'sr' }, text(c.accessibilityText))); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
-    notices(v, cx), total > size && h('div', { class: 'pager' }, `${from}–${Math.min(from + size - 1, total)} of ${total}`, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right'))));
+    notices(v, cx), total > size && h('div', { class: 'pager' }, `${from}–${Math.min(from + size - 1, total)}` + (v.pagingControls === 'STANDARD' ? '' : ' of ' + total),
+      v.pagingControls === 'ROW_COUNT' && h('button', { type: 'button', class: 'btn small', disabled: from <= 1, onclick: () => op({ start: 1 }) }, 'First'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right')),
+      v.pagingControls === 'ROW_COUNT' && h('button', { type: 'button', class: 'btn small', disabled: from + size > total, onclick: () => op({ start: Math.floor((total - 1) / size) * size + 1 }) }, 'Last')));
 }
 function gridLayout(v, cx) {
   const heads = list(v.headerCells);
@@ -831,7 +866,7 @@ function kpi(v, cx) {
 }
 function chart(v, cx) {
   const kind = v['#t'].replace('ChartField', ''), num = x => +plain(x) || 0;
-  const series = kind === 'pie' ? visibleItems(v.series) : visibleItems(v.series).map(s => ({ label: text(s.label), data: list(s.data).map(x => x == null || x === '' ? null : num(x)), color: color(s.color), links: list(s.links) }));
+  const series = kind === 'pie' ? visibleItems(v.series) : visibleItems(v.series).map(s => ({ label: text(s.label), display: s.display, data: list(s.data).map(x => x == null || x === '' ? null : num(x)), color: color(s.color), links: list(s.links) }));
   // A point with a link works like any other link, with the mouse or the keyboard
   const linked = series.some(s => list(s.links).some(Boolean));
   const point = (l, name, mark) => { if (!l) return mark; const go = () => anchor(l, cx, name).click(); return h('g', { class: 'point', role: 'link', tabindex: 0, 'aria-label': name, onclick: go, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); go(); } } }, mark); };
@@ -842,13 +877,14 @@ function chart(v, cx) {
   const palette = custom.length ? custom : rainforest ? RAINFOREST : SERIES;
   const cats = list(v.categories).map(text), hue = (c, i) => c || palette[i % palette.length];
   const W = 560, H = 240, L = 46, B = 34;
-  let g = [], key = series.map((s, i) => [text(s.label), hue(s.color && color(s.color) || s.color, i)]);
+  let g = [], pieRows, key = series.map((s, i) => [text(s.label), hue(s.color && color(s.color) || s.color, i)]);
   const labels = v.seriesLabelStyle || 'LEGEND';
   if (kind === 'pie') {
     const vals = series.map(s => Math.max(0, num(list(s.data)[0]))), sum = vals.reduce((a, b) => a + b, 0);
     const donut = text(v.style).toUpperCase() === 'DONUT';
-    const display = x => v.showAsPercentage ? (sum ? 100 * x / sum : 0).toLocaleString(undefined, { maximumFractionDigits: 2 }) + '%' : x.toLocaleString();
-    key = series.map((s, i) => [`${text(s.label)}: ${display(vals[i])}`, hue(color(s.color), i)]);
+    const display = (x, i) => v.showAsPercentage ? (sum ? 100 * x / sum : 0).toLocaleString(undefined, { maximumFractionDigits: 2 }) + '%' : series[i].display?.[0] != null ? kpiNumber(x, text(series[i].display[0])) : x.toLocaleString();
+    pieRows = series.map((s, i) => [text(s.label), display(vals[i], i)]);
+    key = pieRows.map((row, i) => [row.join(': '), hue(color(series[i].color), i)]);
     let a = -Math.PI / 2;
     g = vals.map((x, i) => {
       if (!x) return null;
@@ -862,11 +898,11 @@ function chart(v, cx) {
         : h('path', { d: `M${p(a, 100)}A100 100 0 ${large} 1 ${p(b, 100)}${inner}Z`, fill, stroke: 'var(--card)', 'stroke-width': 2 });
       if (v.showTooltips !== false) {
         const title = document.createElementNS(mark.namespaceURI, 'title');
-        title.textContent = `${text(series[i].label)}\n${display(x)}`; mark.append(title);
+        title.textContent = `${text(series[i].label)}\n${display(x, i)}`; mark.append(title);
       }
       a = b;
       const radius = donut ? 76 : 62;
-      const caption = [labels === 'ON_CHART' && text(series[i].label), v.showDataLabels && display(x)].filter(Boolean).join(' ');
+      const caption = [labels === 'ON_CHART' && text(series[i].label), v.showDataLabels && display(x, i)].filter(Boolean).join(' ');
       const label = caption && h('text', { x: 120 + radius * Math.cos(mid), y: 120 + radius * Math.sin(mid), 'text-anchor': 'middle', 'dominant-baseline': 'middle', style: { fill: on(fill), pointerEvents: 'none' } }, caption);
       return point(list(series[i].links)[0], name, [mark, label]);
     });
@@ -887,17 +923,18 @@ function chart(v, cx) {
       });
     }
     const target = max / 5 - min / 5 || .2, unit = 10 ** Math.floor(Math.log10(target));
-    const step = Math.max(v.allowDecimalAxisLabels ? 0 : 1, [1, 2, 5, 10].map(m => m * unit).find(m => m >= target) || 1);
+    const step = num(v.tickStep) || Math.max(v.allowDecimalAxisLabels ? 0 : 1, [1, 2, 5, 10].map(m => m * unit).find(m => m >= target) || 1);
     const lo = Math.floor(min / step + 1e-10), hi = Math.ceil(max / step - 1e-10) || (lo ? 0 : 1);
-    const left = bar ? 130 : L, span = bar ? W - left - 16 : H - B - 8, band = (bar ? H - B - 8 : W - left - 8) / n;
+    const left = bar ? 130 : v.tickDisplay ? 100 : L, span = bar ? W - left - 16 : H - B - 8, band = (bar ? H - B - 8 : W - left - 8) / n;
     const at = d => (bar ? left : H - B) + (bar ? 1 : -1) * span * (d / step - lo) / (hi - lo);
     const center = i => (bar ? 8 : left) + (i + .5) * band;
     const fmt = x => x.toLocaleString(undefined, { maximumSignificantDigits: 5 }) + (percent ? '%' : '');
     const tick = x => Math.abs(x) >= 10000 ? x.toLocaleString(undefined, { notation: 'compact' }) : fmt(x);
+    const axis = t => !percent && v.tickDisplay?.[t - lo] != null ? kpiNumber(t * step, text(v.tickDisplay[t - lo])) : tick(t * step);
     if (v.yAxisStyle !== 'NONE') for (let t = lo; t <= hi; t++) {
       const a = at(t * step);
       if (v.yAxisStyle !== 'MINIMAL' || !t) g.push(h('line', { class: 'axis', ...(bar ? { x1: a, x2: a, y1: 8, y2: H - B } : { x1: left, x2: W - 8, y1: a, y2: a }) }));
-      g.push(h('text', bar ? { x: a, y: H - 8, 'text-anchor': 'middle' } : { x: left - 6, y: a + 4, 'text-anchor': 'end' }, tick(t * step)));
+      g.push(h('text', bar ? { x: a, y: H - 8, 'text-anchor': 'middle' } : { x: left - 6, y: a + 4, 'text-anchor': 'end' }, axis(t)));
     }
     if (v.xAxisStyle !== 'NONE') cats.forEach((c, i) => {
       const len = bar ? 18 : Math.max(2, Math.floor(band / 7));
@@ -923,17 +960,29 @@ function chart(v, cx) {
         const mark = bar ? h('rect', { x: start, y: offset, width: size, height: width, fill })
           : kind === 'column' ? h('rect', { x: offset, y: start, width, height: size, fill })
           : h('circle', { cx: center(i), cy: at(end), r: 3.5, fill });
-        const name = `${s.label}, ${cats[i] ?? i + 1}: ${fmt(value)}`;
+        p.display = !percent && s.display?.[i] != null ? kpiNumber(value, text(s.display[i])) : fmt(value);
+        const name = `${s.label}, ${cats[i] ?? i + 1}: ${p.display}`;
+        let caption;
+        if (v.showDataLabels) {
+          const x = bar ? (at(base) + at(end)) / 2 : kind === 'column' ? offset + width / 2 : center(i);
+          const y = bar ? offset + width / 2 + 4 : Math.max(13, at(end) - 6);
+          caption = h('text', { x, y, 'text-anchor': 'middle', style: { pointerEvents: 'none', fill: bar ? on(fill) : null } }, p.display);
+        }
         if (v.showTooltips !== false) {
           const title = document.createElementNS(mark.namespaceURI, 'title');
           title.textContent = name; mark.append(title);
         }
         g.push(point(s.links[i], name, mark));
+        if (caption) g.push(caption);
       }
     });
   }
-  const says = kind === 'pie' ? key.map(k => k[0]).join('; ') : series.map(s => `${s.label}: ${cats.map((c, i) => `${c} ${s.points[i] ? (percent ? s.points[i].value.toFixed(2) + '%' : s.data[i]) : 'no data'}`).join(', ')}`).join('; ');
-  return wrap(v, cx, h('figure', { class: 'chart' }, h('svg', { viewBox: kind === 'pie' ? '0 0 240 240' : `0 0 ${W} ${H}`, class: kind, role: linked ? 'group' : 'img', 'aria-label': says }, g.flat(9).filter(Boolean)), (kind === 'pie' ? labels === 'LEGEND' : v.showLegend !== false && key.length > 1) && h('figcaption', {}, key.map(([l, c]) => h('span', {}, h('i', { style: { background: c } }), l)))));
+  const rows = kind === 'pie' ? pieRows : series.flatMap(s => s.points.map((p, i) => [s.label, cats[i] ?? i + 1, p?.display ?? 'no data']));
+  const says = kind === 'pie' ? key.map(k => k[0]).join('; ') : series.map(s => `${s.label}: ${s.points.map((p, i) => `${cats[i] ?? i + 1} ${p?.display ?? 'no data'}`).join(', ')}`).join('; ');
+  const table = h('table', { class: 'sr', 'aria-label': text(v.label) || 'Chart values' },
+    h('thead', {}, h('tr', {}, (kind === 'pie' ? ['Slice', 'Value'] : ['Series', 'Category', 'Value']).map(t => h('th', { scope: 'col' }, t)))),
+    h('tbody', {}, rows.map(row => h('tr', {}, row.map(t => h('td', {}, t))))));
+  return wrap(v, cx, h('figure', { class: 'chart' }, h('svg', { viewBox: kind === 'pie' ? '0 0 240 240' : `0 0 ${W} ${H}`, class: kind, role: linked ? 'group' : 'img', 'aria-label': says }, g.flat(9).filter(Boolean)), table, (kind === 'pie' ? labels === 'LEGEND' : v.showLegend !== false && key.length > 1) && h('figcaption', {}, key.map(([l, c]) => h('span', {}, h('i', { style: { background: c } }), l)))));
 }
 function tabs(v, cx) {
   const t = visibleItems(v.tabs), key = v['#id'], name = uid();
@@ -969,7 +1018,7 @@ function section(v, cx) {
   const line = `${THICK[v.dividerWeight] || '1px'} solid ${v.dividerColor && !['SECONDARY', 'STANDARD'].includes(v.dividerColor) && color(v.dividerColor) || 'var(--line)'}`, issues = notices(v, cx);
   // A folded section would hide the reason a form can't be submitted
   return h(fold ? 'details' : 'section', { class: 'section', open: fold && (!v.isInitiallyCollapsed || issues.length > 0), style: { borderTop: rule === 'ABOVE' ? line : null, paddingTop: rule === 'ABOVE' ? '12px' : null, borderBottom: rule === 'BELOW' ? line : null, paddingBottom: rule === 'BELOW' ? '12px' : null } },
-    v.label && h(fold ? 'summary' : tag, { class: 'section-title', style }, label), kids(v.contents, cx), issues);
+    v.label && h(fold ? 'summary' : tag, { class: 'section-title', style }, fold && v.labelHeadingTag ? h('span', { role: 'heading', 'aria-level': tag.slice(1) }, label) : label), kids(v.contents, cx), issues);
 }
 function wizard(v, cx) {
   const st = visibleItems(v.steps), key = v['#id'];
@@ -1016,7 +1065,7 @@ function columns(v, cx) {
   const side = v['#t'] === 'sideBySideLayout';
   const stack = list(v.stackWhen ?? (side ? 'NEVER' : 'PHONE')).filter(x => /^[A-Z_]+$/.test(x)).map(x => ' stack-' + x).join('');
   return h('div', { class: (side ? 'sbs' : 'cols responsive') + stack + (v.showDividers ? ' divided' : ''),
-    style: { gap: GAP[v.spacing], alignItems: { TOP: 'flex-start', MIDDLE: 'center', BOTTOM: 'flex-end' }[v.alignVertical] } }, kids(side ? v.items : v.columns, cx));
+    style: { gap: GAP[v.spacing ?? (side ? 'STANDARD' : '')], alignItems: { TOP: 'flex-start', MIDDLE: 'center', BOTTOM: 'flex-end' }[v.alignVertical] } }, kids(side ? v.items : v.columns, cx));
 }
 const SURFACES = {
   NONE: 'var(--card)', STANDARD: 'var(--soft)', TRANSPARENT: 'transparent', WHITE: '#ffffff',
@@ -1030,11 +1079,11 @@ function surface(name) {
 }
 function card(v, cx) {
   const edge = { TOP: 'borderTop', BOTTOM: 'borderBottom', START: 'borderInlineStart', END: 'borderInlineEnd' }[v.decorativeBarPosition];
-  const style = { ...surface(v.style || 'NONE'), padding: SPACE[v.padding], borderRadius: RADIUS[v.shape || 'SQUARED'],
+  const style = { ...surface(v.style || 'NONE'), padding: SPACE[v.padding ?? 'LESS'], borderRadius: RADIUS[v.shape || 'SQUARED'],
     border: v.showBorder === false ? 'none' : null, borderColor: v.borderColor === 'STANDARD' ? null : color(v.borderColor), borderWidth: v.showBorder === false ? null : THICK[v.borderWeight], height: HEIGHT[v.height], overflow: HEIGHT[v.height] && 'auto' };
   if (edge) style[edge] = '5px solid ' + (color(v.decorativeBarColor) || 'var(--accent)');
   const e = h('div', { title: text(v.tooltip) || null, class: 'card-l' + (v.link ? ' click' : '') + (v.showShadow ? ' shadow' : ''), style }, kids(v.contents, cx));
-  if (v.link) { const a = anchor(v.link, cx, text(v.link.label) || 'Open'); a.classList.add('cover'); e.append(a); }
+  if (v.link) { const a = anchor(v.link, cx, text(v.link.label || v.accessibilityText || v.tooltip) || 'Open'); a.classList.add('cover'); e.append(a); }
   return e;
 }
 function stamp(v, cx) {
@@ -1307,7 +1356,7 @@ const C = {
   dropdownField: dropdown, multipleDropdownField: dropdown, checkboxField: boxes, radioButtonField: radio, toggleField: toggle, booleanCheckboxField: toggle, cardChoiceField: cards, fileUploadField: upload, pickerField: picker,
   buttonLayout: (v, cx) => h('div', { class: 'buttons' }, h('div', {}, kids(v.secondaryButtons, cx)), h('div', {}, kids(v.primaryButtons, cx))), buttonArrayLayout: (v, cx) => h('div', { class: 'btn-row', style: { justifyContent: { END: 'flex-end', CENTER: 'center' }[v.align] } }, kids(v.buttons, cx)), buttonWidget: button, buttonWidgetSubmit: (v, cx) => button({ ...v, submit: true }, cx),
   linkField,
-  richTextDisplayField: (v, cx) => wrap(v, cx, h('div', { class: 'rich', style: { textAlign: { CENTER: 'center', RIGHT: 'right', END: 'right' }[v.align], whiteSpace: v.preventWrapping ? 'nowrap' : null } }, rich(v.value, cx))), richTextItem: (v, cx) => h('span', {}, rich(v, cx)), richTextIcon: (v, cx) => h('span', {}, rich(v, cx)), richTextHeader: (v, cx) => h('span', {}, rich(v, cx)), richTextBulletedList: (v, cx) => h('div', {}, rich(v, cx)),
+  richTextDisplayField: (v, cx) => wrap(v, cx, h('div', { class: 'rich', title: text(v.tooltip) || null, style: { textAlign: { CENTER: 'center', RIGHT: 'right', END: 'right' }[v.align], whiteSpace: v.preventWrapping ? 'nowrap' : null } }, rich(v.value, cx))), richTextItem: (v, cx) => h('span', {}, rich(v, cx)), richTextIcon: (v, cx) => h('span', {}, rich(v, cx)), richTextHeader: (v, cx) => h('span', {}, rich(v, cx)), richTextBulletedList: (v, cx) => h('div', {}, rich(v, cx)),
   headingField: v => h({ EXTRA_LARGE: 'h1', LARGE_PLUS: 'h1', LARGE: 'h1', MEDIUM_PLUS: 'h2', MEDIUM: 'h2' }[v.size || 'MEDIUM'] || 'h3', { style: { color: color(v.color), textAlign: { START: 'start', CENTER: 'center', END: 'end' }[v.align] }, class: v.size && 't-' + v.size.toLowerCase() }, text(v.text)), horizontalLine: v => h('hr', { style: { borderColor: color(v.color), borderTopWidth: { THIN: '1px', MEDIUM: '2px', THICK: '4px' }[v.weight], borderTopStyle: { SOLID: 'solid', DOT: 'dotted', DASH: 'dashed' }[v.style] } }),
   tagField: (v, cx) => wrap(v, cx, h('div', { class: 'tags', 'data-size': v.size, style: { justifyContent: align(v.align) } }, visibleItems(v.tags).map(x => tag(x, cx)))), tagItem: tag, stampField: stamp,
   progressBarField: progress, gaugeField: gauge, kpiField: kpi, milestoneField: milestones,
