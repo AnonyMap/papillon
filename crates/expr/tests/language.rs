@@ -828,3 +828,71 @@ fn functions_answer_as_documented() {
     fails(r#"a!currency("USD", 1, format: "BIG")"#, "format must be one of");
     is("topaginginfo(3, 20).batchSize", "20");
 }
+
+#[test]
+fn data_set_types() {
+    for name in ["union","intersection","difference","symmetricdifference"] {
+        fails(&format!(r#"{name}({{4,5}},{{"4"}})"#), "same type");
+        fails(&format!("{name}({{4}},{{4.5}})"), "same type");
+        fails(&format!(r#"{name}({{touser("lee")}},{{togroup("team")}})"#), "same type");
+    }
+    fails(r#"union({1},{2},{"3"})"#, "same type");
+    is("union({},{4,null,4})", "4; ");
+    is("intersection({1,4,5},{4,5},{5})","5");
+    is(r#"union({2,"b"},{2,"c"})"#,"2; b; c");
+}
+
+#[test]
+fn data_number_sections() {
+    is(r#"text("-23","0.00;[<0][red](0.00)")"#, r##"<font color="#FF0000">(23.00)</font>"##);
+    is(r#"text(23,"0.00;[<0][red](0.00)")"#,"23.00");
+    is(r#"text(7,"[blue][>=7]00;0")"#,r##"<font color="#0000FF">07</font>"##);
+    is(r#"text(6,"[>=7]00;0")"#,"6");
+    is(r#"text(0,"[>0]0;[<0](0);zero")"#,"zero");
+    is(r#"text(-4,"[<>-4]00;[=-4]000")"#,"004");
+    is(r#"text(1.75,"[<=1.75]0.0;0.00")"#,"1.7");
+    is(r#"text(-2,"0;(0);zero")"#,"(2)");
+    is(r#"text(-2,"0")"#,"-2");
+}
+
+#[test]
+fn data_timezone_suffixes() {
+    is(r#"todatetime("6/9/2028 10:45 PM EDT")"#,"6/10/2028 2:45 AM GMT");
+    is(r#"todatetime("2028-06-09 22:45 PST")"#,"6/10/2028 6:45 AM GMT");
+    is(r#"todatetime("2028-06-09T22:45:00 UTC")"#,"6/9/2028 10:45 PM GMT");
+    is(r#"todatetime("6/9/2028 10:45 PM GMT+05:30")"#,"6/9/2028 5:15 PM GMT");
+    fails(r#"todatetime("6/9/2028 10:45 PM XYZ")"#, "Cannot read");
+}
+
+#[test]
+fn data_cast_and_list_types() {
+    assert_eq!(run(r#"cast(1,"54")"#),Value::Int(54));
+    assert_eq!(run(r#"cast(typeNumber:3,value:45)"#),Value::text("45"));
+    assert_eq!(run(r#"cast(101,{"54","61"})"#),run("{54,61}"));
+    assert_eq!(run(r#"cast(a!listType(typeof(1)), "82")"#),run("{82}"));
+    fails("cast(942371,3)", "type number");
+    is(r#"typeof({1,null,"two",true})"#,"197");
+    is(r#"choose(choice2:"second",key:2,choice1:error("unused"))"#,"second");
+    is(r#"typeof({4,{},null},{2,3.4},{"x","y"})"#,"101; 102; 103");
+    is(r#"typename(typeof({1,"b"}))"#,"List of Variant");
+    is(r#"tostring({4,{},null,"row","",false})"#,"4; ; row; ; No");
+    struct Local;
+    impl Host for Local { fn zone(&self) -> &str { "America/New_York" } }
+    let text = Ctx::new(&Local).run(r#"tostring({"at",datetime(2029,1,7,18),null,4})"#, &Env::root()).unwrap();
+    assert_eq!(text.to_text(),"at; 1/7/2029 1:00 PM EST; ; 4");
+}
+
+#[test]
+fn json_paths_preserve_object_order() {
+    is(r#"a!jsonPath("{""z"":5,""a"":8,""m"":2}","$")"#,r#"{"z":5,"a":8,"m":2}"#);
+    is(r#"a!jsonPath("{""z"":5,""a"":8,""m"":2}","$.*")"#,"[5,8,2]");
+}
+
+#[test]
+fn add_working_time() {
+    is(r#"a!addDateTime(datetime(2028,6,9,16,30),0,0,0,2,0,0,true,"Default")"#,"6/12/2028 10:30 AM GMT");
+    is(r#"a!addDateTime(datetime(2028,6,9,16,30),hours:2,useProcessCalendar:false)"#,"6/9/2028 6:30 PM GMT");
+    is(r#"a!addDateTime(datetime(2028,6,9,7),days:1,minutes:45,useProcessCalendar:true)"#,"6/12/2028 9:45 AM GMT");
+    fails(r#"a!addDateTime(now(),useProcessCalendar:true,processCalendarName:"Missing")"#,"calendar");
+    fails("a!addDateTime(now(),useProcessCalendar:true,days:-1)","nonnegative");
+}

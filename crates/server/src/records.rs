@@ -964,12 +964,30 @@ impl Q<'_> {
                 let op = get("operator").to_text().to_lowercase();
                 let v = get("value");
                 let unary = matches!(op.as_str(), "is null" | "not null");
-                if v.is_empty() && !unary { if skip_empty { return Ok(None) } return err(format!("The filter on {} has no value. Use applyWhen, or “is null”", if let Value::Obj(_) = get("field") { "this record field".into() } else { get("field").to_text() })) }
+                if v.is_empty() && !unary {
+                    if skip_empty { return Ok(None) }
+                    // Never broaden a row rule with a missing input. In a record
+                    // query, an explicit empty set contains no keys.
+                    if t.rt.is_some() && !self.guarding && matches!(&v, Value::List(l) if l.is_empty()) {
+                        if op == "in" { return Ok(Some("false".into())) }
+                        if op == "not in" { return Ok(Some("true".into())) }
+                    }
+                    return err(format!("The filter on {} has no value. Use applyWhen, or “is null”", if let Value::Obj(_) = get("field") { "this record field".into() } else { get("field").to_text() }))
+                }
                 let compare = |q: &mut Self, x: String, ty: &str, op: &str| -> R<String> {
                     let like = |q: &mut Self, pre: &str, post: &str| -> R<String> { let e = v.to_text().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"); q.args.push(Some(format!("{pre}{e}{post}"))); Ok(format!("{x}::text ilike ${}::text", q.args.len())) };
                     Ok(match op {
                         "=" | "<>" | "<" | ">" | "<=" | ">=" => { let a = q.arg(&v, ty)?; if op == "<>" { format!("{x} is distinct from {a}") } else { format!("{x} {op} {a}") } }
-                        "in" | "not in" => { let mut a = vec![]; for i in v.items() { a.push(q.arg(&i, ty)?) } format!("({x} {op} ({}){})", a.join(", "), if op == "not in" { format!(" or {x} is null") } else { String::new() }) }
+                        "in" | "not in" => {
+                            // A null in SQL NOT IN would veto every nonmatching key.
+                            let mut a = vec![];
+                            for i in v.items() {
+                                if t.rt.is_some() && !q.guarding && i.is_null() { continue }
+                                a.push(q.arg(&i, ty)?)
+                            }
+                            let nulls = if op == "not in" { format!(" or {x} is null") } else { String::new() };
+                            format!("({x} {op} ({}){nulls})", a.join(", "))
+                        }
                         "between" => { let i = v.items(); if i.len() != 2 { return err("“between” needs exactly two values") } format!("{x} between {} and {}", q.arg(&i[0], ty)?, q.arg(&i[1], ty)?) }
                         "is null" => format!("{x} is null"), "not null" => format!("{x} is not null"),
                         "starts with" => like(q, "", "%")?, "ends with" => like(q, "%", "")?, "includes" | "search" => like(q, "%", "%")?,
@@ -1185,7 +1203,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
     let p = get("pagingInfo");
     let start = p.field("startIndex").and_then(|v| v.int()).unwrap_or(1);
     let batch = p.field("batchSize").and_then(|v| v.int()).unwrap_or(50);
-    if t.rt.is_some() && (start < 1 || batch < -1 || batch == 0) { return err("Use a positive startIndex and batchSize, or -1 for all rows") }
+    if t.rt.is_some() && (start < 1 || batch < -1) { return err("Use a positive startIndex and a nonnegative batchSize, or -1 for all rows") }
     let start = start.max(1);
     let count = export_max.is_none() && !matches!(get("fetchTotalCount"), Value::Bool(false));
     // One SELECT gives the export a single snapshot even inside an existing save.
@@ -1205,6 +1223,9 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
         let mut expansion = String::new();
         let mut entity = EntityGroups::default();
         let mut grouped_rels = vec![];
+        let mut relationship_keys = vec![];
+        let mut separate = false;
+        let many = |r: &J| r["type"].as_str().is_some_and(|k| k.ends_with("TO_MANY"));
         for x in items.iter().filter(|x| function(x).is_none()) {
             let Some(field) = x.field("field") else { continue };
             if t.entity_path(&field.to_text()) {
@@ -1213,13 +1234,13 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
                 entity.group(tables)?;
             } else {
                 let (rels, _) = q.field(t, field)?;
-                if !rels.iter().any(|r| r["type"].as_str().is_some_and(|k| k.ends_with("TO_MANY"))) { continue }
+                if !rels.iter().any(many) { continue }
                 if rels == grouped_rels { continue }
                 if !expansion.is_empty() { return err("Group by fields from one relationship at a time") }
                 // Only the join matters here, so a measured field's own query and its values stay out
                 let key = q.owner(t, &rels)?.key()?.clone();
                 let (_, from) = q.children(t, &rels, &key)?;
-                expansion = format!("(select t{n}.* from {from}) t{n}", n=rels.len());
+                expansion = from;
                 grouped_rels = rels;
             }
         }
@@ -1245,12 +1266,19 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
                 (e, path.ty.clone(), path.leaf().to_owned())
             } else {
                 let (rels, col) = q.field(t, &field)?;
-                if rels.iter().any(|r| r["type"].as_str().is_some_and(|k| k.ends_with("TO_MANY"))) { items = rels.clone() }
+                if rels.iter().any(many) { items = rels.clone() }
                 let e = if !grouped_rels.is_empty() && rels == grouped_rels {
                     per_item = true;
                     let owner = q.owner(t, &rels)?;
                     q.column(&owner, rels.len(), &col)?
-                } else if rels.iter().any(|r| r["type"].as_str().is_some_and(|k| k.ends_with("TO_MANY"))) {
+                } else if !items.is_empty() {
+                    if !grouped_rels.is_empty() {
+                        if rels.iter().zip(&grouped_rels).take_while(|(a,b)| a == b).any(|(r,_)| many(r)) {
+                            return err("The grouping and measure expand different levels of the same relationship")
+                        }
+                        separate = true;
+                        once = format!(" filter (where coalesce(t{}.\"#group_row\", 1) = 1)", grouped_rels.len());
+                    }
                     let (e, from) = q.children(t, &rels, &col)?;
                     collection = from;
                     e
@@ -1261,7 +1289,6 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
             if !aliases.insert(alias.to_lowercase()) {
                 return err(format!("Duplicate {} alias {alias}", if t.rt.is_none() { "entity" } else { "record" }))
             }
-            if !collection.is_empty() && !expansion.is_empty() { return err("Measure the same collection used for grouping") }
             let fun = function(x);
             // Grouping by items repeats each parent once per item, so a parent's own field would be counted that many
             // times: count parents once each, and refuse sums and averages that can't be told apart
@@ -1296,6 +1323,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
                     let iv = [f("interval"), f("groupingFunction")].into_iter().find(|v| !v.is_empty()).map(|v| v.to_text().to_uppercase()).unwrap_or_default();
                     let (e, ty) = match iv.as_str() { "" | "AUTO" => (e, ty), "YEAR" => (format!("extract(year from {e})::bigint"), "Integer".into()), "MONTH" | "MONTH_DATE" | "MONTH_TEXT" | "MONTH_SHORT_TEXT" => (format!("to_char({e}, 'YYYY-MM')"), "Text".into()), "MONTH_OF_YEAR" => (format!("extract(month from {e})::bigint"), "Integer".into()), "DATE" | "DATE_SHORT_TEXT" => (format!("({e})::date"), "Date".into()), o => return err(format!("Grouping by {o} isn't supported yet")) };
                     if !list.is_empty() { entity.keys.push(e.clone()) }
+                    if !items.is_empty() { relationship_keys.push(e.clone()) }
                     groups.push((sel.len() + 1).to_string());
                     (e, ty)
                 }
@@ -1324,7 +1352,13 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
             if !ordered.contains(&i) && groups.contains(&(i+1).to_string()) { ob.push(format!("a{i}::{}",pg(ty))); }
         }
         if !expansion.is_empty() && !entity.tables.is_empty() { return err("Group by fields from one list at a time") }
-        let join = if expansion.is_empty() { entity.join() } else { format!("left join lateral {expansion} on true") };
+        let join = if expansion.is_empty() { entity.join() } else {
+            // The lateral query runs once per visible parent. Keep all its items
+            // for sibling measures, but take independent totals once per key.
+            let n = grouped_rels.len();
+            let rank = if separate { format!(", row_number() over (partition by {}) \"#group_row\"", relationship_keys.join(", ")) } else { String::new() };
+            format!("left join lateral (select t{n}.*{rank} from {expansion}) t{n} on true")
+        };
         let inner = format!("select {} from {} t0 {join} {wh} {}", sel.join(", "), t.sql(), if groups.is_empty() { String::new() } else { format!("group by {}", groups.join(", ")) });
         let ob = if ob.is_empty() { "a0".into() } else { ob.join(", ") };
         // Count groups in the same pass. Only an empty late page needs a second query.

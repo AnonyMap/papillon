@@ -161,7 +161,7 @@ impl<'a> PHost<'a> {
             let p = arg(q, "pagingInfo");
             let start = p.field("startIndex").and_then(Value::int).unwrap_or(1);
             let batch = if !identifier.is_null() { 1 } else { p.field("batchSize").and_then(Value::int).unwrap_or(50) };
-            if start < 1 || batch < -1 || batch == 0 { return err("Use a positive startIndex and batchSize, or -1 for all rows") }
+            if start < 1 || batch < -1 { return err("Use a positive startIndex and a nonnegative batchSize, or -1 for all rows") }
             let limit = if batch < 0 { 10000 } else { batch.min(10000) };
             let sort = p.field("sort").cloned().unwrap_or(Value::Null);
             let paging = Value::map([("startIndex".into(), Value::Int(start)), ("batchSize".into(), Value::Int(limit)), ("sort".into(), names(t, &sort)?)].into());
@@ -1604,6 +1604,7 @@ impl Host for PHost<'_> {
             }
             "sendmessage" => one("matched", Value::Int(self.send_message(a)?)),
             "startprocess" => {
+                check_inputs(name, a, &["processModel", "processParameters"])?;
                 let o = self.reg.get(&arg(a, "processModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?;
                 if self.can(&o) < Level::Viewer { return err(format!("You don't have permission to start {}", o.name)) }
                 let given = arg(a, "processParameters").fields().cloned().unwrap_or_default();

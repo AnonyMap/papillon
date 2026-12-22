@@ -43,3 +43,15 @@ pub fn fixed(s: &str) -> Option<i64> {
         }
     }
 }
+
+/// Offsets printed on date and time values. Keep named zones such as CET
+/// available to local() and gmt(), where the date determines daylight saving.
+pub fn suffix(s: &str) -> Option<i64> {
+    if !s.starts_with(|c: char| c.is_ascii_alphabetic()) { return None }
+    match s.to_ascii_uppercase().as_str() {
+        "GMT" | "UTC" => Some(0),
+        "HST" => Some(-600), "AKST" => Some(-540), "AKDT" => Some(-480),
+        "CET" | "BST" => Some(60), "CEST" | "EET" => Some(120), "EEST" => Some(180), "JST" => Some(540),
+        zone => fixed(zone),
+    }
+}

@@ -760,6 +760,17 @@ impl<'h> Ctx<'h> {
     fn call_named(&self, e: &Arc<Expr>, n: &str, args: &[Arg], env: &Env) -> Result<Value> {
         let find = |name: &str, i: usize| args.iter().find(|a| a.name.as_ref().is_some_and(|x| x.eq_ignore_ascii_case(name))).or_else(|| args.get(i).filter(|a| a.name.is_none())).map(|a| &a.value);
         let ev = |name: &str, i: usize| find(name, i).map_or(Ok(Value::Null), |x| self.eval(x, env));
+        // Reject unsupported settings before evaluating callbacks or starting a service.
+        let unsupported: &[(&str, usize)] = match n {
+            "a!startprocess" => &[("isSynchronous", 2), ("onIncomplete", 5)],
+            "a!createknowledgecenter" => &[("description", 1)],
+            "a!subtractdatetime" => &[("useProcessCalendar", 7), ("processCalendarName", 8)],
+            "a!grouping" => &[("label", 4)],
+            _ => &[],
+        };
+        for &(key, i) in unsupported {
+            if find(key, i).is_some() { return Err(ExprError::new(format!("{n}() doesn't support {key}"))) }
+        }
         match n {
             "if" => {
                 let c = ev("condition", 0)?;
@@ -789,7 +800,8 @@ impl<'h> Ctx<'h> {
             }
             "choose" => {
                 let k = ev("key", 0)?.int().unwrap_or(0);
-                args.get(k.max(0) as usize).filter(|_| k > 0).map_or_else(|| Err(ExprError::new(format!("choose() has no choice number {k}"))), |a| self.eval(&a.value, env))
+                find(&format!("choice{k}"), k.max(0) as usize).filter(|_| k > 0)
+                    .map_or_else(|| Err(ExprError::new(format!("choose() has no choice number {k}"))), |x| self.eval(x, env))
             }
             "a!localvariables" | "load" | "with" => self.locals(e, n, args, env),
             "a!refreshvariable" => ev("value", 0),
@@ -1035,8 +1047,9 @@ impl<'h> Ctx<'h> {
     fn build(&self, name: &str, keys: &[&str], args: &[Arg], env: &Env, lazy: &[&str]) -> Result<Value> {
         let mut f = Fields::new();
         f.insert("#t".into(), Value::text(name));
+        let mut keys = keys;
         for (i, a) in args.iter().enumerate() {
-            let k = match &a.name {
+            let mut k = match &a.name {
                 // This named parameter is shared by fields, layouts and buttons.
                 Some(k) if k.eq_ignore_ascii_case("validationGroup") && component_name(name).is_some() => "validationGroup".into(),
                 Some(k) => keys.iter().find(|x| x.eq_ignore_ascii_case(k)).map_or_else(|| k.clone(), |x| x.to_string()),
@@ -1044,6 +1057,12 @@ impl<'h> Ctx<'h> {
             };
             let kl = k.to_lowercase();
             let v = if (name == "eventData" && matches!(kl.as_str(), "eventtypename" | "details" | "notificationurl")) || lazy.contains(&kl.as_str()) || kl == "formatvalue" || LAZY_ARGS.contains(&kl.as_str()) { Value::Func(Arc::new(Closure::Lazy(a.value.clone(), env.clone()))) } else { self.eval(&a.value, env)? };
+            // Older calls put the function first. A record field first uses
+            // the current measure order, including the fourth argument label.
+            if name == "measure" && i == 0 && a.name.is_none() && matches!(&v, Value::Obj(o) if o.kind == "recordField") {
+                keys = &["field", "function", "alias", "label", "filters", "formatValue"];
+                k = "field".into();
+            }
             f.insert(k, v);
         }
         Ok(Value::map(f))
@@ -1424,6 +1443,9 @@ impl<'h> Ctx<'h> {
         let format = f.get("primaryMeasure").and_then(|m| m.field("formatValue")).cloned();
         for key in ["primaryMeasure", "secondaryMeasure"] {
             if let Some(mut m) = f.get(key).and_then(Value::fields).cloned() {
+                if key == "secondaryMeasure" && m.contains_key("formatValue") {
+                    return Err(ExprError::new("A secondary measure doesn't support formatValue"))
+                }
                 m.insert("alias".into(), Value::text(key));
                 measures.push(Value::map(m));
             }
@@ -1508,6 +1530,9 @@ impl<'h> Ctx<'h> {
         }
         let mut measures = cfg.field("measures").map(|v| v.items()).unwrap_or_default();
         measures.retain(|m| !m.is_null());
+        if measures.iter().any(|m| m.field("formatValue").is_some()) {
+            return Err(ExprError::new("Charts don't support a!measure(formatValue) yet"))
+        }
         if groups.is_empty() { return Err(ExprError::new("A chart's config needs a primaryGrouping")) }
         // Exported charts leave measures out when they only count the records in each group
         if measures.is_empty() {
