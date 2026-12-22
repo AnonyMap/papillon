@@ -290,6 +290,27 @@ with sync_playwright() as p:
     idle.clock.fast_forward(int(delay) + 1000)
     expect(stay).to_be_visible()
     done("idle warning renews the session and warns again")
+    # Another tab may have kept the session alive. The page asks, without extending it
+    lead = minutes * 60000 - delay
+    with idle.expect_response("**/suite/api/me") as asked: idle.clock.fast_forward(int(lead) + 2000)
+    assert asked.value.ok and asked.value.request.headers.get("x-idle") == "1"
+    expect(stay).to_have_count(0); expect(idle.get_by_role("heading", name="Home")).to_be_visible()
+    # Nobody presses anything: the page clears itself, with its dialogs
+    idle.evaluate("async () => (await import('/suite/static/core.js')).dialog('Half done', document.createElement('textarea'))")
+    idle.context.clear_cookies(); idle.clock.fast_forward(minutes * 60000 + 2000)
+    expect(idle.get_by_label("Username")).to_be_visible(); expect(idle.get_by_text("Your session ended, so the page was cleared")).to_be_visible()
+    expect(idle.locator("dialog[open]")).to_have_count(0); expect(idle.get_by_role("heading", name="Home")).to_have_count(0)
+    done("an unattended page clears itself when its session ends")
+    idle.context.close()
+    # The limit in hours can't be extended, so it is announced
+    late = person("ana"); late.clock.install()
+    def soon(route):
+        r = route.fetch(); j = r.json(); j["endsSeconds"] = 600; route.fulfill(response=r, json=j)
+    late.route("**/suite/api/me", soon); late.reload(); expect(late.get_by_role("heading", name="Home")).to_be_visible()
+    late.clock.fast_forward(4 * 60000); expect(late.get_by_role("dialog", name="Your session ends soon")).to_have_count(0)
+    late.clock.fast_forward(2 * 60000); expect(late.get_by_role("dialog", name="Your session ends soon")).to_be_visible()
+    late.context.close()
+    done("the end of the session's hours is announced")
 
     ana = person("ana")
     for choice in ("Cancel", "Sign out others"):
@@ -664,12 +685,12 @@ with sync_playwright() as p:
     expect(kept.locator(".screen").get_by_text("typed offline", exact=True)).to_be_visible(); expect(kept.locator(".screen").get_by_text("3", exact=True)).to_be_visible()
     done("a press after a time without connection isn't lost")
     kept.context.clear_cookies(); kept.get_by_label("Words").fill("after lunch"); kept.get_by_role("button", name="Add one").click()
-    again = kept.get_by_role("dialog", name="Sign in again"); expect(again).to_be_visible(); kept.keyboard.press("Escape"); expect(again).to_be_visible()
-    shot(kept, "sign-in-again")
-    again.get_by_label("Password for admin").fill("wrong"); again.get_by_role("button", name="Sign in", exact=True).click(); expect(again.get_by_role("alert")).not_to_be_empty()
-    again.get_by_label("Password for admin").fill(PW); again.get_by_role("button", name="Sign in", exact=True).click(); expect(again).to_have_count(0)
-    expect(kept.locator(".screen").get_by_text("after lunch", exact=True)).to_be_visible(); expect(kept.locator(".screen").get_by_text("4", exact=True)).to_be_visible()
-    done("when a session ends, a form stays and goes on after signing in again")
+    expect(kept.get_by_label("Username")).to_be_visible(); expect(kept.get_by_role("status").get_by_text("Your session ended, so the page was cleared")).to_be_visible()
+    expect(kept.locator(".screen")).to_have_count(0); assert "after lunch" not in kept.content() and "typed offline" not in kept.content()
+    shot(kept, "session-ended")
+    kept.get_by_label("Username").fill("admin"); kept.get_by_label("Password").fill(PW); kept.get_by_role("button", name="Sign in", exact=True).click()
+    expect(kept.get_by_role("heading", name="Home")).to_be_visible(); expect(kept.get_by_text("Your session ended, so the page was cleared")).to_have_count(0)
+    done("when a session ends, the form and what was typed are cleared")
     kept.goto(f"{URL}/suite/design/objects"); kept.wait_for_load_state("networkidle")
     limit = next(o["uuid"] for o in kept.evaluate("fetch('/suite/api/studio/objects').then(r => r.json())") if o["name"] == "EQ_APPROVAL_LIMIT")
     kept.evaluate("async p => (await import('/suite/static/core.js')).go(p)", f"/suite/design/object/{limit}")

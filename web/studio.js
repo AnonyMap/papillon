@@ -1,6 +1,6 @@
 import { term, product } from './terms.js';
 // Papillon Designer: the frame around every page, object editors, and the windows objects share.
-import { where, Left, timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account } from './core.js';
+import { where, Left, timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account, lastUse } from './core.js';
 import { exprEditor, catalog, forgetNames } from './expr.js';
 import { describe } from './plan.js';
 import * as V from './views.js';
@@ -405,9 +405,12 @@ async function editor(id, app) {
   setGuard(() => st.pending || st.dirty && !st.drafted); visited(o, app);
   // Others with this object open, and newer versions they save
   let told = 0;
+  let pinged = 0;
   const here = async () => {
-    if (!document.body.contains(body)) { clearInterval(ping); removeEventListener('focus', seen); api('POST', `studio/objects/${enc(id)}/presence`, { leaving: true }).catch(() => {}); return; }
-    let r; try { r = await api('POST', `studio/objects/${enc(id)}/presence`, { editing: st.dirty }); } catch { return; }
+    if (!document.body.contains(body)) { clearInterval(ping); removeEventListener('focus', seen); api('POST', `studio/objects/${enc(id)}/presence`, { leaving: true }, true).catch(() => {}); return; }
+    // Only a person at work keeps the session alive, not an editor left open
+    const idle = lastUse() < pinged; pinged = Date.now();
+    let r; try { r = await api('POST', `studio/objects/${enc(id)}/presence`, { editing: st.dirty }, idle); } catch { return; }
     fill(people, r.others.map(p => h('span', { class: 'chip' + (p.editing ? ' warn' : ''), title: p.editing ? `${p.name} has unsaved changes here. Separate edits can be merged on save` : `${p.name} has this open` }, icon('user'), p.name.split(' ')[0], p.editing && ' (editing)')));
     if (r.version > o.version && r.version !== told && !saving) {
       told = r.version;

@@ -181,11 +181,16 @@ fn record_login(c: &mut Conn, user: &User, idp: Option<(&str, &str)>, browser: b
     t.commit()?;
     Ok((token, csrf, row.get(0)))
 }
-/// The person a session belongs to, unless it has expired or sat unused too long.
-pub fn session(c: &mut Conn, token: &str) -> Result<Option<(User, String)>> {
+/// Seconds until a session ends without use, and until it ends in any case.
+pub fn left(c: &mut Conn, token: &str, admin: bool) -> Result<Option<(f64, f64)>> {
+    let p = policy();
+    Ok(c.query_opt("select extract(epoch from seen + make_interval(mins=>$2) - now())::float8, extract(epoch from expires - now())::float8 from pp_session where hash=$1", &[&sha(token), &if admin { p.admin_idle } else { p.idle }])?.map(|r| (r.get(0), r.get(1))))
+}
+/// The person a session belongs to, unless it has expired or sat unused too long. An `idle` request comes from the page, not from the person, and doesn't count as use.
+pub fn session(c: &mut Conn, token: &str, idle: bool) -> Result<Option<(User, String)>> {
     let p = policy();
     let Some(r) = c.query_opt("select s.username, s.csrf, s.seen < now() - interval '30 seconds' from pp_session s join pp_user u on lower(u.username)=lower(s.username) where s.hash=$1 and s.expires > now() and not (u.otp is null and u.password is not null and exists (select from pp_setting where key='two-step' and value ? u.role)) and s.seen > now() - make_interval(mins => case when u.role='admin' then $2::int else $3::int end)", &[&sha(token), &p.admin_idle, &p.idle])? else { return Ok(None) };
-    if r.get(2) { c.execute("update pp_session set seen=now() where hash=$1", &[&sha(token)])?; }
+    if !idle && r.get(2) { c.execute("update pp_session set seen=now() where hash=$1", &[&sha(token)])?; }
     let csrf: String = r.get(1);
     Ok(load(c, r.get(0))?.map(|u| (u, csrf)))
 }

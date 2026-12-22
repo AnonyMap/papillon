@@ -116,7 +116,7 @@ fn who(app: &App, r: &Req) -> Result<Option<(User, Option<String>)>> {
         if let Some(u) = crate::sso::api_token(app, &mut c, key).map_err(|e| anyhow!(Http(401, format!("{e:#}"))))? { return Ok(Some((u, None))) }
         return Ok(None)
     }
-    Ok(match cookie(r) { Some(t) => auth::session(&mut c, &t)?.map(|(u, c)| (u, Some(c))), None => None })
+    Ok(match cookie(r) { Some(t) => auth::session(&mut c, &t, r.header("x-idle") == "1")?.map(|(u, c)| (u, Some(c))), None => None })
 }
 /// Whether a request carries a session, key or password that is good now. Asked before a large request is read.
 pub fn known(app: &App, r: &Req) -> Result<bool> {
@@ -199,7 +199,8 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         (_, ["oauth", path @ ..]) => crate::oauth::route(&PHost::new(app, app.pool.get()?, u.clone())?, r, path, csrf.as_deref()),
         ("GET", ["me"]) => {
             let info = if csrf.is_some() { previous_login(app,&cookie(r).unwrap_or_default())? } else { J::Null };
-            Ok(Resp::json(json!({ "signIn": info, "user": u, "csrf": csrf, "twoStep": cfg!(not(target_arch = "wasm32")), "oauth": cfg!(not(target_arch = "wasm32")), "idleMinutes": if u.admin() { auth::policy().admin_idle } else { auth::policy().idle }, "version": env!("CARGO_PKG_VERSION") }))) },
+            let left = match (&csrf, cookie(r)) { (Some(_), Some(t)) => auth::left(&mut app.pool.get()?, &t, u.admin())?, _ => None };
+            Ok(Resp::json(json!({ "signIn": info, "idleSeconds": left.map(|l| l.0), "endsSeconds": left.map(|l| l.1), "user": u, "csrf": csrf, "twoStep": cfg!(not(target_arch = "wasm32")), "oauth": cfg!(not(target_arch = "wasm32")), "idleMinutes": if u.admin() { auth::policy().admin_idle } else { auth::policy().idle }, "version": env!("CARGO_PKG_VERSION") }))) },
         ("POST", ["logout", "others"]) => {
             let (Some(_), Some(token)) = (csrf, cookie(r)) else { return deny(403, "Sign in with a browser session") };
             let mut c = app.pool.get()?;
@@ -480,7 +481,7 @@ fn sign_in(app: &App, r: &Req) -> Result<Resp> {
     if j["accepted"] != true && j["enroll"] != true && notice(app, &mut app.pool.get()?)?.is_some() { return deny(403, "Accept the notice on the sign-in page first") }
     // Setting up an authenticator by choice needs the person's own session as well as the password, so a stolen password alone can't claim the account
     if j["enroll"] == true {
-        let mine = match cookie(r) { Some(t) => auth::session(&mut app.pool.get()?, &t)?.is_some_and(|(u, _)| u.username.eq_ignore_ascii_case(&name)), None => false };
+        let mine = match cookie(r) { Some(t) => auth::session(&mut app.pool.get()?, &t, false)?.is_some_and(|(u, _)| u.username.eq_ignore_ascii_case(&name)), None => false };
         if !mine { return deny(403, "Sign in first, then set up the authenticator from your account menu") }
     }
     match auth::login(&mut app.pool.get()?, &name, j["password"].as_str().unwrap_or(""), &r.ip, auth::Purpose::Browser(&j))? {

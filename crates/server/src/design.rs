@@ -6,7 +6,7 @@ use crate::deploy;
 use crate::host::PHost;
 use crate::http::{deny, tx, Http, Req, Resp};
 use crate::store::{self, Obj};
-use crate::studio::{card, create, level_of, need, refs_of, unreferenced};
+use crate::studio::{card, create, level_of, need, refs_of, row_secured, unreferenced};
 use crate::App;
 use anyhow::{anyhow, bail, Result};
 use papillon_package::{object, Object};
@@ -426,6 +426,7 @@ pub(crate) fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<
     for r in h.c.borrow_mut().query("select m.uuid, o.data->>'prefix' from pp_member m join pp_object o on o.uuid=m.app where m.uuid<>m.app and coalesce(o.data->>'prefix','')<>''", &[])?.iter() { prefixes.entry(r.get(0)).or_default().push(r.get(1)) }
     let covered = deploy::standins(&mut h.c.borrow_mut())?;
     let slow = performance::slow_rules(&h.reg);
+    let guarded: Vec<Obj> = h.reg.of("recordType").into_iter().filter(|r| row_secured(&r.data) && level_of(h, r) >= Level::Viewer).collect();
     for o in &objs {
         if o.xml.is_empty() { continue }
         for m in deploy::gaps_with(std::slice::from_ref(&plain(o)), &covered) { add(o, "warning", "Not supported", format!("It {}", m.1)) }
@@ -439,6 +440,12 @@ pub(crate) fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<
         if o.kind == "rule" { rules += 1; if tested.get(&o.uuid).copied().unwrap_or(0) > 0 { cases += 1 } else { add(o, "recommendation", "Tests", "It has no test cases".into()) } }
         if unused.contains(&o.uuid) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "connectedSystem") { add(o, "recommendation", "Unreferenced", "Nothing uses it".into()) }
         for t in expression_findings(o, &h.reg, &slow) { add(o, t.0, t.1, t.2) }
+        if !guarded.is_empty() && writes_records(o) {
+            let refs = refs_of(o);
+            for r in guarded.iter().filter(|r| refs.contains(&r.uuid)) {
+                add(o, "warning", "Security", format!("It writes or deletes records and uses {}, whose row rules limit what people see, not what they change. Check here who may change a record, or people can change ones they can't see", r.name))
+            }
+        }
         if o.kind == "recordType" {
             if let Some(field) = crate::records::Table::record(&h.reg, o).ok().and_then(|t| t.moving_rule()) {
                 add(o, "warning", "Security", format!("A row rule uses {field}, which is worked out while reading. That works for up to 10,000 records; larger lists are refused. Use a stored field and a date filter for a table that grows"))
@@ -464,6 +471,19 @@ fn naming(o: &Obj, prefixes: &[String]) -> Option<String> {
         return Some(format!("Constants are usually named in capitals, such as {}", o.name.to_uppercase().replace(' ', "_")))
     }
     None
+}
+
+/// Whether an object writes or deletes records itself.
+fn writes_records(o: &Obj) -> bool {
+    match o.kind.as_str() {
+        "rule" | "interface" => performance::writes(o.data["definition"].as_str().unwrap_or("")),
+        "webApi" => performance::writes(o.data["expression"].as_str().unwrap_or("")),
+        "processModel" => papillon_process::model::parse(&o.xml).is_ok_and(|m| m.nodes.iter().any(|n| {
+            n.kind.starts_with("internal3.write_records_to_source") || n.kind.starts_with("internal3.delete_records_from_source")
+                || n.params.iter().any(|p| performance::writes(&p.expr)) || n.outputs.iter().any(|x| performance::writes(&x.expr))
+        })),
+        _ => false,
+    }
 }
 
 fn expression_findings(o: &Obj, reg: &store::Registry, slow: &HashSet<String>) -> Vec<(&'static str, &'static str, String)> {

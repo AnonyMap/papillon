@@ -22,93 +22,85 @@ export function h(tag, props, ...kids) {
 export function fill(el, ...kids) { el.replaceChildren(...kids.flat(9).filter(k => k != null && k !== false && k !== true)); }
 
 export const session = { user: null, csrf: null, version: '' };
-let idleTimer, warning;
-function idleWarning(minutes) {
-  clearTimeout(idleTimer);
-  warning?.close();
-  warning = null;
-  if (!minutes) return;
-  // For short idle limits, warn halfway through the session.
-  const delay = (minutes > 5 ? minutes - 5 : minutes / 2) * 60000;
+// When this session ends, as far as this page knows: without use (`due`), and in any case (`limit`)
+const timers = {};
+let warning, told = false, ended = false, due = Infinity, limit = Infinity;
+function later(name, at, f) {
+  clearTimeout(timers[name]);
+  if (!Number.isFinite(at)) return;
   // Browsers limit a single timeout to a signed 32-bit millisecond count.
-  const warn = remaining => {
-    if (remaining > 2147483647) {
-      idleTimer = setTimeout(() => warn(remaining - 2147483647), 2147483647);
-      return;
-    }
-    idleTimer = setTimeout(() => {
-      warning = dialog('Still there?', 'Your session will end soon because of inactivity.', [
-        ['Stay signed in', async () => { await api('GET', 'me'); }, 'primary']
-      ]);
-    }, remaining);
-  };
-  warn(delay);
+  const wait = Math.max(at - Date.now(), 0), long = wait > 2147483647;
+  timers[name] = setTimeout(() => long ? later(name, at, f) : f(), long ? 2147483647 : wait);
 }
+/** Starts the clock again after use. Without seconds it stops. */
+function keepTime(idle, ends) {
+  warning?.close(); warning = null;
+  if (!idle) { due = limit = Infinity; told = false; later('warn', due); later('end', due); return; }
+  if (ends != null) limit = Date.now() + ends * 1000;
+  due = Math.min(Date.now() + idle * 1000, limit);
+  // For short idle limits, warn halfway through the session.
+  const lead = (session.idleMinutes > 5 ? 5 : session.idleMinutes / 2) * 60000;
+  if (due < limit) later('warn', due - lead, () => {
+    warning = dialog('Still there?', 'Your session will end soon because of inactivity. Anything you haven’t sent or saved will then be cleared.', [
+      ['Stay signed in', async () => { await api('GET', 'me'); }, 'primary']
+    ]);
+  });
+  // No activity moves this limit, so say it once
+  else later('warn', told ? Infinity : due - lead, () => {
+    told = true;
+    dialog('Your session ends soon', `Sessions have a time limit. Yours ends at ${new Date(limit).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Send or save your work before then. Anything left on the page will be cleared.`, [['OK', () => {}, 'primary']]);
+  });
+  later('end', due + 1000, stillIn);
+}
+/** Asks whether the session has ended, without extending it: another tab may have kept it alive. */
+async function stillIn(tries = 0) {
+  if (!session.user) return;
+  let r, me;
+  try { r = await fetch('/suite/api/me', { headers: { 'x-idle': '1' } }); if (r.ok) me = await r.json(); } catch { /* No answer */ }
+  if (!session.user) return;
+  if (me && me.user.username === session.user.username) { Object.assign(session, me); keepTime(me.idleSeconds, me.endsSeconds); return; }
+  // Without an answer the page can't stay open for ever either
+  if (me || r?.status === 401 || tries >= 4) endSession();
+  else later('end', Date.now() + 15000, () => stillIn(tries + 1));
+}
+// Timers stand still while a computer sleeps
+for (const [on, name] of [[document, 'visibilitychange'], [window, 'pageshow']]) on.addEventListener(name, () => { if (!document.hidden && session.user && Date.now() > due) stillIn(); });
+/** Clears what the person was doing, sent or not, and shows the sign-in page. */
+function endSession() {
+  keepTime(); session.user = null; session.csrf = null; guard = null; ended = true;
+  // Dialogs, menus and messages sit outside the page and may show its data
+  document.querySelectorAll('dialog[open]').forEach(d => d.close());
+  document.querySelector('.ctx')?._close(); $('#toasts')?.replaceChildren(); $('#app').replaceChildren();
+  // Drafts and copied parts kept for this tab
+  try { sessionStorage.clear(); } catch { /* storage disabled */ }
+  route();
+}
+let used = Date.now();
+for (const k of ['pointerdown', 'keydown', 'input']) addEventListener(k, () => { used = Date.now(); }, true);
+/** When the person last did something here. */
+export const lastUse = () => used;
 export class ApiError extends Error { constructor(m, code, at) { super(m); this.code = code; this.at = at; } }
-export async function api(method, path, body) {
+/** `idle` marks a request the page makes by itself. It doesn't keep the session alive. */
+export async function api(method, path, body, idle) {
   if (path === 'screen' && body) body = { ...body, pageWidth: document.documentElement.clientWidth };
   const form = body instanceof FormData;
   let r;
   try {
-    r = await fetch('/suite/api/' + path, { method, headers: { ...(body && !form && { 'content-type': 'application/json' }), ...(session.csrf && { 'x-csrf': session.csrf }) }, body: form ? body : body && JSON.stringify(body) });
+    r = await fetch('/suite/api/' + path, { method, headers: { ...(body && !form && { 'content-type': 'application/json' }), ...(session.csrf && { 'x-csrf': session.csrf }), ...(idle && { 'x-idle': '1' }) }, body: form ? body : body && JSON.stringify(body) });
   } catch { throw new ApiError('Papillon isn’t answering. Check your connection and try again.', 0); }
   const t = await r.text();
   let j; try { j = JSON.parse(t); } catch { j = t; }
   if (r.status === 401 && path !== 'login' && session.user) {
-    // Work that isn't saved stays where it is, covered, until the same person signs in again. The request then goes out once more
-    if (locked && path === 'me') throw new ApiError('Sign in again', 401);
-    if (guard?.() || document.querySelector('.screen[data-touched]')) { if (await signInAgain()) return api(method, path, body); }
-    idleWarning(); session.user = null; session.csrf = null;
-    // A modal belongs to the previous session and would block the sign-in form.
-    document.querySelectorAll('dialog[open]').forEach(d => d.close());
-    route();
-    throw new ApiError('Your session expired. Sign in again. Check your work before resubmitting.', 401);
+    endSession();
+    throw new ApiError('Your session ended and the page was cleared. Sign in again.', 401);
   }
   if (!r.ok) throw new ApiError(j?.error || `Something went wrong (${r.status})`, r.status, j?.at);
-  if (path === 'me') idleWarning(j.idleMinutes);
-  else if (path === 'logout') idleWarning();
-  else if (session.user) idleWarning(session.idleMinutes);
+  if (path === 'me') { session.idleMinutes = j.idleMinutes; keepTime(j.idleSeconds, j.endsSeconds); }
+  else if (path === 'logout') keepTime();
+  else if (session.user && !idle) keepTime(session.idleMinutes * 60);
   return j;
 }
 
-let locked = null;
-/** Covers the page after the session ends and asks the same person to sign in. False sends them to the sign-in page. */
-function signInAgain() {
-  return locked ??= (async () => {
-    idleWarning();
-    const o = await api('GET', 'login/options').catch(() => null), who = session.user?.username;
-    // Accepting a notice or choosing a password needs the whole page
-    if (!o || o.notice || !(o.passwords || o.providers.length)) return false;
-    return new Promise(done => {
-      const p = input('', { type: 'password', autocomplete: 'current-password', required: true }), code = input('', { autocomplete: 'one-time-code' });
-      const err = h('p', { class: 'error', role: 'alert' }), codeField = field('Authenticator or recovery code', code);
-      codeField.hidden = true;
-      const back = async () => {
-        const me = await api('GET', 'me').catch(() => null);
-        if (!me?.user && !me?.username) { err.textContent = 'You aren’t signed in yet.'; return; }
-        if ((me.user || me).username !== who) return finish(false);
-        Object.assign(session, me); finish(true);
-      };
-      const d = dialog('Sign in again', h('form', { onsubmit: act(async e => {
-        e.preventDefault(); err.textContent = '';
-        try {
-          const r = await api('POST', 'login', { username: who, password: p.value, ...(code.value && { code: code.value }) });
-          if (r.challenge) { codeField.hidden = false; code.focus(); return; }
-          if (r.user.must_change) return finish(false);
-          Object.assign(session, { user: r.user, csrf: r.csrf }); finish(true);
-        } catch (x) { err.textContent = x.message; p.select(); }
-      }) }, h('p', {}, 'Your session ended. What you were doing is still here.'),
-        o.passwords && [field('Password for ' + who, p), codeField], err,
-        o.passwords && h('button', { class: 'btn primary' }, 'Sign in'),
-        o.providers.length > 0 && [h('p', {}, h('a', { href: '/suite/', target: '_blank', rel: 'noopener' }, 'Sign in in a new tab'), ', then come back here.'), btn('I’ve signed in', back)]), [['Leave without saving', () => {}]], 'locked');
-      // Escape or a stray click must not throw the work away
-      d.el.addEventListener('cancel', e => e.preventDefault()); d.el.querySelector('header .icon-btn').remove();
-      const finish = ok => { d.el.removeEventListener('close', left); d.close(); done(ok); };
-      const left = () => done(false);
-      d.el.addEventListener('close', left);
-    });
-  })().finally(() => { locked = null; });
-}
 export function toast(m, bad) {
   const modal = bad && [...document.querySelectorAll('dialog[open]')].at(-1);
   const t = modal ? modal.querySelector('.dialog-messages') || modal.appendChild(h('div', { class: 'dialog-messages' }))
@@ -528,7 +520,7 @@ function setup() {
 }
 async function authenticate(credentials) {
   const finish = async ({ user, csrf, recovery }) => {
-    noticeAccepted = false; // the next person to sign in on this page sees it again
+    ended = false; noticeAccepted = false; // the next person to sign in on this page sees it again
     Object.assign(session, { user, csrf });
     if (recovery?.length) {
       const d = dialog('Save your recovery codes', [h('p', {}, 'Keep these somewhere safe. Each works once and won’t be shown again.'), h('pre', {}, recovery.join('\n'))], [['Done', () => {}]]);
@@ -559,6 +551,7 @@ async function signIn() {
   const back = location.pathname + (q.size ? '?' + q : ''), form = native || o.passwords || !o.providers.length;
   if (problem) history.replaceState({}, '', back);
   const u = input('', { autocomplete: 'username', required: true, autofocus: true }), p = input('', { type: 'password', autocomplete: 'current-password', required: true }), err = h('p', { class: 'error', role: 'alert' }, problem || '');
+  const over = ended && h('p', { class: 'notice', role: 'status' }, 'Your session ended, so the page was cleared. Sign in to go back to it.');
   // A notice to accept first, such as a system use notice. It is shown again on every visit to this page
   if (o.notice && !noticeAccepted) return mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('div', { class: 'notice-gate', role: 'dialog', 'aria-labelledby': 'notice-title' },
     h('img', { src: environmentLogo(b), alt: '', height: 56 }), h('h1', { id: 'notice-title' }, o.notice.title || 'Notice'),
@@ -566,7 +559,7 @@ async function signIn() {
     h('button', { class: 'btn primary wide', autofocus: true, onclick: () => { noticeAccepted = true; signIn(); } }, o.notice.button || 'I agree'))), o.notice.title || 'Notice');
   const sso = o.providers.map(x => h('a', { class: 'btn wide' + (form ? '' : ' primary'), href: `/suite/auth/${x.kind}/${encodeURIComponent(x.id)}?back=${encodeURIComponent(back)}${o.notice ? '&accepted=1' : ''}` }, 'Sign in with ' + x.name));
   mount(h('main', { class: 'signin' + (style['--env-bg'] ? ' branded' : ''), style }, h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await authenticate({ username: u.value, password: p.value, ...(o.notice && { accepted: true }) }); } catch (x) { err.textContent = x.message; p.value = ''; p.focus(); } } },
-    h('img', { src: environmentLogo(b), alt: '', height: 56 }), h('h1', {}, b.name || 'Papillon'), sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
+    h('img', { src: environmentLogo(b), alt: '', height: 56 }), h('h1', {}, b.name || 'Papillon'), over, sso, sso.length > 0 && form && h('p', { class: 'muted or' }, 'or'), form && [field('Username', u), field('Password', p)], err, form && h('button', { class: 'btn primary wide' }, 'Sign in'))), 'Sign in');
   if (b.name) document.title = 'Sign in · ' + b.name;
   if (form) u.focus();
 }

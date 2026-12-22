@@ -54,6 +54,16 @@ fn rule(f: &Expr, reg: &Registry) -> Option<String> {
 
 // Walk the reverse call graph once. Cycles terminate even with no query
 // and long chains don't require reparsing each definition for every hop.
+/// Whether an expression writes or deletes records itself, now or when someone presses something.
+pub(super) fn writes(src: &str) -> bool {
+    let Ok(e) = papillon_expr::parse(src) else { return false };
+    let mut found = false;
+    walk(&e, &mut |e| {
+        if let ExprKind::Call(f, _) = &e.kind { found |= platform(f).is_some_and(|n| ["writeRecords", "deleteRecords"].iter().any(|w| n.eq_ignore_ascii_case(w))) }
+    });
+    found
+}
+
 pub(super) fn slow_rules(reg: &Registry) -> HashSet<String> {
     let mut callers = HashMap::<String, Vec<String>>::new();
     let mut pending = vec![];
@@ -120,6 +130,14 @@ mod tests {
     use super::*;
     use crate::store::ObjInner;
     use serde_json::json;
+
+    #[test]
+    fn writes_records() {
+        assert!(writes("a!buttonWidget(saveInto: a!writeRecords(records: ri!r))"));
+        assert!(writes("if(true, a!DELETERECORDS(ri!r), null)"));
+        assert!(!writes("\"a!writeRecords()\" /* a!deleteRecords() */"));
+        assert!(!writes("a!queryRecordType()"));
+    }
 
     #[test]
     fn only_repeated_grid_arguments() {

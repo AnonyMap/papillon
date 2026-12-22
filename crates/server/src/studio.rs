@@ -676,7 +676,7 @@ fn over(reg: &store::Registry, o: &Obj, table: &str) -> bool { crate::records::T
 fn limited(h: &PHost, reg: &store::Registry, table: &str) -> bool {
     reg.of("recordType").into_iter().any(|o| row_secured(&o.data) && level_of(h, &o) < Level::Admin && over(reg, &o, table))
 }
-fn row_secured(o: &J) -> bool { o["recordSecurity"] == true || o["rowSecurity"].as_array().is_some_and(|a| !a.is_empty()) }
+pub fn row_secured(o: &J) -> bool { o["recordSecurity"] == true || o["rowSecurity"].as_array().is_some_and(|a| !a.is_empty()) }
 /// The tables a data store's entities use.
 fn store_tables(reg: &store::Registry, ds: &J, uuid: &str) -> Vec<String> {
     ds["entities"].as_array().into_iter().flatten()
