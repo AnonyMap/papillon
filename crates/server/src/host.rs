@@ -1604,7 +1604,7 @@ impl Host for PHost<'_> {
             }
             "sendmessage" => one("matched", Value::Int(self.send_message(a)?)),
             "startprocess" => {
-                check_inputs(name, a, &["processModel", "processParameters"])?;
+                check_inputs(name, a, &["processModel", "processParameters", "isSynchronous"])?;
                 let o = self.reg.get(&arg(a, "processModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?;
                 if self.can(&o) < Level::Viewer { return err(format!("You don't have permission to start {}", o.name)) }
                 let given = arg(a, "processParameters").fields().cloned().unwrap_or_default();

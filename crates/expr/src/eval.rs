@@ -402,7 +402,7 @@ fn positional(name: &str) -> &'static [&'static str] {
         _ => &["label"],
     }
 }
-const LAZY_ARGS: &[&str] = &["saveinto", "pathsaveinto", "navigationsaveinto", "selectionsaveinto", "onsuccess", "onerror", "recaptchasaveinto", "pagingsaveinto", "selectionvaluesaveinto"];
+const LAZY_ARGS: &[&str] = &["saveinto", "pathsaveinto", "navigationsaveinto", "selectionsaveinto", "onsuccess", "onerror", "onincomplete", "recaptchasaveinto", "pagingsaveinto", "selectionvaluesaveinto"];
 
 /// Smart service functions that Appian has published under numbered names.
 const VERSIONED: &[&str] = &["startProcess", "writeRecords", "deleteRecords", "writeToDataStoreEntity", "writeToMultipleDataStoreEntities", "deleteFromDataStoreEntities", "queryEntity", "queryRecordType", "queryRecordByIdentifier"];
@@ -762,10 +762,8 @@ impl<'h> Ctx<'h> {
         let ev = |name: &str, i: usize| find(name, i).map_or(Ok(Value::Null), |x| self.eval(x, env));
         // Reject unsupported settings before evaluating callbacks or starting a service.
         let unsupported: &[(&str, usize)] = match n {
-            "a!startprocess" => &[("isSynchronous", 2), ("onIncomplete", 5)],
             "a!createknowledgecenter" => &[("description", 1)],
             "a!subtractdatetime" => &[("useProcessCalendar", 7), ("processCalendarName", 8)],
-            "a!grouping" => &[("label", 4)],
             _ => &[],
         };
         for &(key, i) in unsupported {
@@ -1443,9 +1441,6 @@ impl<'h> Ctx<'h> {
         let format = f.get("primaryMeasure").and_then(|m| m.field("formatValue")).cloned();
         for key in ["primaryMeasure", "secondaryMeasure"] {
             if let Some(mut m) = f.get(key).and_then(Value::fields).cloned() {
-                if key == "secondaryMeasure" && m.contains_key("formatValue") {
-                    return Err(ExprError::new("A secondary measure doesn't support formatValue"))
-                }
                 m.insert("alias".into(), Value::text(key));
                 measures.push(Value::map(m));
             }
@@ -1530,9 +1525,6 @@ impl<'h> Ctx<'h> {
         }
         let mut measures = cfg.field("measures").map(|v| v.items()).unwrap_or_default();
         measures.retain(|m| !m.is_null());
-        if measures.iter().any(|m| m.field("formatValue").is_some()) {
-            return Err(ExprError::new("Charts don't support a!measure(formatValue) yet"))
-        }
         if groups.is_empty() { return Err(ExprError::new("A chart's config needs a primaryGrouping")) }
         // Exported charts leave measures out when they only count the records in each group
         if measures.is_empty() {

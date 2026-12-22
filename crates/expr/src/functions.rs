@@ -1444,10 +1444,14 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
 /// Runs a smart service, then whichever of onSuccess and onError applies.
 pub(crate) fn service(ctx: &Ctx, name: &str, named: Fields, env: &Env) -> Result<Value> {
     let hook = |k: &str| named.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).and_then(|(_, v)| if let Value::Func(c) = v { if let Closure::Lazy(e, en) = &**c { return Some((e.clone(), en.clone())) } None } else { None });
-    let args: Fields = named.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("onSuccess") && !k.eq_ignore_ascii_case("onError")).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let args: Fields = named.iter().filter(|(k, _)| !["onSuccess", "onError", "onIncomplete"].iter().any(|h| k.eq_ignore_ascii_case(h))).map(|(k, v)| (k.clone(), v.clone())).collect();
     let _ = env;
     match ctx.host.service(name, &args) {
-        Ok(v) => { if let Some((e, en)) = hook("onSuccess") { let en = en.child(""); if let Some(f) = v.fields() { for (k, x) in f { en.set("fv", k, x.clone()) } } if returns_value(&e) { return ctx.eval(&e, &en) } ctx.exec_saves(&e, &en, &v)? } Ok(v) }
+        Ok(v) => {
+            // A process always runs until something makes it wait. Whoever asked for that hears when it did wait
+            let asked = args.iter().any(|(k, v)| k.eq_ignore_ascii_case("isSynchronous") && v.truthy());
+            let waits = asked && v.field("processInfo").is_some_and(|p| p.field("pv").is_none_or(Value::is_null));
+            if let Some((e, en)) = hook(if waits { "onIncomplete" } else { "onSuccess" }) { let en = en.child(""); if let Some(f) = v.fields() { for (k, x) in f { en.set("fv", k, x.clone()) } } if returns_value(&e) { return ctx.eval(&e, &en) } ctx.exec_saves(&e, &en, &v)? } Ok(v) }
         Err(x) => { if let Some((e, en)) = hook("onError") { let en = en.child(""); en.set("fv", "errorMessage", Value::text(&x.message)); en.set("fv", "error", Value::map([("message".to_string(), Value::text(&x.message))].into_iter().collect())); if returns_value(&e) { return ctx.eval(&e, &en) } ctx.exec_saves(&e, &en, &Value::Null)?; return Ok(Value::Null) } Err(x) }
     }
 }

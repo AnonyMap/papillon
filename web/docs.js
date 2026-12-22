@@ -201,7 +201,7 @@ a!measure|Data|function, field, filters, alias|COUNT, SUM, AVG, MIN or MAX
 a!save|Saving|target, value|Saves a value into a variable. Use save!value for what was entered
 a!writeRecords|Saving|records, onSuccess, onError|Creates or updates records
 a!deleteRecords|Saving|records, onSuccess, onError|Deletes records
-a!startProcess|Saving|processModel, processParameters, onSuccess, onError|Starts a process
+a!startProcess|Saving|processModel, processParameters, isSynchronous, onSuccess, onError, onIncomplete|Starts a process
 a!cancelProcess|Saving|processId, onSuccess, onError|Cancels a running process
 a!completeTask|Saving|taskId, taskInputs, onSuccess, onError|Completes a task assigned to this person
 a!createFolder|Saving|name, parentFolder, onSuccess, onError|Creates a folder for documents

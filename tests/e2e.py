@@ -4214,6 +4214,11 @@ def main():
     assert adm.raw("POST","/suite/webapi/msg-reply",b"x")[0]==200
     to_left = model("MSG To left",[],[start18,send18(1,receiver,"LEFT",[2]),end18]); started(to_left,{})
     check("a message reaches a process whose starter has left",until(lambda:left()["status"]=="completed"))
+    for m_, sync, heard in [(child18,"true","waits"),(child18,"false","done"),(answerer,"true","failed"),(stops,"true","waits")]:
+        s_ = Screen(adm,kind="preview",expression=f"""a!localVariables(local!out,{{a!textField(label:"Out",value:local!out,readOnly:true),a!buttonWidget(label:"Go",saveInto:
+            a!startProcess(processModel:"{m_}",processParameters:a!map(),isSynchronous:{sync},onSuccess:a!save(local!out,"done"),onIncomplete:a!save(local!out,"waits"),onError:a!save(local!out,"failed")))}})""")
+        s_.send("Go"); eq(f"a synchronous start tells whether the process finished ({sync})",find(s_.ui,labelled("Out"))["value"],heard)
+    for p_ in sql_one("select string_agg(id::text,',') from pp_process where parent is null and status='active' and model in ('%s','%s')"%(child18,stops)).split(","): cancel18(p_)
     section("Held email")
     assert sql("insert into pp_outbox(recipients,subject,body,status) values ('someone@example.org','Kept','x','held')")
     c, r = adm("POST","/suite/api/admin/outbox/send",{}); check("held mail needs a mail server first",c==409 and "smtp.host" in str(r),r)
@@ -7202,7 +7207,7 @@ def exercise_expression_options(adm):
     both = '{"'+groups[0]+'","'+groups[1]+'"}'
     for flag,result in [("true",False),("false",True)]:
         eq("matchAllGroups "+flag,value(f'a!isUserMemberOfGroup("dee",{both},matchAllGroups:{flag})').get("value"),result)
-    for expr,key in [('a!grouping(label:"A")',"label"),('a!addDateTime(now(),years:1,useProcessCalendar:true)',"useProcessCalendar"),
+    for expr,key in [('a!addDateTime(now(),years:1,useProcessCalendar:true)',"useProcessCalendar"),
                      ('a!addDateTime(now(),processCalendarName:"Unused")',"processCalendarName")]:
         check("reject "+expr,key in value(expr).get("error",""))
     # Friday 16:30 plus two working hours lands on Monday morning.
@@ -7224,7 +7229,7 @@ def exercise_expression_options(adm):
     modern = chart.replace(measure,f'a!measure({tag},"COUNT","n","By tag")')
     eq("field-first measure label",Screen(adm,kind="preview",expression=modern).ui["series"][0]["label"],"By tag")
     formatted = measure[:-1]+',formatValue:"INTEGER")'
-    check("unsupported chart measure format named","formatValue" in str(value(chart.replace(measure,formatted))))
+    eq("a chart ignores a measure format it can't show",Screen(adm,kind="preview",expression=chart.replace(measure,formatted)).ui["categories"][0],"Group A")
     raw = f"""a!queryRecordType(recordType:'recordType!FLT Box',fields:a!aggregationFields(groupings:{group},measures:{formatted}),
         pagingInfo:a!pagingInfo(1,1)).data"""
     eq("presentation options leave query keys and values raw",value(raw).get("value"),[dict(tag="A",n=4)])
@@ -7232,8 +7237,6 @@ def exercise_expression_options(adm):
         expr = f'a!buttonWidget(label:"Try",saveInto:a!{name}({key}:{arg}))'
         c,r = Screen(adm,kind="preview",expression=expr).send("Try")
         check(name+" refuses "+key,c==400 and key in str(r),r)
-    refused("startProcess","onIncomplete",'error("must stay lazy")')
-    refused("startProcess","isSynchronous")
     refused("createKnowledgeCenter","description",'"note"')
     for source in ["DataStoreEntity","ProcessReport"]:
         for fmt in ["Excel","Csv"]:
