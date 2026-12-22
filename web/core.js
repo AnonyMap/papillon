@@ -209,6 +209,7 @@ export function zonePicker(value = '', inherit = true) {
   if (value) ids.add(value);
   return select([...(inherit ? [['', 'Environment default']] : []), ...ids], value);
 }
+export const bytes = n => n == null ? '–' : n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 export const ago = t => { if (!t) return 'never'; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(t).toLocaleDateString(undefined, { timeZone: timeZone(), day: 'numeric', month: 'short', year: 'numeric' }); };
 export function table(heads, rows, empty = 'Nothing here yet.') {
   if (!rows.length) return h('p', { class: 'empty' }, empty);

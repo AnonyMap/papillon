@@ -7218,6 +7218,7 @@ def main():
     exercise_model_functions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql, sql_one)
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_grid_parameters(Client(a,key=dk), sql)
+    exercise_unused_files(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
     exercise_search_pages(Client(a,"dee",passwords["dee"]), sql)
     exercise_export_text(Client(a,key=dk), sql)
     exercise_chart_formats(Client(a,key=dk))
@@ -8168,6 +8169,34 @@ def process_priority(adm, app):
         eq("save process priority", adm("PUT", path, dict(version=obj["version"], model=obj["model"]))[0], 200)
         obj = adm("GET", path)[1]
         eq("reopen process priority", obj["model"].get("priority"), priority)
+
+def exercise_unused_files(adm, designer, sql, sql_one):
+    section("Files nothing uses")
+    path = "/suite/api/admin/unused-files"
+    eq("only administrators see them", (designer("GET",path)[0],designer("POST",path+"/delete",dict(ids=["x"]))[0]), (403,403))
+    names = ["alone","fresh","row","array","json","process","versioned","upper"]
+    files = {n: designer.upload(n+".txt",n.encode()) for n in names}
+    ids = "','".join(files.values())
+    def listed():
+        c,r = adm("GET",path); assert c == 200,r
+        return sorted(f["name"] for f in r["files"] if f["id"] in files.values())
+    eq("nothing uploaded in the last week is listed",listed(),[])
+    assert sql(f"update pp_document set created_at=now()-interval '30 days' where id in ('{ids}') and id<>'{files['fresh']}'")
+    assert sql("create table appdata.uf_use (id int primary key, doc text, more text[], extra jsonb)")
+    assert sql(f"""insert into appdata.uf_use values (1,'{files["row"]}',null,null),(2,null,array['x','{files["array"]}'],null),
+        (3,null,null,'{{"a":[{{"$obj":"document","id":"{files["json"]}"}}]}}'),(4,'see /suite/api/documents/{files["upper"].upper()} there',null,null)""")
+    assert sql(f"insert into pp_setting values ('uf.test','\"{files['process']}\"')")
+    c,r = adm("GET",path); mine = [f for f in r["files"] if f["id"] in files.values()]
+    eq("only files that no table mentions are listed",sorted(f["name"] for f in mine),["alone.txt","versioned.txt"])
+    eq("with who uploaded them and their size",[(f["by"],f["size"]) for f in mine if f["name"]=="alone.txt"],[("dee",5)])
+    assert sql(f"update pp_document set version=2,version_at=now() where id='{files['versioned']}'")
+    eq("a file replaced this week isn't",listed(),["alone.txt"])
+    c,r = adm("POST",path+"/delete",dict(ids=list(files.values())+["nothing"]))
+    eq("deleting keeps everything in use",(c,r),(200,dict(deleted=1,kept=8)))
+    eq("and the rest are still there",sql_one(f"select count(*) from pp_document where id in ('{ids}')"),"7")
+    check("the audit names the file",sql_one(f"select detail from pp_audit where action='unused-file-deleted' and target='{files['alone']}'")=="alone.txt, uploaded by dee")
+    eq("a broken request is refused",(adm("POST",path+"/delete",dict(ids="x"))[0],adm("POST",path+"/delete",dict(ids=[]))[0]),(400,400))
+    assert sql("drop table appdata.uf_use") and sql("delete from pp_setting where key='uf.test'")
 
 def exercise_search_pages(designer, sql):
     section("Record search, sorting and row rules")

@@ -181,3 +181,59 @@ pub fn versions(h: &PHost, id: &str, r: &Req, number: Option<&str>) -> Result<Re
         "at": x.get::<_, chrono::DateTime<chrono::Utc>>(3)
     })).collect::<Vec<_>>())))
 }
+
+/// Files outside any folder that nothing in this database mentions: mostly uploads on forms that were never submitted.
+/// Only the first `ids`, if given. Anything that can't be read is an error, because a missed mention would list a file in use.
+/// Outside databases aren't searched, and neither are the sign-in and audit logs, which only say what happened.
+fn unused(t: &mut postgres::Transaction, ids: Option<&[String]>) -> Result<Vec<String>> {
+    const ID: &str = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+    t.batch_execute("set local statement_timeout='30s'")?;
+    let mut left: Vec<String> = t.query("select id from pp_document where folder is null and portal_screen is null and locked_by is null
+        and id ~ ('^' || $1 || '$') and greatest(created_at,version_at) < now()-interval '7 days' and ($2::text[] is null or id=any($2)) order by created_at, id", &[&ID, &ids])?
+        .iter().map(|r| r.get(0)).collect();
+    if left.is_empty() { return Ok(left) }
+    let tables = t.query("select format('%I.%I', n.nspname, c.relname), string_agg(format('%I::text', a.attname), ', ' order by a.attnum)
+        from pg_class c join pg_namespace n on n.oid=c.relnamespace join pg_attribute a on a.attrelid=c.oid and a.attnum>0 and not a.attisdropped
+        join pg_type y on y.oid=a.atttypid left join pg_type b on b.oid=y.typbasetype
+        where c.relkind in ('r','f') and n.nspname not in ('information_schema','pg_catalog') and n.nspname !~ '^pg_(toast|temp)'
+        and c.oid <> all (array['pp_document','pp_document_version','pp_audit','pp_login','pp_session']::regclass[]) and has_table_privilege(c.oid,'select')
+        and (coalesce(b.typcategory,y.typcategory) in ('S','A','C') or coalesce(b.typname,y.typname) in ('json','jsonb','xml','uuid','hstore'))
+        group by c.oid, n.nspname, c.relname order by pg_relation_size(c.oid), 1", &[])?;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    for row in &tables {
+        let (table, columns): (String, String) = (row.get(0), row.get(1));
+        if std::time::Instant::now() > end { anyhow::bail!("Checking what uses these files took over two minutes, so none are listed") }
+        // One pass over the table, whatever the number of files
+        let used: std::collections::HashSet<String> = t.query(&format!("select distinct m[1] from {table} t, lateral regexp_matches(lower(concat_ws(' ', {columns})), $1, 'g') m where m[1]=any($2)"), &[&format!("({ID})"), &left])
+            .with_context(|| format!("Couldn't check whether {table} uses these files, so none are listed"))?.iter().map(|r| r.get(0)).collect();
+        left.retain(|id| !used.contains(id));
+        if left.is_empty() { break }
+    }
+    Ok(left)
+}
+
+pub fn list_unused(c: &mut Conn) -> Result<Resp> {
+    let mut t = c.transaction()?;
+    let ids = unused(&mut t, None)?;
+    let size: i64 = t.query_one("select coalesce(sum(size),0)::bigint from pp_document where id=any($1)", &[&ids])?.get(0);
+    let rows = t.query("select id,name,ext,size,created_by,created_at from pp_document where id=any($1) order by created_at,id limit 500", &[&ids])?;
+    Ok(Resp::json(json!({ "count": ids.len(), "size": size, "files": rows.iter().map(|r| json!({
+        "id": r.get::<_, String>(0), "name": full_name(r.get(1), r.get(2)), "size": r.get::<_, i64>(3),
+        "by": r.get::<_, String>(4), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(5) })).collect::<Vec<_>>() })))
+}
+fn full_name(name: &str, ext: &str) -> String { if ext.is_empty() { name.into() } else { format!("{name}.{ext}") } }
+
+/// Deletes the chosen files that still aren't used, and says how many that was.
+pub fn delete_unused(c: &mut Conn, user: &str, ids: &[String]) -> Result<Resp> {
+    if ids.is_empty() || ids.len() > 500 { return deny(400, "Choose 1 to 500 files") }
+    let mut t = c.transaction()?;
+    t.query("select 1 from pp_document where id=any($1) order by id for update", &[&ids])?;
+    let still = unused(&mut t, Some(ids))?;
+    let gone = t.query("delete from pp_document where id=any($1) returning id,name,ext,created_by", &[&still])?;
+    for r in &gone {
+        let detail = format!("{}, uploaded by {}", full_name(r.get(1), r.get(2)), r.get::<_, String>(3));
+        crate::store::audit(&mut t, user, "unused-file-deleted", r.get(0), &detail)?;
+    }
+    t.commit()?;
+    Ok(Resp::json(json!({ "deleted": gone.len(), "kept": ids.len() - gone.len() })))
+}

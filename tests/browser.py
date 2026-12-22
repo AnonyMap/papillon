@@ -687,8 +687,9 @@ with sync_playwright() as p:
         adm.get_by_role("button",name="Download JSON").click()
     assert b'Process cleanup disabled' in report.value.path().read_bytes()
     done("the risk report displays and downloads risks")
-    for page in "overview users groups signin keys plugins processes jobs deployments outbox mailboxes audit logs settings".split():
+    for page in "overview users groups signin keys plugins processes jobs deployments outbox mailboxes files audit logs settings".split():
         adm.goto(f"{URL}/suite/admin/{page}"); expect(adm.locator(".side-nav")).to_be_visible(); expect(adm.locator("h1")).to_be_visible(); shot(adm, "admin-" + page)
+    adm.goto(f"{URL}/suite/admin/files"); adm.get_by_role("button",name="Look for unused files").click(); expect(adm.get_by_text("No unused files.")).to_be_visible()
     adm.goto(f"{URL}/suite/admin/settings")
     setting = adm.get_by_role("row").filter(has_text="export.max-rows")
     change = setting.get_by_role("button", name="Change")

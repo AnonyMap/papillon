@@ -460,6 +460,8 @@ PostgreSQL holds metadata, permissions and version history. It also holds the fi
 3. Run `papillon migrate-documents` once. It verifies each upload before removing the database bytes, including earlier versions. Retry after interruptions.
 4. To return to PostgreSQL, change storage to `database`, keep the credentials, restart and run `papillon migrate-documents --to-database`.
 
+**Files nothing uses.** A file uploaded on a form that is never submitted stays in Papillon. In the admin console, Unused files lists the ones older than a week that are in no folder and that no table in this database mentions, and an administrator can delete them. The search reads every text, JSON and list column, so run it at a quiet time on a large database. It gives up, listing nothing, if a table can't be read within 30 seconds. It doesn't search outside databases, and deleted files don't come back, so check the list if other systems keep document numbers.
+
 **Back up the bucket separately.** The tar archive contains database references. Keep the same bucket or restore its contents before starting a restored environment. Files use SHA-256 keys and may be shared between versions. Deletion and failed transactions can leave unreferenced objects. Papillon never removes bucket objects automatically.
 
 **Use a dedicated bucket per environment.** Keep the node UUID with your recovery configuration. Give a clone its own UUID, credentials and bucket. Copying both the database and the node setting gives a clone the original environment’s sweep rights.

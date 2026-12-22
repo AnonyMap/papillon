@@ -482,6 +482,12 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             ok()
         }
         ("GET", ["outbox"]) => js(json!(c.query("select id,recipients,subject,body,status,at,error from pp_outbox order by id desc limit 100", &[])?.iter().map(|x| json!({ "id": x.get::<_, i64>(0), "to": x.get::<_, String>(1), "subject": x.get::<_, String>(2), "body": x.get::<_, String>(3), "status": x.get::<_, String>(4), "at": x.get::<_, Time>(5), "error": x.get::<_, Option<String>>(6) })).collect::<Vec<_>>())),
+        ("GET", ["unused-files"]) => crate::documents::list_unused(&mut c),
+        ("POST", ["unused-files", "delete"]) => {
+            let j = r.json()?;
+            let ids: Vec<String> = serde_json::from_value(j["ids"].clone()).context("Send the files to delete")?;
+            crate::documents::delete_unused(&mut c, &u.username, &ids)
+        }
         ("GET", ["audit"]) => { let reg = app.store.fresh(&mut c)?; js(json!(c.query("select at,username,action,target,detail from pp_audit where action not like 'sign-in%' order by id desc limit 200", &[])?.iter().map(|x| json!({ "at": x.get::<_, Time>(0), "user": x.get::<_, String>(1), "action": x.get::<_, String>(2), "target": x.get::<_, String>(3), "name": reg.get(&x.get::<_, String>(3)).map(|o| o.name.clone()), "detail": x.get::<_, String>(4) })).collect::<Vec<_>>())) },
         ("GET", ["logs", f]) => match app.log.tail(f, 500) { Some(l) => js(json!(l)), None => deny(404, "No such log") },
         ("POST", ["plugins","components"]) => {

@@ -1,7 +1,7 @@
 import { describe } from './plan.js';
 import { product, term } from './terms.js';
 // Designer's own pages: applications, Explore, Build, Packages, Deploy, Monitor, and application settings.
-import { timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, listTable, loadProblem, problemDetails, visit, confirmBox, upgradeButton, repairButton, session, popMenu } from './core.js';
+import { timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, listTable, loadProblem, problemDetails, visit, confirmBox, upgradeButton, repairButton, session, popMenu, bytes } from './core.js';
 import { KIND, MAKE, enc, objects, kindIcon, canCopy, pathOf, openObj, objLink, frame, createBox, duplicateBox, importBox, removeBox, usesBox, propertiesBox, securityBox, versionsBox, tagChooser } from './studio.js';
 import { reportPage, insightsTitle } from './insights.js';
 import { forgetNames } from './expr.js';
@@ -350,7 +350,7 @@ export async function monitor(app) {
   }
   here();
   const id = app?.uuid, box = h('div', {}), bar = h('div', {}), stored = sessionStorage.getItem('pp-monitor') || 'health'; let level = '', group = '';
-  const bytes = n => n == null ? '–' : n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`, secs = s => s == null ? '–' : s < 1 ? `${Math.round(s * 1000)} ms` : s < 90 ? `${s.toFixed(1)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`;
+  const secs = s => s == null ? '–' : s < 1 ? `${Math.round(s * 1000)} ms` : s < 90 ? `${s.toFixed(1)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`;
   const sum = k => d.models.reduce((n, x) => n + (x.runs[k] || 0), 0), warn = m.findings.filter(f => f.level === 'warning'), stat = (t, rows, go1) => h('section', { class: 'mon-card' }, h('h2', {}, go1 ? h('button', { type: 'button', class: 'linkish strong', onclick: go1 }, t) : t), h('dl', {}, rows.map(([k, v, c]) => [h('dt', {}, k), h('dd', { class: c || '' }, v)])));
   const ST = { active: ['', 'Active'], paused: ['down', 'Stopped on an error'], completed: ['up', 'Completed'], cancelled: ['muted', 'Cancelled'] };
   const PAGES = {

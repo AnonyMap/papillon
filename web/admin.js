@@ -1,8 +1,8 @@
 import { entryControl, fieldValue } from './render.js';
 import { term, setTerminology } from './terms.js';
 // Admin console, for whoever runs the servers.
-import { visit, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, loadProblem, problemDetails, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
-const enc = encodeURIComponent, PAGES = { overview: 'Overview', get health() { return term('healthcheck'); }, branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
+import { visit, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, loadProblem, problemDetails, field, input, select, dialog, ago, bytes, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
+const enc = encodeURIComponent, PAGES = { overview: 'Overview', get health() { return term('healthcheck'); }, branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', files: 'Unused files', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   if (session.user.role !== 'admin' && ['users', 'groups'].includes(p)) throw new Error('Only administrators can manage users and groups. Ask an administrator for help.');
   const f = V[p]; if (!f) throw new Error('There is no such page.');
@@ -374,6 +374,25 @@ const V = {
     const send = async id => { const { queued } = await api('POST', 'admin/outbox/send', id ? { id } : {}); toast(`${queued} on the way`); reload(); };
     return [head('Email', 'Everything apps sent. Without a mail server (smtp.host), messages are held here. Once there is one, send the held ones from here.',
       l.some(m => m.status === 'held') && btn('Send all held', () => dialog('Send all held email?', h('p', {}, 'Every held message goes out now, including old ones not listed here.'), [['Cancel', () => {}], ['Send', () => send()]]))), table(['To', 'Subject', 'Status', 'When', ''], l.map(m => [m.to, m.subject, [m.status, problemDetails(m.error, 'Delivery details')], ago(m.at), h('div', { class: 'row' }, btn('Read', () => dialog(m.subject || 'Message', h('p', { class: 'pre' }, m.body)), 'small'), m.status === 'held' && btn('Send', () => send(m.id), 'small'))]), 'No messages.')]; },
+  async files() {
+    const box = h('div', {});
+    const look = async () => {
+      fill(box, h('p', { class: 'muted', role: 'status' }, 'Looking through the database…'));
+      let d; try { d = await api('GET', 'admin/unused-files'); } catch (e) { fill(box, h('p', { class: 'down', role: 'alert' }, e.message)); return; }
+      const checks = d.files.map(f => h('input', { type: 'checkbox', value: f.id, 'aria-label': 'Choose ' + f.name }));
+      const chosen = () => checks.filter(c => c.checked).map(c => c.value);
+      const remove = async () => {
+        const ids = chosen(); if (!ids.length) { toast('Choose the files to delete', true); return; }
+        if (!await confirmBox(`Delete ${ids.length} ${ids.length === 1 ? 'file' : 'files'}?`, 'Another system or an outside database could still refer to them. This can’t be undone.', 'Delete')) return;
+        const r = await api('POST', 'admin/unused-files/delete', { ids });
+        toast(`${r.deleted} deleted` + (r.kept ? `, ${r.kept} kept because something uses them now or they’re gone already` : '')); await look();
+      };
+      const all = h('input', { type: 'checkbox', 'aria-label': 'Choose all', onchange: () => checks.forEach(c => { c.checked = all.checked; }) });
+      fill(box, d.files.length ? h('div', { class: 'row' }, h('p', { class: 'grow' }, `${d.count.toLocaleString()} ${d.count === 1 ? 'file' : 'files'}, ${bytes(d.size)} in total.` + (d.count > d.files.length ? ` The oldest ${d.files.length} are shown.` : '')), h('label', { class: 'check' }, all, ' Choose all'), btn('Delete chosen', remove, 'danger')) : null,
+        table(['', 'File', 'Size', 'Uploaded'], d.files.map((f, i) => [checks[i], h('a', { href: '/suite/api/documents/' + enc(f.id), download: '' }, f.name), bytes(f.size), `${ago(f.at)} by ${f.by}`]), 'No unused files.'));
+    };
+    return [head('Unused files', 'Files older than a week that are in no folder and that nothing in this database mentions, such as uploads on forms nobody submitted. Outside databases aren’t searched.', btn('Look for unused files', look, 'primary')), box];
+  },
   async audit() { const l = await api('GET', 'admin/audit'); return [head('Design changes', 'The latest 200 changes to objects, accounts and settings. Logs has the whole audit log, with sign-ins.'), table(['When', 'User', 'Action', 'Object', 'Detail'], l.map(a => [new Date(a.at).toLocaleString(undefined, { timeZone: timeZone() }), a.user, a.action, a.name ? link('/suite/design/object/' + enc(a.target), a.name) : a.target, a.detail]))]; },
   async logs(f = 'server.log') { const l = await api('GET', 'admin/logs/' + f); return [head('Logs', 'The last 500 lines from the node that answered. Each node keeps its own files.', select([['server.log', 'Server'], ['audit.csv', 'Audit'], ['deployments.csv', 'Deployments']], f, { 'aria-label': 'Log', onchange: e => { history.replaceState({}, '', '/suite/admin/logs/' + e.target.value); reload(); } }), btn('Refresh', reload)), h('pre', { class: 'log', tabindex: 0 }, l.join('\n') || 'No entries in this log.')]; },
   async settings() {
