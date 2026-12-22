@@ -151,6 +151,14 @@ impl Table {
         }
         Ok(old)
     }
+    /// A field worked out while reading that one of this type's own row rules uses.
+    pub fn moving_rule(&self) -> Option<String> {
+        let rules: Vec<String> = self.rt.as_ref()?.data["rowSecurity"].as_array()?.iter().filter_map(|r| r["expr"].as_str().map(str::to_lowercase)).collect();
+        self.cols.iter().filter(|c| c.live.is_some()).find(|c| {
+            let (name, id) = (format!(".fields.{}'", c.name.to_lowercase()), format!("/{}", c.uuid.to_lowercase()));
+            rules.iter().any(|r| r.contains(&name) || !c.uuid.is_empty() && r.contains(&id))
+        }).map(|c| c.name.clone())
+    }
     // Only physical records may reach SQL, including via relationships and writes.
     /// The same checked PostgreSQL shape that Designer previews before mapping a table.
     pub fn import_table(h: &crate::host::PHost, name: &str) -> anyhow::Result<Table> {

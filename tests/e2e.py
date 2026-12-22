@@ -8109,6 +8109,8 @@ def exercise_live_fields(adm, dee, made, sql, sql_one):
     check("too many rows to work out are refused with a reason", "limited to 10000 records" in json.dumps(r), r)
     eq("a filter brings them within reach", ids_of(dee,"Item","in","{1,3,10}"), [1,10])
     assert sql("delete from appdata.rtc_item where id>=10")
+    found = [f["text"] for f in adm("GET",studio+"health")[1]["findings"] if f["uuid"]==item["uuid"]]
+    check("Design Guidance warns before that happens", any("uses risky" in t for t in found), found)
     now = adm("GET",studio+"objects/"+item["uuid"])[1]["data"]["fields"]
     link = dict(type="ONE_TO_MANY",target=item["uuid"]); at = {f["name"]:f["uuid"] for f in now}; me = box["data"]["fields"][0]["uuid"]
     update(item,rowSecurity=[])

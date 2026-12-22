@@ -439,6 +439,11 @@ pub(crate) fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<
         if o.kind == "rule" { rules += 1; if tested.get(&o.uuid).copied().unwrap_or(0) > 0 { cases += 1 } else { add(o, "recommendation", "Tests", "It has no test cases".into()) } }
         if unused.contains(&o.uuid) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "connectedSystem") { add(o, "recommendation", "Unreferenced", "Nothing uses it".into()) }
         for t in expression_findings(o, &h.reg, &slow) { add(o, t.0, t.1, t.2) }
+        if o.kind == "recordType" {
+            if let Some(field) = crate::records::Table::record(&h.reg, o).ok().and_then(|t| t.moving_rule()) {
+                add(o, "warning", "Security", format!("A row rule uses {field}, which is worked out while reading. That works for up to 10,000 records; larger lists are refused. Use a stored field and a date filter for a table that grows"))
+            }
+        }
         if o.description.trim().is_empty() && !matches!(o.kind.as_str(), "datatype" | "document") { add(o, "recommendation", "Descriptions", "It has no description".into()) }
         if let Some(t) = naming(o, prefixes.get(&o.uuid).map_or(&[][..], |v| &v[..])) { add(o, "recommendation", "Naming", t) }
     }
