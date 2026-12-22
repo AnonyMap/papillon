@@ -475,9 +475,11 @@ Give the maintenance account ListBucket on the `documents/` prefix and DeleteObj
 ```
 papillon backup nightly.tar
 papillon stop                       # every node
-papillon restore nightly.tar --yes  # replaces the whole database, in one transaction
+papillon restore nightly.tar --yes  # replaces Papillon's tables and every table in the backup, in one transaction
 papillon start
 ```
+
+Data tables made after the backup stay in the database, without their links to other tables. Drop them yourself if you don't want them.
 
 These use `pg_dump` and `pg_restore`, which must match the server's major version or be newer. The container image has version 17.
 

@@ -561,11 +561,13 @@ fn replace_database(c: &Config, dump: &Path) -> Result<()> {
         out.write_all(b"begin;\ndo $$ declare t text; begin for t in select format('%I.%I', schemaname, tablename) from pg_tables where schemaname='public' and starts_with(tablename, 'pp_') loop execute 'drop table if exists '||t||' cascade'; end loop; end $$;\n")?;
         let mut script = std::io::BufReader::new(from.stdout.take().context("pg_restore has no output")?);
         // The script starts with everything it drops, before any data
-        let (mut line, mut dropping) = (vec![], true);
+        let (mut line, mut dropping, mut schemas) = (vec![], true, true);
         while { line.clear(); script.read_until(b'\n', &mut line)? > 0 } {
             // A view that others depend on is emptied there, not dropped
             if dropping && line.starts_with(b"CREATE ") && !line.starts_with(b"CREATE OR REPLACE VIEW ") { dropping = false }
             if dropping { line = with_cascade(line) }
+            if line.starts_with(b"COPY ") { schemas = false }
+            if schemas { line = keep_schema(line) }
             out.write_all(&line)?;
         }
         if !from.wait()?.success() { bail!("pg_restore couldn't read the backup") }
@@ -579,9 +581,14 @@ fn replace_database(c: &Config, dump: &Path) -> Result<()> {
     if copied.is_err() || !done { bail!("The restore failed. It ran in one transaction, so the database is unchanged{}", copied.err().map(|e| format!(" ({e:#})")).unwrap_or_default()) }
     Ok(())
 }
+/// Dropping a schema would take tables made since the backup with it, and what people put in them.
+fn keep_schema(line: Vec<u8>) -> Vec<u8> {
+    if line.starts_with(b"DROP SCHEMA ") { return vec![b'\n'] }
+    match line.strip_prefix(b"CREATE SCHEMA ") { Some(name) => [b"CREATE SCHEMA IF NOT EXISTS ", name].concat(), None => line }
+}
 fn with_cascade(line: Vec<u8>) -> Vec<u8> {
     let table = line.starts_with(b"DROP TABLE IF EXISTS ") || line.starts_with(b"DROP VIEW IF EXISTS ") || line.starts_with(b"DROP MATERIALIZED VIEW IF EXISTS ")
-        || line.starts_with(b"DROP FUNCTION IF EXISTS ") || line.starts_with(b"DROP TYPE IF EXISTS ") || line.starts_with(b"DROP SEQUENCE IF EXISTS ") || line.starts_with(b"DROP SCHEMA IF EXISTS ")
+        || line.starts_with(b"DROP FUNCTION IF EXISTS ") || line.starts_with(b"DROP TYPE IF EXISTS ") || line.starts_with(b"DROP SEQUENCE IF EXISTS ")
         || (line.starts_with(b"ALTER TABLE IF EXISTS ") && line.windows(27).any(|w| w == b" DROP CONSTRAINT IF EXISTS "));
     match line.strip_suffix(b";\n") { Some(l) if table => [l, b" CASCADE;\n"].concat(), _ => line }
 }
@@ -590,6 +597,8 @@ fn restores_drop_what_depends_on_a_table() {
     let f = |s: &str| String::from_utf8(with_cascade(s.into())).unwrap();
     assert_eq!(f("DROP TABLE IF EXISTS public.pp_user;\n"), "DROP TABLE IF EXISTS public.pp_user CASCADE;\n");
     assert_eq!(f("ALTER TABLE IF EXISTS ONLY public.a DROP CONSTRAINT IF EXISTS a_pkey;\n"), "ALTER TABLE IF EXISTS ONLY public.a DROP CONSTRAINT IF EXISTS a_pkey CASCADE;\n");
+    let k = |s: &str| String::from_utf8(keep_schema(s.into())).unwrap();
+    assert_eq!([k("DROP SCHEMA IF EXISTS appdata;\n"), k("CREATE SCHEMA appdata;\n"), k("CREATE TABLE appdata.a (\n")], ["\n", "CREATE SCHEMA IF NOT EXISTS appdata;\n", "CREATE TABLE appdata.a (\n"]);
     assert_eq!(f("DROP INDEX IF EXISTS public.i;\n"), "DROP INDEX IF EXISTS public.i;\n");
     assert_eq!(f("ALTER TABLE IF EXISTS public.a ALTER COLUMN id DROP DEFAULT;\n"), "ALTER TABLE IF EXISTS public.a ALTER COLUMN id DROP DEFAULT;\n");
 }
