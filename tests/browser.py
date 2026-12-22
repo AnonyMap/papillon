@@ -301,7 +301,7 @@ with sync_playwright() as p:
     expect(idle.get_by_label("Username")).to_be_visible(); expect(idle.get_by_text("Your session ended, so the page was cleared")).to_be_visible()
     expect(idle.locator("dialog[open]")).to_have_count(0); expect(idle.get_by_role("heading", name="Home")).to_have_count(0)
     done("an unattended page clears itself when its session ends")
-    idle.context.close()
+    idle.context.close(); idle = person("ana")
     # The limit in hours can't be extended, so it is announced
     late = person("ana"); late.clock.install()
     def soon(route):
