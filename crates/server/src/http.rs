@@ -84,6 +84,7 @@ fn failure(app: &App, path: &str, e: anyhow::Error) -> Resp {
         let code = db.code().code();
         #[cfg(target_arch = "wasm32")]
         let code = db.code();
+        if let Some(message) = crate::db::conflict(code) { return Resp::json(json!({"error":message})).code(409) }
         if code == "PP409" {
             return Resp::json(json!({"error":db.message()})).code(409)
         }

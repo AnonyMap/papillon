@@ -44,16 +44,38 @@ pub fn failed(e: &anyhow::Error) -> Option<u16> { e.chain().any(|x| x.is::<postg
 /// A browser worker has one thread, so the caller waits after all.
 #[cfg(target_arch = "wasm32")]
 pub fn background(f: impl FnOnce()) { f() }
+/// These can surface during a write or later, when COMMIT checks deferred constraints.
+/// Never expose the constraint name or the other record's values.
+pub fn conflict(code: &str) -> Option<&'static str> {
+    match code {
+        "23505" => Some("Another record already uses this value. Choose a different value"),
+        "23503" => Some("A related record is missing or still in use. Check the related records and try again"),
+        "23P01" => Some("This change conflicts with another record. Check the values and try again"),
+        "40001" | "40P01" | "55P03" => Some("Another change is in progress. Refresh and try again"),
+        _ => None,
+    }
+}
+
 /// Creates or updates tables. Safe to run from several nodes at once.
 pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
     let mut c = p.get()?;
     // Keep the migration lock across the commit and all four concurrent builds.
     // A blocking SELECT could hold an old snapshot that the index builder needs to drain.
     #[cfg(not(target_arch = "wasm32"))]
-    while !c.query_one("select pg_try_advisory_lock(7271001)", &[])?.get::<_, bool>(0) {
-        std::thread::sleep(std::time::Duration::from_millis(250));
+    {
+        let start = std::time::Instant::now();
+        let mut report = 5;
+        while !c.query_one("select pg_try_advisory_lock(7271001)", &[])?.get::<_, bool>(0) {
+            if start.elapsed().as_secs() >= report {
+                log.warn("Waiting for another node to finish migrating the database (advisory lock 7271001)");
+                report += 30;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
     }
     let result = migrate_locked(&mut c, log);
+    #[cfg(not(target_arch = "wasm32"))]
+    let result = result.and_then(|_| concurrent_indexes(&mut c, p, log));
     #[cfg(not(target_arch = "wasm32"))]
     c.execute("select pg_advisory_unlock(7271001)", &[])?;
     result
@@ -69,7 +91,35 @@ const INDEXES: &[(&str, &str, &str)] = &[
 ];
 
 #[cfg(not(target_arch = "wasm32"))]
-fn concurrent_indexes(c: &mut Conn, log: &crate::log::Log) -> Result<()> {
+fn index_command(c: &mut Conn, pool: &Pool, log: &crate::log::Log, name: &str, sql: &str) -> Result<()> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let pid: i32 = c.query_one("select pg_backend_pid()", &[])?.get(0);
+    // The builder is busy. Take short snapshots on another connection, without
+    // holding a transaction open between reports or logging anyone's SQL.
+    std::thread::scope(|scope| {
+        let (done, wait) = mpsc::channel::<()>();
+        scope.spawn(move || {
+            let mut interval = Duration::from_secs(5);
+            while let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(interval) {
+                interval = Duration::from_secs(30);
+                let detail = pool.try_get().and_then(|mut observer| observer.query_opt(
+                    "select concat_ws(', ', i.phase, a.wait_event_type || ' ' || a.wait_event,
+                        'blocking PIDs ' || pg_blocking_pids(a.pid)::text)
+                     from pg_stat_activity a left join pg_stat_progress_create_index i using(pid)
+                     where a.pid=$1", &[&pid]).ok().flatten());
+                let status = detail.as_ref().map_or("check pg_stat_activity for this PID", |r| r.get(0));
+                log.warn(&format!("Index {name} still in progress (PostgreSQL PID {pid}): {status}"));
+            }
+        });
+        let result = c.batch_execute(sql);
+        drop(done);
+        Ok(result?)
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn concurrent_indexes(c: &mut Conn, pool: &Pool, log: &crate::log::Log) -> Result<()> {
     for &(name, table, definition) in INDEXES {
         // A cancelled CREATE leaves an invalid index. IF NOT EXISTS would silently keep it.
         // Check on every start, even when the schema fingerprint was already committed.
@@ -77,10 +127,10 @@ fn concurrent_indexes(c: &mut Conn, log: &crate::log::Log) -> Result<()> {
             and indrelid=to_regclass($2) and not indisunique", &[&name, &table])? {
             if r.get::<_, bool>(0) { continue }
             log.warn(&format!("Rebuilding incomplete index {name}"));
-            c.batch_execute(&format!("drop index concurrently {name}"))?;
+            index_command(c, pool, log, name, &format!("drop index concurrently {name}"))?;
         }
         log.info(&format!("Building {name} concurrently"));
-        c.batch_execute(&format!("create index concurrently {name} on {table} {definition}"))?;
+        index_command(c, pool, log, name, &format!("create index concurrently {name} on {table} {definition}"))?;
     }
     Ok(())
 }
@@ -140,8 +190,6 @@ fn migrate_locked(c: &mut Conn, log: &crate::log::Log) -> Result<()> {
     t.execute("insert into pp_setting values ('schema', $1) on conflict (key) do update set value=$1", &[&serde_json::json!(SCHEMA_VERSION)])?;
     t.execute("insert into pp_setting values ('schema-sql', to_jsonb($1::text)) on conflict (key) do update set value=excluded.value", &[&fingerprint])?;
     t.commit()?;
-    #[cfg(not(target_arch = "wasm32"))]
-    concurrent_indexes(c, log)?;
     for (column, converted, skipped) in embedded {
         let line = format!("Embedded values in {column} converted {converted}, skipped {skipped}");
         if skipped > 0 { log.warn(&line) } else { log.info(&line) }
