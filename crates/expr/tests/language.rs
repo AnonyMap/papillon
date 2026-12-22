@@ -40,7 +40,7 @@ fn time_pattern_distinguishes_months_and_minutes() {
 #[test] fn lists() {
     is("{1,2,3}*10", "10; 20; 30"); is("{1,1,1,1,1}+{1,2}", "2; 3; 2; 3; 2"); is("{{1,2},{3,4}}", "1; 2; 3; 4");
     is("{10,20,30}[2]", "20"); is("{10,20,30}[{2,3,2}]", "20; 30; 20"); is("1={1,2,3}", "Yes; No; No");
-    is("index({1,2},5,\"none\")", "none"); is("length({})", "0"); is("wherecontains({\"b\"},{\"a\",\"b\"})", "2"); fails("{1}[4]", "no item 4");
+    assert_eq!(run("index({1,2},5,\"none\")"), Value::Null); is("index({1,2},5,9)", "9"); is("length({})", "0"); is("wherecontains({\"b\"},{\"a\",\"b\"})", "2"); fails("{1}[4]", "no item 4");
     is("union({1,2},{2,3})", "1; 2; 3"); is("remove({1,2,3},2)", "1; 3"); is("append({1},2)", "1; 2"); is("difference({1,2,3},{2})", "1; 3");
 }
 #[test]

@@ -2,27 +2,33 @@
 use crate::{auth::Level, host::PHost};
 use anyhow::{ensure, Result};
 use papillon_expr::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 // Runtime children inherit read access from their parent. Unfiled trees
 // remain private. This never grants document download or write access.
 pub fn visible_folder(h: &PHost, root: &str) -> Result<bool> {
+    Ok(visible_depth(h, root)?.is_some())
+}
+
+// Count the starting folder too. Descending into a runtime child uses one
+// more of the 64 checks unless its creator grants a shorter path.
+fn visible_depth(h: &PHost, root: &str) -> Result<Option<usize>> {
     let mut id = root.to_owned();
-    for _ in 0..64 {
+    for depth in 1..=64 {
         if let Some(rt) = id.strip_prefix("record:") {
-            return Ok(h.record_folder(&Value::text(rt)).is_ok())
+            return Ok(h.record_folder(&Value::text(rt)).is_ok().then_some(depth))
         }
         if let Some(o) = h.reg.get(&id) {
-            return Ok(matches!(o.kind.as_str(), "folder" | "documentFolder" | "communityKnowledgeCenter" | "knowledgeCenter")
-                && h.can(&o) >= Level::Viewer)
+            return Ok((matches!(o.kind.as_str(), "folder" | "documentFolder" | "communityKnowledgeCenter" | "knowledgeCenter")
+                && h.can(&o) >= Level::Viewer).then_some(depth))
         }
         let row = h.c.borrow_mut().query_opt("select parent,created_by from pp_folder where id=$1", &[&id])?;
-        let Some(row) = row else { return Ok(false) };
-        if h.ours(row.get(1))? { return Ok(true) }
-        let Some(parent) = row.get::<_, Option<String>>(0) else { return Ok(false) };
+        let Some(row) = row else { return Ok(None) };
+        if h.ours(row.get(1))? { return Ok(Some(depth)) }
+        let Some(parent) = row.get::<_, Option<String>>(0) else { return Ok(None) };
         id = parent;
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// How many entries a browser column lists before it says there are more.
@@ -96,50 +102,59 @@ pub fn content(h: &PHost, name: &str, args: &[Value]) -> Result<Value> {
     let needle =
         if find { args.get(name_key).map(Value::to_text).unwrap_or_default().to_lowercase() } else { String::new() };
     let recursive = args.get(if find { 2 } else { 1 }).is_some_and(Value::truthy);
-    let mut queue = vec![root];
-    let mut seen = HashSet::new();
+    let Some(depth) = visible_depth(h, &root)? else { return Ok(Value::list(vec![])) };
+    let mut level = HashMap::from([(root.clone(), depth)]);
+    let mut seen = HashSet::from([root]);
     let mut found = vec![];
     let mut budget = 10000;
-    while let Some(id) = queue.pop() {
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        let visible = visible_folder(h, &id)?;
-        if !visible {
-            continue;
-        }
-        let mut children = vec![];
+    while !level.is_empty() {
+        let parents: Vec<_> = level.keys().cloned().collect();
+        let mut next = HashMap::new();
+        let mut visit = |folder: bool, child: String, label: String, depth: Option<usize>, granted: bool| -> Result<()> {
+            budget -= 1;
+            ensure!(budget >= 0, "Folder search exceeds 10000 entries");
+            if folder {
+                let Some(depth) = depth else { return Ok(()) };
+                if recursive && seen.insert(child.clone()) { next.insert(child.clone(), depth); }
+            }
+            if folder == folders {
+                let label = label.to_lowercase();
+                if label.contains(&needle) && (folder || granted || crate::http::can_download(h, &child)?) {
+                    found.push((label, child));
+                }
+            }
+            Ok(())
+        };
+        // Read siblings together. Release the connection before a record
+        // folder or an indirect document grant needs another query.
         if folders || recursive {
-            for row in
-                h.c.borrow_mut().query("select id,name from pp_folder where parent=$1 limit 10001", &[&id])?
-            {
-                children.push((true, row.get::<_, String>(0), row.get::<_, String>(1)));
+            let rows = h.c.borrow_mut().query("select id,name,created_by,parent from pp_folder where parent=any($1) limit 10001", &[&parents])?;
+            for row in rows {
+                let child: String = row.get(0);
+                let depth = if child.starts_with("record:") || h.reg.get(&child).is_some() { visible_depth(h, &child)? }
+                    else if h.ours(row.get(2))? { Some(1) }
+                    else { Some(level[row.get::<_, &str>(3)] + 1).filter(|d| *d <= 64) };
+                visit(true, child, row.get(1), depth, false)?;
             }
         }
         if !folders {
-            for row in h.c.borrow_mut().query("select id,name from pp_document where folder=$1 limit 10001", &[&id])? {
-                children.push((false, row.get(0), row.get(1)));
+            let rows = h.c.borrow_mut().query("select id,name,created_by,portal_screen is null and from_portal is null
+                from pp_document where folder=any($1) limit 10001", &[&parents])?;
+            for row in rows {
+                // Only ordinary uploads have an unconditional owner/admin grant.
+                // Leave portal isolation and indirect grants to can_download.
+                let child: String = row.get(0);
+                let granted = row.get::<_, bool>(3) && h.reg.get(&child).is_none()
+                    && (h.user.admin() || h.user.username.eq_ignore_ascii_case(row.get(2)));
+                visit(false, child, row.get(1), None, granted)?;
             }
         }
-        for o in h.reg.all().filter(|o| o.parent.as_deref() == Some(&id)) {
-            if matches!(o.kind.as_str(), "folder" | "documentFolder" | "document") && h.can(&o) >= Level::Viewer {
-                children.push((o.kind != "document", o.uuid.clone(), o.name.clone()));
+        for o in h.reg.all().filter(|o| o.parent.as_ref().is_some_and(|p| level.contains_key(p))) {
+            if matches!(o.kind.as_str(), "folder" | "documentFolder" | "document") && h.can(o) >= Level::Viewer {
+                visit(o.kind != "document", o.uuid.clone(), o.name.clone(), Some(1), false)?;
             }
         }
-        for (folder, child, label) in children {
-            budget -= 1;
-            ensure!(budget >= 0, "Folder search exceeds 10000 entries");
-            if folder && recursive {
-                queue.push(child.clone());
-            }
-            if folder != folders || !label.to_lowercase().contains(&needle) {
-                continue;
-            }
-            if !folder && !crate::http::can_download(h, &child)? {
-                continue;
-            }
-            found.push((label.to_lowercase(), child));
-        }
+        level = next;
     }
     found.sort();
     let mut ids = HashSet::new();

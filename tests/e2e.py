@@ -5174,6 +5174,7 @@ def main():
     for what, row in [("a word in a number column",b"2,N/A,yes,2026-01-31\n"),("an unknown word in a yes/no column",b"2,1,perhaps,2026-01-31\n"),("a date that doesn't exist",b"2,1,no,2026-02-31\n")]:
         eq(what+" stops the import",strict(row),"paused")
     eq("and nothing was imported from those files",sql_one("select count(*) from appdata.strict_rows"),"1")
+    exercise_mapped_excel(adm, plugin_step, sql, sql_one)
     section("Group steps")
     def crew_step(kind, saver=None, **params):
         nodes = [step(0,"core.0","Start",[1]),step(1,kind,kind,[2],params=[P_(k,v) for k,v in params.items()]),step(2,"core.1","End",[])]
@@ -6391,6 +6392,8 @@ def main():
     eq("hidden child cannot veto a parent",q(negative).get("value"),[1])
 
     exercise_collections(adm, dee, made, sql)
+    exercise_hidden_folder(adm, dee, sql)
+    exercise_live_fields(adm, dee, made, sql, sql_one)
     exercise_expression_options(adm)
     exercise_catalog(adm)
     exercise_record_edges(adm, dee, sql)
@@ -7984,6 +7987,137 @@ def exercise_late_answers(adm):
     eq("the next edit advances the screen", send(dict(first, revision=1, key="edit2", value="Ada B")), (2, "Ada B", 2))
     eq("a late retry based on an older revision is refused", adm("POST", "/suite/api/event", first)[0], 409)
     eq("the newer text survives the stale request", send(dict(first, revision=1, key="edit2", value="Ada B")), (2, "Ada B", 2))
+
+def exercise_hidden_folder(adm, dee, sql):
+    section("Recursive document visibility")
+    # Only the first 64 folders inherit access. Even an upload owned by
+    # the caller must not appear through an inaccessible subfolder.
+    assert sql("""insert into pp_folder(id,name,parent,created_by)
+        select 'deep-'||i, 'Shelf', case when i>1 then 'deep-'||(i-1) end,
+               case when i=1 then 'dee' else 'admin' end from generate_series(1,65)i;
+        insert into pp_object(uuid,kind,name,parent,path,xml,data) values
+        ('deep-denied','documentFolder','Restricted','deep-1','restricted.xml','','{"roles":{"viewer":{"users":["admin"]}}}');
+        insert into pp_document(id,name,size,folder,bytes,created_by) values
+        ('deep-owned','Owned',0,'deep-denied','','dee'),
+        ('deep-open','Open',0,'deep-64','','dee'),('deep-hidden','Hidden',0,'deep-65','','dee'),
+        ('deep-private','Private',0,'deep-64','','admin')""")
+    def files(root,who=dee):
+        expr = f'getdocumentinternalidsfromfolder(tofolder("deep-{root}"),true)'
+        return who("POST","/suite/api/studio/test",dict(expression=expr))[1]["value"]
+    eq("the restricted folder has an upload", files("denied",adm), ["deep-owned"])
+    eq("an explicit folder restriction hides even the caller's file",files("denied"),[])
+    eq("only the accessible upload appears", files(1), ["deep-open"])
+    eq("a hidden subfolder stays hidden", files(65), [])
+    listing = 'length(getsubfoldersfromfolder(tofolder("deep-1"),true))'
+    eq("folder picker stops before the hidden child", dee("POST","/suite/api/studio/test",dict(expression=listing))[1]["value"], 63)
+    assert sql("update pp_object set deleted=true,rev=nextval('pp_rev') where uuid='deep-denied'; delete from pp_document where id in ('deep-open','deep-hidden','deep-private','deep-owned'); delete from pp_folder where id in (select 'deep-'||i from generate_series(1,65)i)")
+
+def exercise_live_fields(adm, dee, made, sql, sql_one):
+    import xml.etree.ElementTree as ET
+    section("Read-time fields in relationships, row rules and downloads")
+    studio = "/suite/api/studio/"
+    key = dict(name="id",type="Integer",key=True)
+    box = made("RTC Box","rtc_box",[key])
+    item = made("RTC Item","rtc_item",[key,dict(name="box",type="Integer"),dict(name="delta",type="Integer")])
+    def update(obj, **lists):
+        path = studio+"objects/"+obj["uuid"]
+        c,r = adm("PUT",path,dict(version=adm("GET",path)[1]["version"],lists=lists))
+        assert c == 200,r
+    update(box,relationships=[{"name":"items","type":"ONE_TO_MANY","target":item["uuid"],
+        "from":box["data"]["fields"][0]["uuid"],"to":item["data"]["fields"][1]["uuid"]}])
+    live = dict(name="stamp",type="Integer",custom=True,expr="year(today()) + rv!record['recordType!RTC Item.fields.delta']")
+    update(item,fields=item["data"]["fields"]+[live])
+    year = time.gmtime().tm_year
+    assert sql("insert into appdata.rtc_box values(1),(2); insert into appdata.rtc_item(id,box,delta) values (1,1,1),(2,2,2)")
+    field = "'recordType!RTC Item.fields.stamp'"
+    related = "'recordType!RTC Box.relationships.items.fields.stamp'"
+    def ids(who, name, extra):
+        expr = f"a!queryRecordType(recordType:'recordType!RTC {name}',{extra}).data.id"
+        return who("POST",studio+"test",dict(expression=expr))[1].get("value")
+    def stale():
+        # Publishing fields queues a backfill. Let it finish before simulating an old snapshot.
+        assert until(lambda: sql_one(f"select count(*) from pp_job where kind='recalc' and payload->>'recordType'='{item['uuid']}'")=="0")
+        assert sql(f"update appdata.rtc_item set cf_stamp={year}+3-id")
+    stale()
+    eq("filter parents by current child",ids(adm,"Box",f'filters:a!queryFilter({related},"=",{year+2}),pagingInfo:a!pagingInfo(1,5)'),[2])
+    eq("order parents by current child",ids(adm,"Box",f'pagingInfo:a!pagingInfo(1,5,a!sortInfo({related},false))'),[2,1])
+    total = dict(name="total",type="Integer",custom=True,expr=f'a!measure(function:"SUM",field:{related})')
+    update(box,fields=box["data"]["fields"]+[total])
+    stale()
+    by_total = "pagingInfo:a!pagingInfo(1,5,a!sortInfo('recordType!RTC Box.fields.total',false))"
+    eq("sort by a sum of current child values",ids(adm,"Box",by_total),[2,1])
+    totals = "a!queryRecordType(recordType:'recordType!RTC Box',pagingInfo:a!pagingInfo(1,5,a!sortInfo('recordType!RTC Box.fields.id',true))).data.total"
+    eq("project a sum of current child values",adm("POST",studio+"test",dict(expression=totals))[1].get("value"),[year+1,year+2])
+    update(box,fields=box["data"]["fields"])
+    path = studio+"objects/"+item["uuid"]
+    grid = f"""a!gridField(data:'recordType!RTC Item',columns:{{a!gridColumn(label:"Stamp",value:fv!row[{field}])}})"""
+    c,r = adm("PUT",path,dict(version=adm("GET",path)[1]["version"],change=dict(fields=dict(listViewTemplateExpr=grid))))
+    assert c == 200,r
+    update(item,rowSecurity=[dict(everyone=True,expr=f'a!queryFilter({field},"=",{year+2})')])
+    stale()
+    eq("row rule uses current values",ids(dee,"Item","pagingInfo:a!pagingInfo(1,5)"),[2])
+    eq("row rule also applies through the relationship",ids(dee,"Box",f'filters:a!queryFilter({related},"not null"),pagingInfo:a!pagingInfo(1,5)'),[2])
+    x = Screen(dee,kind="preview",expression=f"""a!gridField(data:'recordType!RTC Item',showExportButton:true,pageSize:1,
+        columns:{{a!gridColumn(label:"Stamp",value:fv!row[{field}])}})""")
+    url = "/suite/api/grids/export?screen="+enc(x.r["screen"])+"&id="+enc(x.ui["#id"])
+    expected = [["Stamp"],[str(year+2)]]
+    eq("CSV uses current visible rows",list(csv.reader(io.StringIO(dee.raw("GET",url)[1].decode("utf-8-sig")))),expected)
+    with zipfile.ZipFile(io.BytesIO(dee.raw("GET",url+"&format=xlsx")[1])) as book:
+        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        eq("Excel uses current visible rows",[[c.findtext(".//{*}t") for c in row] for row in sheet.findall(".//{*}row")],expected)
+    listing = Screen(dee,kind="recordList",type=item["uuid"])
+    record_url = f"/suite/api/records/{item['uuid']}/export?screen={listing.r['screen']}"
+    exported = list(csv.reader(io.StringIO(dee.raw("GET",record_url)[1].decode("utf-8-sig"))))
+    eq("record list CSV has the visible current value",exported,expected)
+    with zipfile.ZipFile(io.BytesIO(dee.raw("GET",record_url+"&format=xlsx")[1])) as book:
+        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        eq("record list Excel agrees with CSV",[[c.findtext(".//{*}t") for c in row] for row in sheet.findall(".//{*}row")],exported)
+    eq("downloads leave snapshots intact",sql_one("select cf_stamp from appdata.rtc_item where id=2"),str(year+1))
+    group = adm("POST",studio+"objects",dict(kind="group",name="RTC Auditors"))[1]["uuid"]
+    update(item,fieldSecurity={item["data"]["fields"][2]["uuid"]:[group]})
+    stale()
+    eq("row rule can still use its own hidden input",ids(dee,"Item","pagingInfo:a!pagingInfo(1,5)"),[2])
+    eq("a filter cannot probe the hidden field",ids(dee,"Item",f'filters:a!queryFilter({field},"=",{year+1}),pagingInfo:a!pagingInfo(1,5)'),[2])
+    rows = dee("POST",studio+"test",dict(expression="a!queryRecordType(recordType:'recordType!RTC Item',pagingInfo:a!pagingInfo(1,5)).data"))[1]["value"]
+    check("hidden inputs and their calculations stay hidden", all("delta" not in r and "stamp" not in r for r in rows), rows)
+    update(item,fieldSecurity={})
+    stamp = next(f for f in adm("GET",studio+"objects/"+item["uuid"])[1]["data"]["fields"] if f["name"]=="stamp")
+    update(box,relationships=[{"name":"dated","type":"ONE_TO_MANY","target":item["uuid"],
+        "from":box["data"]["fields"][0]["uuid"],"to":stamp["uuid"]}])
+    assert sql(f"insert into appdata.rtc_box values({year+1}),({year+2})")
+    stale()
+    dated = "'recordType!RTC Box.relationships.dated.fields.id'"
+    eq("join by a calculated field",ids(adm,"Box",f'filters:a!queryFilter({dated},"=",2),pagingInfo:a!pagingInfo(1,5)'),[year+2])
+    expr = f"a!queryRecordByIdentifier(recordType:'recordType!RTC Box',identifier:{year+2},fields:{{{dated}}}).dated.id"
+    eq("attached children use the same key", adm("POST",studio+"test",dict(expression=expr))[1].get("value"), [2])
+
+def exercise_mapped_excel(adm, plugin_step, sql, sql_one):
+    section("Import a workbook by header name")
+    assert sql("create table appdata.rtc_hours(id integer primary key, shift_date date, starts time, fraction numeric, approved boolean)")
+    def load(flag, mapping='a!map(Code:"id",Day:"shift_date",Clock:"starts",Share:"fraction",Ready:"approved")'):
+        book = io.BytesIO()
+        with zipfile.ZipFile(book,"w",zipfile.ZIP_DEFLATED) as z:
+            z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:rels"><sheets><sheet name="Hours" r:id="r1"/></sheets></workbook>')
+            z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>')
+            def row(values):
+                return "<row>"+"".join(f'<c t="str"><v>{v}</v></c>' if isinstance(v,str) else f'<c><v>{v}</v></c>' for v in values)+"</row>"
+            z.writestr("xl/worksheets/sheet1.xml","<worksheet><sheetData>"+row(["Times"])+
+                row(["Ignore"," Ready ","Share","Day","Clock","code"])+
+                row(["note","Yes","12.5%",45292,0.25,11])+row(["note",flag,0.75,45293,0.5,12])+"</sheetData></worksheet>")
+        doc = adm.upload("hours.xlsx",book.getvalue())
+        return plugin_step("ImportExceltoDB",dict(Document=f'todocument("{doc}")',TableName='"rtc_hours"',StartRow="1",ColumnMapping=mapping))
+    bad = load("later")
+    check("bad value reports sheet coordinates",bad["status"]=="paused" and "Row 4, column 2 (approved)" in str(bad),bad)
+    eq("no partial import",sql_one("select count(*) from appdata.rtc_hours"),"0")
+    eq("missing header rejected",load("no",'a!map(Absent:"id")')["status"],"paused")
+    again = load("no",'a!map(Code:"id",Share:"ID")')
+    check("two sources cannot overwrite the same column",again["status"]=="paused" and "duplicate import column" in str(again),again)
+    run = load("no")
+    check("named import completes",run["status"]=="completed",run)
+    duplicate = load("no")
+    check("duplicate key reports the mapped column",duplicate["status"]=="paused" and "Row 3, column 6 (id)" in str(duplicate),duplicate)
+    eq("typed dates, times, fractions and flags",sql_one("select id,shift_date,starts,fraction::float8,approved from appdata.rtc_hours order by id"),
+       "11|2024-01-01|06:00:00|0.125|t\n12|2024-01-02|12:00:00|0.75|f")
 
 if __name__ == "__main__":
     name = f"papillon-e2e-{os.getpid()}"

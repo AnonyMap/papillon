@@ -60,6 +60,7 @@ const NAMES: &[&str] = &[
     "isnull", "null", "true", "false", "runtimetypeof", "a!automationid", "typeof", "typename", "error", "infinity", "isinfinite", "nan", "a!defaultvalue", "a!isnullorempty", "a!isnotnullorempty", "a!keys", "a!listtype", "not", "a!map",
     // maths
     "a!executestoredprocedureforquery", "a!executestoredprocedureonsave",
+    "externalize", "internalize", "a!power", "a!automationtype", "a!submittedofflinetaskids",
     "supervisor", "multinomial", "isnegativeinfinity", "ispositiveinfinity",
     "a!jsonpath", "a!ispagewidth", "a!isnativemobile", "a!distancebetween", "gcd", "lcm", "factdouble", "sqrtpi",
     "a!userrecordfilterlist", "a!latesthealthcheck",
@@ -103,8 +104,12 @@ fn add_months(d: NaiveDate, n: i64) -> Option<NaiveDate> {
     NaiveDate::from_ymd_opt(y, m, 1)?;
     NaiveDate::from_ymd_opt(y, m, d.day().min(days_in_month(y, m)))
 }
-/// A list of one as the value itself.
-fn single(v: Value) -> Value { match &v { Value::List(l) if l.len() == 1 => l[0].clone(), _ => v } }
+// A row from merge supplies positional arguments. A scalar null
+// still supplies one argument.
+fn loop_args(v: Value) -> Vec<Value> {
+    match v { Value::List(l) => l.to_vec(), v => vec![v] }
+}
+
 /// Added values take the type of a list whose items all have one simple type. One that can't is null, as in Appian.
 fn like_items(list: &Value, v: &Value) -> Value {
     let kind = |v: &Value| match v { Value::Int(_) => "Integer", Value::Dec(_) => "Decimal", Value::Text(_) => "Text", Value::Bool(_) => "Boolean", Value::Date(_) => "Date", Value::DateTime(_) => "DateTime", Value::Time(_) => "Time", _ => "" };
@@ -282,6 +287,8 @@ fn format_number(x: f64, f: &str) -> String {
 
 // Type numbers for the built-in values we can also cast. Record and custom
 // type numbers depend on the installation. Keep their identities for set checks.
+const AUTOMATION: &[&str] = &["NONE", "RPA", "AI", "INTEGRATION", "OTHER", "AI AGENT"];
+
 const TYPES: &[(i64, &str)] = &[
     (1,"Number (Integer)"), (2,"Number (Decimal)"), (3,"Text"), (4,"User"), (5,"Group"),
     (7,"Date"), (8,"Time"), (9,"Date and Time"), (26,"Boolean"), (97,"Variant"), (252,"Map"),
@@ -380,11 +387,20 @@ fn inputs(n: &str) -> &'static [&'static str] {
         "contains" => &["array", "value"],
         "ldrop" | "rdrop" => &["array", "number"],
         "union" | "intersection" | "difference" | "symmetricdifference" => &["array1", "array2"],
-        "enumerate" | "char" | "abs" | "ceiling" | "floor" | "sqrt" => &["number"],
+        "enumerate" | "char" | "abs" | "sqrt" | "even" | "odd" | "fact" | "int" | "ln" | "sign" | "sumsq"
+        | "isinfinite" | "avedev" | "geomean" | "harmean" | "median" | "mode" | "stdev" | "stdevp" | "var" | "varp" => &["number"],
+        "tocommunity" | "todocument" | "toemailaddress" | "toemailrecipient" | "tofolder" | "toknowledgecenter" | "totime" => &["value"],
+        "ceiling" | "floor" => &["number", "significance"],
+        "combin" => &["n", "m"],
+        "exp" => &["power"],
+        "log" => &["number", "base"],
+        "mround" => &["number", "multiple"],
+        "quotient" => &["numerator", "denominator"],
+        "trunc" => &["value", "numberOfDecimals"],
         "repeat" => &["times", "input"],
         "updatearray" => &["array", "index", "value"],
-        "reduce" => &["function", "initial", "list"],
-        "filter" | "reject" | "any" | "all" | "none" => &["predicate", "list"],
+        "reduce" => &["function", "initial", "list", "context"],
+        "filter" | "reject" | "any" | "all" | "none" => &["predicate", "list", "context"],
         "merge" => &["list1", "list2"],
         "error" => &["message"],
         "concat" | "exact" => &["text1", "text2"],
@@ -405,7 +421,12 @@ fn inputs(n: &str) -> &'static [&'static str] {
         "round" | "rounddown" | "roundup" => &["number", "decimals"],
         "mod" => &["dividend", "divisor"],
         "sum" | "average" | "max" | "min" | "product" => &["number1", "number2"],
-        "power" => &["base", "exponent"],
+        "power" | "a!power" => &["base", "exponent"],
+        "rank" => &["number", "array", "order"],
+        "lookup" => &["multipleValues", "dataToLookup", "valueIfNotPresent"],
+        "externalize" => &["value"],
+        "internalize" => &["externalizedText", "default"],
+        "a!automationtype" => &["automationIds"],
         "group" => &["groupId", "property"],
         "a!urlforsite" => &["sitePage", "urlParameters"],
         "a!urlforportal" => &["portalPage", "urlParameters", "locale"],
@@ -530,7 +551,7 @@ fn inputs(n: &str) -> &'static [&'static str] {
         "gmt" | "local" => &["datetime", "timezone"],
         "offsetfromgmt" => &["date", "timezone"],
         "joinarray" => &["array", "separator"],
-        "apply" => &["function", "array"],
+        "apply" => &["function", "list", "context"],
         "a!sortlist" => &["value", "field", "ascending"],
         "a!groupmembers" => &["group", "direct", "memberType", "pagingInfo"],
         "displayvalue" => &["value", "inArray", "replacement", "default"],
@@ -545,10 +566,11 @@ fn inputs(n: &str) -> &'static [&'static str] {
 // The short help uses some older spellings. Keep both on the same argument.
 fn input_index(n: &str, key: &str) -> Option<usize> {
     inputs(n).iter().position(|o| o.eq_ignore_ascii_case(key)).or_else(|| match (n, key.to_ascii_lowercase().as_str()) {
-        ("a!flatten", "array") | ("a!sortlist", "list") | ("a!keys", "map") | ("a!fromjson", "jsontext")
+        ("enumerate", "n") | ("sum", "addend") | ("product", "factor") | ("merge", "list")
+        | ("min" | "max" | "average", "number") | ("a!flatten", "array") | ("a!sortlist", "list") | ("a!keys", "map") | ("a!fromjson", "jsontext")
         | ("striphtml", "html") | ("edate" | "eomonth" | "workday", "date")
         | ("find" | "search", "searchtext") | ("substitute", "withintext") => Some(0),
-        ("a!sortlist", "sort") | ("substitute", "searchtext") | ("displayvalue", "inputarray") => Some(1),
+        ("apply", "array") | ("a!sortlist", "sort") | ("substitute", "searchtext") | ("displayvalue", "inputarray") => Some(1),
         ("find" | "search", "startnumber") | ("substitute", "replacetext") | ("a!currency", "decimals") | ("displayvalue", "replacearray") => Some(2),
         _ => None,
     })
@@ -590,7 +612,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         _ => n,
     };
     // Several values give several answers, whether they come as inputs or in a list
-    if a.len() > 1 && named.is_empty() && matches!(n, "toboolean" | "todate" | "todatetime" | "tointeger" | "totime" | "timevalue" | "datevalue" | "len") {
+    if a.len() > 1 && named.is_empty() && matches!(n, "toboolean" | "todate" | "todatetime" | "tointeger" | "totime" | "timevalue" | "datevalue" | "len"
+        | "tocommunity" | "todocument" | "toemailaddress" | "tofolder" | "tointervalds" | "toknowledgecenter" | "touniformstring") {
         a = vec![Value::list(a.iter().flat_map(|v| if v.is_null() { vec![Value::Null] } else { v.items() }).collect())];
     }
     if matches!(n, "find" | "search" | "searchb" | "date" | "datetime" | "time" | "userdate" | "userdatetime" | "ceiling" | "floor" | "a!adddatetime" | "a!subtractdatetime") {
@@ -644,7 +667,21 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
     };
     Ok(match n {
         "true" => Value::Bool(true), "false" => Value::Bool(false), "null" => Value::Null,
-        "not" => map1(&g(0), &|v| Ok(Value::Bool(!v.truthy())))?,
+        "not" => {
+            let invert = |v: &Value| {
+                if v.is_null() { return Err(ExprError::new("not() needs a non-null value")) }
+                Ok(Value::Bool(!v.truthy()))
+            };
+            if a.len() <= 1 && !matches!(g(0), Value::List(_)) { invert(&g(0))? }
+            else {
+                let mut out = vec![];
+                for v in &a {
+                    if matches!(v, Value::List(_)) { for x in v.flattened()? { out.push(invert(&x)?); } }
+                    else { out.push(invert(v)?); }
+                }
+                Value::list(out)
+            }
+        }
         "a!map" => Value::map(named),
         "a!isnativemobile" => Value::Bool(false),
         "a!ispagewidth" => {
@@ -656,10 +693,16 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             };
             Value::Bool(g(0).items().iter().any(|v| v.to_text().eq_ignore_ascii_case(label)))
         }
-        "isnegativeinfinity" | "ispositiveinfinity" => map1(&g(0), &|v| {
-            let x = num(v)?;
-            Ok(Value::Bool(x.is_infinite() && x.is_sign_negative() == (n == "isnegativeinfinity")))
-        })?,
+        "isinfinite" | "isnegativeinfinity" | "ispositiveinfinity" => {
+            // Integer literals at either Appian limit also represent infinity.
+            let test = |v: &Value| {
+                let x = num(v)?;
+                let infinite = x.is_infinite() || matches!(v, Value::Int(i) if i.unsigned_abs() >= i32::MAX as u64);
+                Ok(Value::Bool(infinite && (n == "isinfinite" || x.is_sign_negative() == (n == "isnegativeinfinity"))))
+            };
+            if a.len() == 1 && !matches!(g(0), Value::List(_)) { test(&g(0))? }
+            else { Value::list(Value::list(a).flattened()?.iter().map(test).collect::<Result<_>>()?) }
+        }
         "multinomial" => {
             // Multiply successive binomial coefficients without large intermediate factorials.
             let (mut total, mut answer) = (0_u64, 1_i64);
@@ -735,15 +778,33 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             }
             Value::Int(result)
         }
-        "isnull" => match g(0) { Value::List(l) if l.len() > 1 => Value::list(l.iter().map(|v| Value::Bool(v.is_null())).collect()), v => Value::Bool(v.is_empty() && !matches!(v, Value::Map(_))) },
+        "isnull" if a.is_empty() => return Err(ExprError::new("isnull() needs a value")),
+        "isnull" => match g(0) { Value::List(l) if l.is_empty() => Value::Bool(false), Value::List(l) if l.len() > 1 => Value::list(l.iter().map(|v| Value::Bool(v.is_null())).collect()), v => Value::Bool(v.is_empty() && !matches!(v, Value::Map(_))) },
         "a!isnullorempty" => Value::Bool(g(0).is_empty()),
         "a!isnotnullorempty" => Value::Bool(!g(0).is_empty()),
-        "a!defaultvalue" => a.iter().find(|v| !v.is_empty()).cloned().unwrap_or(Value::Null),
-        "a!keys" => Value::list(g(0).fields().map(|f| f.keys().map(Value::text).collect()).unwrap_or_default()),
+        "a!defaultvalue" => {
+            // A list of blanks still has elements. If all choices are
+            // empty, the last default keeps its value and type.
+            let chosen = a.iter().find(|v| match v {
+                Value::List(l) => !l.is_empty(), v => !v.is_empty(),
+            }).or(a.last());
+            match chosen {
+                Some(v @ Value::List(_)) => Value::list(v.flattened()?),
+                Some(v) => v.clone(),
+                None => Value::Null,
+            }
+        }
+        "a!keys" => Value::list(g(0).fields().ok_or_else(|| ExprError::new("a!keys() needs a map or record"))?.keys().map(Value::text).collect()),
+        "a!submittedofflinetaskids" => Value::Null,
+        "a!automationtype" => Value::list(g(0).items().iter().map(|v| {
+            v.int().and_then(|i| usize::try_from(i).ok()).and_then(|i| i.checked_sub(1))
+                .and_then(|i| AUTOMATION.get(i)).map(|s| Value::text(*s))
+                .ok_or_else(|| ExprError::new("Choose an automation ID from 1 to 6"))
+        }).collect::<Result<_>>()?),
         "a!automationid" => Value::list(g(0).items().iter().map(|v| {
             let name = v.to_text();
-            ["NONE", "RPA", "AI", "INTEGRATION", "OTHER"].iter().position(|t| *t == name)
-                .map(|i| Value::Int(i as i64 + 1)).ok_or_else(|| ExprError::new("Choose NONE, RPA, AI, INTEGRATION or OTHER"))
+            AUTOMATION.iter().position(|t| *t == name)
+                .map(|i| Value::Int(i as i64 + 1)).ok_or_else(|| ExprError::new("Choose NONE, RPA, AI, INTEGRATION, OTHER or AI AGENT"))
         }).collect::<Result<_>>()?),
         "runtimetypeof" => Value::Int(type_number(&g(0)).ok_or_else(|| ExprError::new("No runtime type number for this value"))?),
         "typeof" => {
@@ -762,15 +823,21 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             if a.len() <= 1 { map1(&g(0), &one)? } else { Value::list(a.iter().map(one).collect::<Result<_>>()?) }
         }
         "error" => return Err(ExprError::new(t(0))),
-        "infinity" => Value::Dec(f64::INFINITY), "nan" => Value::Null, "isinfinite" => map1(&Value::list(a.iter().flat_map(Value::items).collect()), &|v| Ok(Value::Bool(num(v)?.is_infinite()))).map(single)?,
+        "infinity" => Value::Dec(f64::INFINITY), "nan" => Value::Null,
 
-        // As in Appian, length() leaves out nulls and count() of a list does too
+        // length skips nulls. count includes the slots they occupy.
         "length" => Value::Int(match g(0) { Value::List(l) => l.iter().filter(|v| !v.is_null()).count() as i64, v if v.is_empty() => 0, _ => 1 }),
-        "count" | "a!util_count" => Value::Int(a.iter().flat_map(|v| v.items()).filter(|v| !v.is_null()).count() as i64),
+        "count" => Value::Int(a.iter().map(|v| match v { Value::Null => 0, Value::List(l) => l.len() as i64, _ => 1 }).sum()),
+        "a!util_count" => Value::Int(a.iter().flat_map(|v| v.items()).filter(|v| !v.is_null()).count() as i64),
         "append" => { let mut v = vec![]; for (i, x) in a.iter().enumerate() { if x.is_null() && a[0].is_null() { continue } let x = if i > 0 { like_items(&a[0], x) } else { x.clone() }; if let Value::List(l) = &x { v.extend(l.iter().cloned()) } else { v.push(x) } } Value::list(v) }
-        "a!flatten" => Value::list(a.iter().flat_map(|v| v.items()).collect()),
+        "a!flatten" => Value::list(g(0).flattened()?),
         "index" | "property" => {
             let (def, v) = if a.len() > 2 { (a[a.len() - 1].clone(), &a[..a.len() - 1]) } else { (Value::Null, &a[..]) };
+            let def = match (v, item_type(&def)) {
+                ([list @ Value::List(_), Value::Int(_) | Value::List(_)], Some(d))
+                    if item_type(list).is_some_and(|t| t != "Variant" && t != d) => Value::Null,
+                _ => def,
+            };
             let mut cur = v.first().cloned().unwrap_or(Value::Null);
             for i in v.iter().skip(1) {
                 let one = |i: &Value| ctx.index(&cur, i).unwrap_or(Value::Null);
@@ -783,7 +850,10 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             // A position outside the list adds to its end
             let place = |i: i64| if i < 1 || i as usize > l.len() { l.len() } else { i as usize - 1 };
             let mut puts: Vec<(usize, Value)> = match g(2) {
-                Value::List(ix) if ix.len() > 1 => { let vs = match &new { Value::List(l) => l.to_vec(), v => vec![v.clone()] }; if vs.is_empty() { vec![] } else { ix.iter().enumerate().map(|(k, i)| (place(i.int().unwrap_or(0)), vs[k % vs.len()].clone())).collect() } }
+                Value::List(ix) if ix.len() > 1 => ix.iter().enumerate().map(|(k, i)| {
+                    let v = match &new { Value::List(l) => l.get(k).cloned().unwrap_or(Value::Null), v => v.clone() };
+                    (place(i.int().unwrap_or(0)), v)
+                }).collect(),
                 _ => { let at = place(int(2, 1)); match &new { Value::List(l) => l.to_vec(), v => vec![v.clone()] }.into_iter().map(|v| (at, v)).collect() }
             };
             puts.sort_by_key(|p| p.0);
@@ -796,10 +866,21 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             let (Value::Map(m), keys) = (g(0), g(1).items()) else { unreachable!() };
             Value::map(m.iter().filter(|(k, _)| !keys.iter().any(|x| x.to_text().eq_ignore_ascii_case(k))).map(|(k, v)| (k.clone(), v.clone())).collect())
         }
-        "remove" => { let ix: Vec<i64> = g(1).items().iter().filter_map(|v| v.int()).collect(); Value::list(g(0).items().into_iter().enumerate().filter(|(i, _)| !ix.contains(&(*i as i64 + 1))).map(|x| x.1).collect()) }
-        "ldrop" => Value::list(g(0).items().into_iter().skip(int(1, 0).max(0) as usize).collect()),
-        "rdrop" => { let l = g(0).items(); let k = l.len().saturating_sub(int(1, 0).max(0) as usize); Value::list(l.into_iter().take(k).collect()) }
-        "reverse" => Value::list(g(0).items().into_iter().rev().collect()),
+        "remove" => {
+            let ix: std::collections::HashSet<_> = g(1).items().iter().filter_map(Value::int).collect();
+            if ix.iter().any(|i| *i < 1) { return Err(ExprError::new("remove() indexes start at 1")) }
+            Value::list(g(0).items().into_iter().enumerate().filter(|(i, _)| !ix.contains(&(*i as i64 + 1))).map(|x| x.1).collect())
+        }
+        "ldrop" | "rdrop" => {
+            let mut l = g(0).items();
+            let amount = int(1, 0);
+            if amount < 0 { return Err(ExprError::new(format!("{n}() needs a non-negative number"))) }
+            let k = usize::try_from(amount).unwrap_or(usize::MAX).min(l.len());
+            if n == "ldrop" { l.drain(..k); } else { l.truncate(l.len() - k); }
+            Value::list(l)
+        }
+        "reverse" => { let mut l = g(0).items(); l.reverse(); Value::list(l) }
+        "joinarray" if matches!(g(0), Value::List(l) if !l.is_empty() && l.iter().all(Value::is_empty)) => Value::Null,
         "joinarray" => { let (sep, mut s) = (t(1), String::new()); for (i, v) in g(0).items().iter().enumerate() { if i > 0 { s += &sep } s += &v.to_text(); fits(s.len())? } Value::text(s) }
         "where" => { let l: Vec<Value> = g(0).items().iter().enumerate().filter(|(_, v)| v.truthy()).map(|(i, _)| Value::Int(i as i64 + 1)).collect(); Value::list(if l.is_empty() { g(1).items() } else { l }) }
         // Each field the map names is set, on one value or on each in a list
@@ -817,12 +898,22 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             match g(0) { Value::List(l) => Value::list(l.iter().enumerate().map(|(i, x)| one(x, i)).collect::<Result<_>>()?), x => one(&x, 0)? }
         }
         "lookup" => {
-            let (l, missing) = (g(0).items(), if a.len() > 2 { g(2) } else { Value::Int(-1) });
+            let (l, missing) = (g(0).items(), if a.len() > 2 { g(2).cast("Integer")? } else { Value::Int(-1) });
             let find = |v: &Value| l.iter().position(|x| same(x, v)).map_or_else(|| missing.clone(), |i| Value::Int(i as i64 + 1));
             match g(1) { Value::List(vs) => Value::list(vs.iter().map(find).collect()), v => find(&v) }
         }
-        "wherecontains" => { let w = g(0).items(); Value::list(g(1).items().iter().enumerate().filter(|(_, v)| has(&w, v)).map(|(i, _)| Value::Int(i as i64 + 1)).collect()) }
-        "contains" => { let l = g(0).items(); Value::Bool(g(1).items().iter().all(|v| has(&l, v))) }
+        "wherecontains" | "contains" => {
+            let (values, array) = if n == "contains" { (g(1), g(0)) } else { (g(0), g(1)) };
+            if let (Some(x), Some(y)) = (item_type(&values), item_type(&array)) {
+                if x != y && x != "Variant" && y != "Variant" { return Err(ExprError::new(format!("{n}() needs matching types"))) }
+            }
+            // A null needle looks for an actual null slot. An empty list
+            // of needles asks for no matches.
+            let wanted = if values.is_null() { vec![Value::Null] } else { values.items() };
+            let list = array.items();
+            if n == "contains" { Value::Bool(wanted.iter().all(|v| has(&list, v))) }
+            else { Value::list(list.iter().enumerate().filter(|(_, v)| has(&wanted, v)).map(|(i, _)| Value::Int(i as i64 + 1)).collect()) }
+        }
         "union" | "intersection" | "difference" | "symmetricdifference" => {
             let mut types = a.iter().filter_map(item_type);
             if let Some(first) = types.next() {
@@ -843,6 +934,33 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "repeat" => { let (k, l) = (int(0, 0).clamp(0, 100_000), g(1).items()); if l.len().saturating_mul(k as usize) > 1_000_000 { return Err(ExprError::new("This list would have more than 1,000,000 items")) } Value::list((0..k).flat_map(|_| l.iter().cloned()).collect()) }
         "updatearray" | "a!update" | "updatedictionary" => {
             let mut cur = g(0);
+            if n == "a!update" && !matches!(cur, Value::List(_) | Value::Map(_) | Value::Typed(..)) {
+                return Err(ExprError::new("a!update() needs a collection"))
+            }
+            let values = g(2);
+            let vals = if n == "updatearray" || n == "a!update" && matches!(g(1), Value::Int(_) | Value::List(_)) {
+                let typed = like_items(&cur, &values);
+                if values.items().iter().zip(typed.items()).any(|(x,y)| !x.is_null() && y.is_null())
+                    || !values.is_null() && typed.is_null() {
+                    return Err(ExprError::new("Cannot cast the replacement to this array type"))
+                }
+                typed
+            } else { values };
+            if n == "updatearray" {
+                if !matches!(cur, Value::List(_)) { return Err(ExprError::new("updatearray() needs an array")) }
+                let ix = g(1).items();
+                if ix.is_empty() { return Ok(cur) }
+                if ix.iter().any(|i| !matches!(i, Value::Int(1..))) { return Err(ExprError::new("updatearray() needs positive integer indexes")) }
+                let typed = vals.items();
+                if matches!(vals, Value::List(_)) && ix.len() != typed.len() { return Err(ExprError::new("Expected one new value per index")) }
+                let mut list = cur.items();
+                for (i, index) in ix.iter().enumerate() {
+                    let pos = index.int().filter(|n| *n < 100_000).ok_or_else(|| ExprError::new("Index too large"))? as usize;
+                    if list.len() < pos { list.resize(pos, Value::Null); }
+                    list[pos-1] = if matches!(vals, Value::List(_)) { typed[i].clone() } else { vals.clone() };
+                }
+                return Ok(Value::list(list))
+            }
             // A field name sets that field on every item, each with its own value when there are as many
             if let (Value::List(l), Value::Text(_)) = (&cur, g(1)) {
                 if l.len() > 1 && l.iter().all(|x| x.fields().is_some()) {
@@ -850,7 +968,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
                     return Ok(Value::list(l.iter().enumerate().map(|(i, x)| crate::eval::set_path(x, &[g(1)], &one(i))).collect::<Result<_>>()?))
                 }
             }
-            let (ix, vals) = (g(1).items(), g(2));
+            let ix = g(1).items();
             for (k, i) in ix.iter().enumerate() {
                 let v = if ix.len() > 1 { let l = vals.items(); if l.is_empty() { Value::Null } else { l[k % l.len()].clone() } } else { vals.clone() };
                 // A record field can sit behind relationships, so it may be several steps
@@ -867,17 +985,40 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!returnfirst" => g(0).items().into_iter().next().unwrap_or(Value::Null),
         "a!applycomponents" => { let mut o = vec![]; for x in g(1).items() { o.push(ctx.apply(&g(0), vec![x], env)?) } Value::list(o) }
 
-        "apply" => { let mut o = vec![]; for x in g(1).items() { let mut p = vec![x]; p.extend(a.iter().skip(2).cloned()); match ctx.apply(&g(0), p, env)? { Value::List(l) => o.extend(l.iter().cloned()), v => o.push(v) } } Value::list(o) }
+        "apply" => {
+            let mut out = vec![];
+            for x in g(1).items() {
+                let mut p = loop_args(x);
+                p.extend(a.iter().skip(2).cloned());
+                out.push(ctx.apply(&g(0), p, env)?);
+            }
+            Value::list(out)
+        }
         "filter" | "reject" | "any" | "all" | "none" => {
             let mut keep = vec![];
-            let mut hits = 0;
-            let l = g(1).items();
-            let total = l.len();
-            for x in l { let mut p = vec![x.clone()]; p.extend(a.iter().skip(2).cloned()); let y = ctx.apply(&g(0), p, env)?.truthy(); hits += y as usize; if y == (n == "filter") { keep.push(x) } }
-            match n { "any" => Value::Bool(hits > 0), "all" => Value::Bool(hits == total), "none" => Value::Bool(hits == 0), _ => Value::list(keep) }
+            for x in g(1).items() {
+                let mut p = loop_args(x.clone());
+                p.extend(a.iter().skip(2).cloned());
+                let hit = ctx.apply(&g(0), p, env)?.truthy();
+                match n {
+                    "any" | "none" if hit => return Ok(Value::Bool(n == "any")),
+                    "all" if !hit => return Ok(Value::Bool(false)),
+                    "filter" if hit => keep.push(x),
+                    "reject" if !hit => keep.push(x),
+                    _ => (),
+                }
+            }
+            match n { "any" => Value::Bool(false), "all" | "none" => Value::Bool(true), _ => Value::list(keep) }
         }
-        "reduce" => { let mut acc = g(1); for x in g(2).items() { let mut p = vec![acc, x]; p.extend(a.iter().skip(3).cloned()); acc = ctx.apply(&g(0), p, env)? } acc }
-        "merge" => { let ls: Vec<_> = a.iter().map(|v| v.items()).collect(); let m = ls.iter().map(|l| l.len()).max().unwrap_or(0); Value::list((0..m).flat_map(|i| ls.iter().map(move |l| l.get(i).cloned().unwrap_or(Value::Null))).collect()) }
+        "reduce" => { let mut acc = g(1); for x in g(2).items() { let mut p = vec![acc]; p.extend(loop_args(x)); p.extend(a.iter().skip(3).cloned()); acc = ctx.apply(&g(0), p, env)? } acc }
+        "merge" => {
+            let lists: Vec<_> = a.iter().map(Value::items).collect();
+            let rows = lists.iter().map(Vec::len).max().unwrap_or(0);
+            let size = rows.saturating_mul(lists.len());
+            if size > 1_000_000 { return Err(ExprError::new("merge() would return more than 1,000,000 values")) }
+            ctx.charge(size as u64)?;
+            Value::list((0..rows).map(|i| Value::list(lists.iter().map(|l| l.get(i).cloned().unwrap_or(Value::Null)).collect())).collect())
+        }
 
         "a!customfieldcondition" => custom_condition(&g(0), &t(1), &g(2))?,
         "a!customfieldlogicalexpression" => {
@@ -1096,14 +1237,30 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         }
         "topaginginfo" => ctx.apply(&Value::Func(std::sync::Arc::new(Closure::Builtin("a!paginginfo".into()))), a, env)?,
         "text" | "datetext" => map1(&g(0), &|v| Ok(Value::text(if v.is_null() { String::new() } else { display(v, (a.len() >= 2).then(|| t(1)))? })))?,
+        "a!todecimal" if !g(1).is_empty() && !matches!(t(1).to_ascii_uppercase().as_str(), "PRECISE" | "FLOATING") =>
+            return Err(ExprError::new("Choose PRECISE or FLOATING for decimalType")),
         "value" | "todecimal" | "a!todecimal" => cast("Decimal")?,
-        "tointeger" => cast("Integer")?,
+        "tointeger" => map1(&g(0), &|v| {
+            let x = v.cast("Integer")?;
+            if matches!(x, Value::Int(i) if !(-2_147_483_647..=2_147_483_647).contains(&i)) {
+                return Err(ExprError::new("tointeger() value out of range"))
+            }
+            Ok(x)
+        })?,
+        "tostring" if g(0).is_null() => Value::Null,
         "tostring" | "varchar" => match g(0) {
             Value::List(l) => Value::text(l.iter().map(|v| display(v, None)).collect::<Result<Vec<_>>>()?.join("; ")),
             v => Value::text(display(&v, None)?),
         },
         "touniformstring" => map1(&g(0), &|v| Ok(Value::text(v.to_text())))?,
-        "toboolean" => cast("Boolean")?, "todate" | "datevalue" | "userdatevalue" => cast("Date")?, "todatetime" => cast("DateTime")?, "totime" | "timevalue" | "usertimevalue" => cast("Time")?,
+        "toboolean" => cast("Boolean")?, "todate" | "datevalue" | "userdatevalue" => cast("Date")?, "todatetime" => cast("DateTime")?, "timevalue" | "usertimevalue" => cast("Time")?,
+        // Numeric times are fractions of a day. Interval and stored time
+        // casts elsewhere use milliseconds.
+        "totime" => map1(&g(0), &|v| match v {
+            Value::Int(_) => Ok(crate::value::ms_time(0)),
+            Value::Dec(d) if d.is_finite() => Ok(crate::value::ms_time((d.fract() * 86_400_000.).round() as i64)),
+            v => v.cast("Time"),
+        })?,
         "touser" => cast("User")?, "togroup" => cast("Group")?, "todocument" => cast("Document")?, "tofolder" | "toknowledgecenter" | "tocommunity" => cast("Folder")?, "toemailaddress" | "toemailrecipient" => cast("Text")?,
         "cast" => match g(0) {
             Value::Int(id) => {
@@ -1125,7 +1282,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             let keys = g(1).items();
             let labels = g(2).items();
             map1(&g(0), &|v| Ok(keys.iter().position(|x| same(x, v))
-                .and_then(|i| labels.get(i).cloned()).unwrap_or_else(|| g(3))))?
+                .and_then(|i| labels.get(i % labels.len().max(1)).cloned()).unwrap_or_else(|| g(3))))?
         }
         "reversestring" => Value::text(t(0).chars().rev().collect::<String>()),
         "hex2base64" | "decodehexstring" => {
@@ -1162,6 +1319,21 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         }
         "toxml" | "a!toxml" => crate::xml::write(&g(0), g(1).truthy(), &t(2), &t(3))?,
         "tojson" | "a!tojson" => { let mut j = g(0).to_plain_json(); if n == "a!tojson" && g(1).truthy() { prune(&mut j) } Value::text(j.to_string()) }
+        "externalize" => {
+            let v = g(0);
+            if !portable(&v) { return Err(ExprError::new("This type cannot be externalized")) }
+            let text = format!("{EXTERNAL}{}", v.to_json());
+            fits(text.len())?;
+            Value::text(text)
+        }
+        "internalize" => {
+            let source = t(0);
+            source.strip_prefix(EXTERNAL).filter(|s| s.len() <= TEXT_LIMIT).and_then(|s| serde_json::from_str(s).ok())
+                .and_then(|json| {
+                    let v = Value::from_json(&json);
+                    (portable(&v) && v.check_nesting().is_ok() && v.to_json() == json).then_some(v)
+                }).unwrap_or_else(|| g(1))
+        }
         "fromjson" | "a!fromjson" => Value::from_json(&serde_json::from_str(&t(0)).map_err(|e| ExprError::new(format!("This isn't valid JSON: {e}")))?),
         "urlencode" => Value::text(url_encode(&t(0))),
         "urldecode" => Value::text(url_decode(&t(0))),
@@ -1311,7 +1483,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "rank" => { let x = f(0)?; Value::Int(g(1).items().iter().filter_map(|v| v.num()).filter(|y| if g(2).truthy() { *y < x } else { *y > x }).count() as i64 + 1) }
         "harmean" => { let v = nums(); Value::Dec(v.len() as f64 / v.iter().map(|x| 1.0 / x).sum::<f64>()) }
         "geomean" => { let v = nums(); Value::Dec(v.iter().product::<f64>().powf(1.0 / v.len() as f64)) }
-        "abs" => map1(&g(0), &|v| Ok(match v { Value::Int(i) => Value::Int(i.abs()), Value::Null => Value::Null, v => Value::Dec(num(v)?.abs()) }))?,
+        "abs" => map1(&g(0), &|v| Ok(match v { Value::Int(i) => i.checked_abs().map_or(Value::Dec(i.unsigned_abs() as f64), Value::Int), Value::Null => Value::Null, v => Value::Dec(num(v)?.abs()) }))?,
         "int" => map1(&g(0), &|v| Ok(if v.is_null() { Value::Null } else { Value::Int(num(v)?.floor() as i64) }))?,
         "trunc" | "round" | "roundup" | "rounddown" | "a!roundup" | "a!rounddown" => {
             let p = int(1, if n.starts_with("a!") { 2 } else { 0 }).clamp(-15, 15) as i32;
@@ -1329,14 +1501,21 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "mod" => { let (x, y) = (g(0), g(1)); let k = |x: &Value, y: &Value| -> Result<Value> { if x.is_null() || y.is_null() { return Ok(Value::Null) } let (p, q) = (num(x)?, num(y)?); if q == 0.0 { return Err(ExprError::new("mod() can't divide by zero")) } let r = p - q * (p / q).floor(); Ok(if matches!((x, y), (Value::Int(_), Value::Int(_))) { Value::Int(r as i64) } else { Value::Dec(r) }) }; map1(&x, &|x| k(x, &y))? }
         "quotient" => { let d = f(1)?; if d == 0.0 { return Err(ExprError::new("Can't divide by zero")) } Value::Int((f(0)? / d).trunc() as i64) }
         "sign" => map1(&g(0), &|v| Ok(Value::Int(num(v)?.partial_cmp(&0.0).map_or(0, |o| o as i64))))?,
-        "sqrt" => m1(&f64::sqrt)?, "exp" => m1(&f64::exp)?, "ln" => m1(&f64::ln)?, "power" => binary("^", &g(0), &g(1))?,
+        "sqrt" => m1(&f64::sqrt)?, "exp" => m1(&f64::exp)?, "ln" => m1(&f64::ln)?, "power" | "a!power" => binary("^", &g(0), &g(1))?,
         "log" => { let b = if g(1).is_null() { 10.0 } else { f(1)? }; m1(&|x| x.log(b))? }
         "sin" => m1(&f64::sin)?, "cos" => m1(&f64::cos)?, "tan" => m1(&f64::tan)?, "asin" => m1(&f64::asin)?, "acos" => m1(&f64::acos)?, "atan" => m1(&f64::atan)?, "sinh" => m1(&f64::sinh)?, "cosh" => m1(&f64::cosh)?, "tanh" => m1(&f64::tanh)?, "asinh" => m1(&f64::asinh)?, "acosh" => m1(&f64::acosh)?, "atanh" => m1(&f64::atanh)?,
         "avedev" => { let v = nums(); if v.is_empty() { Value::Null } else { let k = v.len() as f64; let m = v.iter().sum::<f64>() / k; Value::Dec(v.iter().map(|x| (x - m).abs()).sum::<f64>() / k) } } "radians" => m1(&f64::to_radians)?, "degrees" => m1(&f64::to_degrees)?,
         "pi" => Value::Dec(std::f64::consts::PI), "e" => Value::Dec(std::f64::consts::E),
-        "fact" => map1(&g(0), &|v| Ok(Value::Dec((1..=v.int().unwrap_or(0).min(170)).map(|x| x as f64).product())))?,
+        "fact" => map1(&g(0), &|v| {
+            let x = num(v)?;
+            if !(0.0..=170.0).contains(&x) { return Err(ExprError::new("fact() needs a number from 0 to 170")) }
+            Ok(Value::Dec((1..=x as i64).map(|x| x as f64).product()))
+        })?,
         "combin" => { let (p, q) = (int(0, 0), int(1, 0)); if q < 0 || q > p { return Ok(Value::Dec(0.0)) } let q = q.min(p - q); if q > 1_000_000 { return Err(ExprError::new("combin() takes at most 1,000,000 chosen items")) } ctx.charge(q as u64)?; Value::Dec((0..q).fold(1.0, |r, i| r * (p - i) as f64 / (i + 1) as f64).round()) }
-        "rand" | "a!rand" => { let one = || { use std::hash::{BuildHasher, Hasher}; let h = std::collections::hash_map::RandomState::new().build_hasher().finish(); Value::Dec((h >> 11) as f64 / (1u64 << 53) as f64) }; if a.is_empty() { one() } else { Value::list((0..int(0, 1).clamp(0, 100_000)).map(|_| one()).collect()) } }
+        "rand" | "a!rand" => {
+            let count = int(0, 1);
+            if n == "a!rand" && count > 1_000_000 { return Err(ExprError::new("a!rand() returns at most 1,000,000 numbers")) }
+            let one = || { use std::hash::{BuildHasher, Hasher}; let h = std::collections::hash_map::RandomState::new().build_hasher().finish(); Value::Dec((h >> 11) as f64 / (1u64 << 53) as f64) }; if a.is_empty() { one() } else { Value::list((0..count.clamp(0, if n == "a!rand" { 1_000_000 } else { 100_000 })).map(|_| one()).collect()) } }
         "bin2dec" => radix(2, 10)?, "bin2hex" => radix(2, 16)?, "bin2oct" => radix(2, 8)?, "dec2bin" => radix(10, 2)?, "dec2hex" => radix(10, 16)?, "dec2oct" => radix(10, 8)?,
         "hex2bin" => radix(16, 2)?, "hex2dec" => radix(16, 10)?, "hex2oct" => radix(16, 8)?, "oct2bin" => radix(8, 2)?, "oct2dec" => radix(8, 10)?, "oct2hex" => radix(8, 16)?,
 
@@ -1441,6 +1620,32 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             return Err(ExprError::new(format!("There is no function named {n}")));
         }
     })
+}
+
+// The public contract is a round trip, not a published wire format.
+// Keep it separate from saved screen state. In particular, never accept
+// encrypted values, expression closures or private type markers from text.
+const EXTERNAL: &str = "papillon:1:";
+fn portable(v: &Value) -> bool {
+    // Check before building a JSON tree. Repeated values may share a
+    // single string or sublist in memory, but each copy will be encoded.
+    fn visit(v: &Value, left: &mut usize) -> bool {
+        let mut take = |size| match left.checked_sub(size) {
+            Some(n) => { *left = n; true }
+            None => false,
+        };
+        if !take(8) { return false }
+        match v {
+            Value::Encrypted(_) | Value::Typed(..) | Value::Func(_) | Value::Interval(_) => false,
+            Value::Text(s) => take(s.len()),
+            Value::Obj(o) => matches!(o.kind.as_str(), "user" | "group" | "folder" | "document") && take(o.id.len()),
+            Value::Map(m) => m.keys().all(|k| !k.starts_with(['$', '#']) && take(k.len())) && m.values().all(|x| visit(x, left)),
+            Value::List(l) => l.iter().all(|x| visit(x, left)),
+            _ => true,
+        }
+    }
+    let mut budget = TEXT_LIMIT;
+    visit(v, &mut budget)
 }
 
 /// Runs a smart service, then whichever of onSuccess and onError applies.
