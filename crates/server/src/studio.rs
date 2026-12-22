@@ -524,7 +524,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if !u.admin() { return deny(403, "Only administrators can import packages") }
             let f = |n: &str| r.parts.iter().find(|p| p.name == n && !p.bytes.is_empty());
             let p = f("package").context("Choose a package file")?;
-            let custom = f("customization").map(|c| String::from_utf8_lossy(&c.bytes).into_owned());
+            let custom = f("customization").map(|c| String::from_utf8(c.bytes.to_vec())).transpose().ok().context("The customization file isn't UTF-8 text. Save it as UTF-8 and try again")?;
             let go = r.q("go").is_some();
             let id = deploy::begin(app, if go { "import" } else { "inspection" }, p.file.as_deref().unwrap_or("Package"), &u.username, p.bytes.to_vec(), custom, vec![])?;
             js(json!({ "id": id }))
@@ -586,6 +586,8 @@ fn duplicate(h: &PHost, id: &str, j: &J) -> Result<String> {
         if o.kind == "site" && h.reg.named_site(u).is_some() { bail!("Another site already uses this address") }
         c.fields.insert(if o.kind == "site" { "urlStub" } else { "urlAlias" }.into(), u.into());
     }
+    // Reports open by their address, so a copy needs its own
+    if o.kind == "report" && o.data["urlStub"].as_str().is_some_and(|u| !u.is_empty()) { c.fields.insert("urlStub".into(), new::id().replace('-', "")[..8].into()); }
     if o.kind == "processModel" { let mut m = papillon_process::parse(&x)?; m.name = name.into(); if let Some(d) = &c.description { m.description = d.clone() } x = papillon_process::write(&x, &m)? } else { x = object::apply(&copy, &c)? }
     let mut copy = papillon_package::parse_object(&path, &x)?;
     if copy.uuid != uuid { bail!("This object couldn't be copied safely") }

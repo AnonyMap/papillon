@@ -55,7 +55,14 @@ impl Registry {
         self.by_name.insert(format!("{k}/{}", o.name.to_lowercase()), o.uuid.clone());
         self.by_id.insert(o.uuid.clone(), o);
     }
-    fn remove(&mut self, id: &str) { if let Some(o) = self.by_id.remove(id) { self.by_name.retain(|_, v| *v != o.uuid); } }
+    fn remove(&mut self, id: &str) {
+        let Some(o) = self.by_id.remove(id) else { return };
+        let mut freed = vec![];
+        self.by_name.retain(|k, v| { let mine = *v == o.uuid; if mine { freed.push(k.clone()) } !mine });
+        // Another object of the same name, if there is one, can be found by it again
+        let key = |x: &Obj| format!("{}/{}", if callable(&x.kind) { "rule" } else { &x.kind }, x.name.to_lowercase());
+        for k in freed { if let Some(x) = self.by_id.values().filter(|x| key(x) == k).min_by_key(|x| x.uuid.clone()) { self.by_name.insert(k, x.uuid.clone()); } }
+    }
     pub fn get(&self, id: &str) -> Option<Obj> { self.by_id.get(id).or_else(|| self.by_id.get(id.strip_prefix(TYPE)?)).cloned() }
     pub fn named(&self, kind: &str, name: &str) -> Option<Obj> { self.by_name.get(&format!("{}/{}", if callable(kind) { "rule" } else { kind }, name.to_lowercase())).and_then(|u| self.get(u)) }
     pub fn all(&self) -> impl Iterator<Item = &Obj> { self.by_id.values() }
@@ -126,8 +133,10 @@ impl refs::Names for Registry {
                 else if let Some(f) = list(&cur.data["fields"], "uuid", p) { s += &format!(".fields.{}", f["name"].as_str()?); }
                 else { s += &format!(".actions.{}", list(&cur.data["actions"], "uuid", p)?["key"].as_str()?); }
             }
+            // A name with a dot, or one used twice, wouldn't be read back as the same thing: leave its ID
+            if refs::Names::stored(self, &s).as_deref() != Some(id) { return None }
             // Names with spaces need quotes, which changes how they are read back
-            return Some(if s["recordType!".len()..].split('.').all(plain_name) { s } else { format!("'{s}'") });
+            return Some(if s["recordType!".len()..].split('.').all(plain_name) { s } else { format!("'{}'", s.replace('\'', "''")) });
         }
         let o = self.get(id).filter(|o| callable(&o.kind))?;
         // A name used twice can't be turned back into one UUID, so leave it
@@ -186,6 +195,24 @@ pub fn save_as(c: &mut impl postgres::GenericClient, o: &Object, user: &str, exp
         let (m, p) = (o.data["method"].as_str().unwrap_or("GET").to_uppercase(), o.data["path"].as_str().unwrap_or("").trim_matches('/').to_lowercase());
         if let Some(r) = c.query_opt("select name from pp_object where kind='webApi' and not deleted and uuid<>$1 and upper(coalesce(data->>'method','GET'))=$2 and lower(trim(both '/' from coalesce(data->>'path','')))=$3", &[&o.uuid, &m, &p])? {
             anyhow::bail!("The Web API {} already answers {m} at /{p}. Choose another address", r.get::<_, String>(0))
+        }
+    }
+    // Two people can pick the same name or address at the same moment, and an old version can bring back one that is taken since
+    let fresh = |now: &str, before: &dyn Fn(&postgres::Row) -> String| old.as_ref().is_none_or(|r| r.get::<_, bool>(3) || !before(r).eq_ignore_ascii_case(now));
+    if !matches!(publication, Publication::Import(_)) && fresh(&o.name, &|r| r.get(1)) {
+        let kinds: &[&str] = match o.kind.as_str() {
+            k if callable(k) => &["rule", "interface", "constant", "decision", "integration"],
+            k @ ("recordType" | "group" | "groupType" | "site" | "application" | "webApi" | "translationSet" | "dataStore" | "tempoFeed" | "portal") => &[k],
+            _ => &[],
+        };
+        if c.query_opt("select 1 from pp_object where not deleted and uuid<>$1 and kind=any($2) and lower(name)=lower($3) limit 1", &[&o.uuid, &kinds, &o.name])?.is_some() { anyhow::bail!("The name {} is already used", o.name) }
+    }
+    if matches!(o.kind.as_str(), "site" | "portal") {
+        let at = o.data["urlStub"].as_str().unwrap_or("");
+        if !at.is_empty() && fresh(at, &|r| r.get::<_, J>(4)["urlStub"].as_str().unwrap_or("").into()) {
+            if let Some(r) = c.query_opt("select name from pp_object where kind=$1 and not deleted and uuid<>$2 and data->>'urlStub'=$3 limit 1", &[&o.kind, &o.uuid, &at])? {
+                anyhow::bail!("The {} {} already has the address {at}. Choose another one", o.kind, r.get::<_, String>(0))
+            }
         }
     }
     let now = old.as_ref().map(|r| r.get::<_, i32>(0)).unwrap_or(0);

@@ -46,6 +46,9 @@ pub fn locale(s: &str) -> bool {
         && lang.bytes().all(|c| c.is_ascii_alphabetic())
         && parts.all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_alphanumeric()))
 }
+/// Imported strings can have longer IDs than plain UUIDs. An ID is also a file name in exports.
+fn string_id(id: &str) -> bool { (1..=255).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) }
+
 pub fn edit(xml: &str, data: &J) -> Result<String> {
     let d = doc(xml)?;
     let set = d
@@ -74,13 +77,17 @@ pub fn edit(xml: &str, data: &J) -> Result<String> {
         "Choose an available default locale"
     );
     let mut rows = String::new();
+    // Strings that didn't change keep their XML, with parts Papillon doesn't read
+    let before = read(set);
+    let kept: std::collections::HashMap<String, std::ops::Range<usize>> = set.kids("translationStrings").iter()
+        .flat_map(|g| g.kids("translationString")).map(|r| (field(r, "uuid"), r.range())).collect();
     let mut ids = HashSet::new();
     let mut keys = HashSet::new();
     for r in data["strings"].as_array().context("Missing strings")? {
         let id = r["uuid"].as_str().context("Missing string ID")?;
         let key = r["key"].as_str().context("Missing key")?;
         ensure!(
-            uuid::Uuid::parse_str(id).is_ok() && ids.insert(id),
+            string_id(id) && ids.insert(id),
             "Invalid or repeated string ID"
         );
         ensure!(
@@ -91,6 +98,10 @@ pub fn edit(xml: &str, data: &J) -> Result<String> {
             r["values"][default].as_str().is_some_and(|s| !s.is_empty()),
             "Enter {default} text for {key}"
         );
+        let filled = |v: &J| v.as_object().into_iter().flatten().filter(|(_, t)| t.as_str().is_some_and(|t| !t.is_empty())).map(|(k, v)| (k.clone(), v.clone())).collect::<std::collections::BTreeMap<_, _>>();
+        let same = before["strings"].as_array().into_iter().flatten().any(|o| o["uuid"] == r["uuid"] && o["key"] == r["key"] && filled(&o["values"]) == filled(&r["values"]))
+            && data["locales"].as_array().unwrap().iter().filter_map(J::as_str).collect::<HashSet<_>>().is_superset(&filled(&r["values"]).keys().map(String::as_str).collect());
+        if let Some(range) = kept.get(id).filter(|_| same) { rows += &xml[range.clone()]; continue }
         rows += &format!("<translationString><uuid>{id}</uuid><translationSetUuid>{}</translationSetUuid><key>{}</key><translations>",esc(&field(set,"uuid")),esc(key));
         for l in data["locales"].as_array().unwrap() {
             let s = l.as_str().unwrap();
@@ -176,7 +187,8 @@ pub fn split(xml: &str) -> Result<(String, Vec<(String, String)>)> {
         .kids("translationStrings")
     {
         for r in group.kids("translationString") {
-            let id = uuid::Uuid::parse_str(&field(r, "uuid"))?;
+            let id = field(r, "uuid");
+            ensure!(string_id(&id), "Invalid string ID");
             files.push((format!("translationString/{id}.xml"),format!("{}<translationStringHaul xmlns:a=\"http://www.appian.com/ae/types/2009\">{}</translationStringHaul>",crate::new::HEAD,&xml[r.range()])));
         }
         e.replace(group, String::new());
@@ -213,4 +225,15 @@ fn zip_round_trip() {
         &json!({"locales":["en_US","en-us"],"defaultLocale":"en_US","strings":[]})
     )
     .is_err());
+}
+
+#[test]
+fn unchanged_strings_keep_what_papillon_does_not_read() {
+    let row = |id: &str, key: &str| format!("<translationString><uuid>{id}</uuid><translationSetUuid>s</translationSetUuid><key>{key}</key><description>for {key}</description><translations><translation><locale>en_US</locale><value>Hi</value></translation></translations></translationString>");
+    let xml = format!("<translationSetHaul><translationSet><uuid>s</uuid><name>S</name><defaultLocale>en_US</defaultLocale><locales><locale>en_US</locale></locales><translationStrings>{}{}</translationStrings></translationSet></translationSetHaul>", row("_a-0001_12", "one"), row("_a-0001_13", "two"));
+    let mut data = crate::parse_object("translationSet/s.xml", &xml).unwrap().data;
+    data["strings"][1]["values"]["en_US"] = json!("Hello");
+    let out = edit(&xml, &data).unwrap();
+    assert!(out.contains("for one") && out.contains("Hello"));
+    assert_eq!(split(&out).unwrap().1.len(), 2);
 }

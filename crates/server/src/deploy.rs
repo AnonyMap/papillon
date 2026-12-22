@@ -152,12 +152,22 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         if std::str::from_utf8(b).map_or(true, |t| t.contains('\0')) { bail!("Expected plain UTF-8 text in plugins.txt") }
     }
     let reg = app.store.fresh(c)?;
+    // A constant whose value differs per environment keeps the one it has here, unless the customization file gives another
+    let mut kept = HashSet::new();
+    for o in p.objects.iter_mut().filter(|o| o.kind == "constant" && ic.get("content", &o.uuid, "VALUE").is_none()) {
+        let Some(here) = reg.get(&o.uuid).filter(|x| x.kind == "constant" && x.data["value"] != o.data["value"]) else { continue };
+        if o.data["environmentSpecific"] != true && c.query_opt("select 1 from pp_override where uuid=$1 and key='VALUE'", &[&o.uuid])?.is_none() { continue }
+        if let Some(x) = object::keep_value(o, &here.object()) { *o = x; kept.insert(o.uuid.clone()); }
+    }
     let uuids: HashSet<&str> = p.objects.iter().map(|o| o.uuid.as_str()).collect();
     let have = |r: &str| uuids.contains(r) || reg.get(r).is_some();
     let (mut errors, mut warnings, mut log) = (vec![], vec![], vec![]);
     let mut bad: HashSet<String> = HashSet::new();
     for (name, uuid, why) in unmapped { bad.insert(uuid.clone()); errors.push(json!({ "errorMessage": why, "objectName": name, "objectUuid": uuid })) }
     for x in &p.problems { (if x.error { &mut errors } else { &mut warnings }).push(json!({ if x.error { "errorMessage" } else { "warningMessage" }: x.message, "objectName": x.name, "objectUuid": x.uuid })) }
+    let (wrong, unused) = icf::check(&ic, &p.objects);
+    if !wrong.is_empty() { bail!("The customization file has mistakes: {}", wrong.join("; ")) }
+    for m in unused { warnings.push(json!({ "warningMessage": format!("Customization file: {m}"), "objectName": "", "objectUuid": J::Null })) }
     let record_tables: HashSet<_> = p.objects.iter().filter(|o| o.kind == "recordType" && o.data["sourceType"] == "RDBMS_TABLE")
         .filter_map(|o| Some(o.data["source"].as_str()?.split_once('@')?.0.to_lowercase())).collect();
     for o in &p.objects {
@@ -170,7 +180,12 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
             }
         }
         for m in missing(o, &have) { warnings.push(json!({ "warningMessage": format!("Refers to an object that isn't in this package or environment: {m}. Import the missing dependency or replace its reference."), "objectName": o.name, "objectUuid": o.uuid })) }
-        if reg.named(&o.kind, &o.name).is_some_and(|x| x.uuid != o.uuid && x.kind == o.kind) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "group" | "recordType") { errors.push(json!({ "errorMessage": format!("A different {} named {} already exists here", o.kind, o.name), "objectName": o.name, "objectUuid": o.uuid })); bad.insert(o.uuid.clone()); }
+        // The same package may rename the object that has the name now
+        let free = |x: &store::Obj| p.objects.iter().any(|y| y.uuid == x.uuid && !y.name.eq_ignore_ascii_case(&o.name));
+        if o.kind == "site" { if let Some(x) = o.data["urlStub"].as_str().and_then(|u| reg.named_site(u)).filter(|x| x.uuid != o.uuid) {
+            errors.push(json!({ "errorMessage": format!("The site {} already has the address {}", x.name, o.data["urlStub"].as_str().unwrap_or("")), "objectName": o.name, "objectUuid": o.uuid })); bad.insert(o.uuid.clone());
+        } }
+        if reg.named(&o.kind, &o.name).is_some_and(|x| x.uuid != o.uuid && x.kind == o.kind && !free(&x)) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "group" | "recordType") { errors.push(json!({ "errorMessage": format!("A different {} named {} already exists here", o.kind, o.name), "objectName": o.name, "objectUuid": o.uuid })); bad.insert(o.uuid.clone()); }
     }
     let mode = app.cfg.effective(c, "ui.terminology")?;
     for (o, m) in gaps_with(&p.objects, &standins(c)?) { warnings.push(json!({ "warningMessage": format!("This object {m}. {}", advice(&m, &mode)), "objectName": o.name, "objectUuid": o.uuid })) }
@@ -188,13 +203,8 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     for o in &p.objects {
         if bad.contains(&o.uuid) { log.push(format!("FAILED   {:<16} {}: see the errors", o.kind, o.name)); continue }
         let settings = ic.entries.keys().any(|(_, u)| *u == o.uuid);
-        // The override row, not the text, tells us about an earlier customized import
-        let mut same = reg.get(&o.uuid).is_some_and(|x| x.kind == o.kind && (x.xml == o.xml || (!o.version.is_empty() && x.pkg_version == o.version && x.version == 1)));
-        // A designer can change application membership, schedules and API settings without rotating the package version UUID.
-        // Unlike customized constants, these objects retain the deployed XML.
-        if same && matches!(o.kind.as_str(), "application" | "processModel" | "webApi") {
-            same = reg.get(&o.uuid).is_some_and(|x| x.xml == o.xml);
-        }
+        // Only the XML tells: Designer can change an object without giving it another package version UUID
+        let mut same = reg.get(&o.uuid).is_some_and(|x| x.kind == o.kind && x.xml == o.xml);
         // Re-importing the same XML upgrades a previously unreadable policy.
         if same && o.kind == "constant" && o.data["type"].as_str().is_some_and(|t| t.trim_end_matches("?list").ends_with("UserOrGroup")) {
             same = reg.get(&o.uuid).is_some_and(|x| x.xml != o.xml || x.data["value"] == o.data["value"]);
@@ -234,6 +244,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         c.batch_execute("savepoint o")?;
         // Access changes an import brings show in Design changes like a Designer save's
         let audited = import_one(app, c, o, &ic, &p, user).and_then(|mut notes| {
+            if kept.contains(&o.uuid) { notes.push("kept the value it has here".into()) }
             if let Some(data) = cases {
                 match import_tests(c, &o.uuid, data)? {
                     TestChange::Import => notes.push("imported test cases".into()),
@@ -330,9 +341,10 @@ fn import_one(app: &App, c: &mut Conn, o: &Object, ic: &icf::Icf, p: &Package, u
     if o.kind == "constant" {
         if let Some(v) = ic.get("content", &o.uuid, "VALUE") {
             let list = o.data["type"].as_str().is_some_and(|t| t.ends_with("?list"));
-            let vals = if list { v.split(',').map(|s| s.trim().to_string()).collect() } else { vec![v.to_string()] };
+            let vals = if v.is_empty() { vec![] } else if list { v.split(',').map(|s| s.trim().to_string()).collect() } else { vec![v.to_string()] };
             let xml = object::apply(&o, &object::Change { value: Some(vals), ..Default::default() })?;
             o = papillon_package::parse_object(&o.path, &xml)?;
+            store::set_override(&mut **c, app.cfg.get("secret.key"), &o.uuid, "VALUE", Some("set"))?;
             notes.push("value from customization file".into());
         }
     }
@@ -343,7 +355,7 @@ fn import_one(app: &App, c: &mut Conn, o: &Object, ic: &icf::Icf, p: &Package, u
         }
     }
     if o.kind == "connectedSystem" {
-        for (k, v) in ic.entries.get(&("connectedSystem".into(), o.uuid.clone())).into_iter().flatten() {
+        for (k, v) in ic.entries.get(&("connectedSystem".into(), o.uuid.clone())).into_iter().flatten().filter(|(k, _)| icf::SYSTEM.contains(&k.as_str())) {
             store::set_override(&mut **c, app.cfg.get("secret.key"), &o.uuid, k, Some(v))?;
             notes.push(format!("{k} set"));
         }

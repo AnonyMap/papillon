@@ -314,7 +314,13 @@ pub fn set_roles(xml: &str, roles: &J) -> Result<String> {
         let Some(r) = rm.kids("role").into_iter().find(|r| r.attr("name").as_deref() == Some(name)) else { bail!("This object has no role named {name}") };
         for (k, tag) in [("users", "userUuid"), ("groups", "groupUuid")] {
             let Some(l) = v[k].as_array() else { continue };
-            if let Some(n) = r.child(k) { e.content(n, l.iter().filter_map(|x| x.as_str()).map(|x| format!("<{tag}>{}</{tag}>", crate::xml::esc(x))).collect()) }
+            let list: String = l.iter().filter_map(|x| x.as_str()).map(|x| format!("<{tag}>{}</{tag}>", crate::xml::esc(x))).collect();
+            if let Some(n) = r.child(k) { e.content(n, list) }
+            else if !list.is_empty() {
+                // Some exports leave out an empty list. An access change must never look saved without being there
+                let Some(other) = r.children().filter(|c| c.is_element()).last() else { bail!("The role {name} has no list of {k} to change") };
+                e.insert(other.range().end, format!("<{k}>{list}</{k}>"));
+            }
         }
         // Everyone (allowForAll) and inheriting from the folder: changed where they are, added where they aren't yet
         for (k, attr) in [("all", "allowForAll"), ("inherit", "inherit")] {
@@ -377,6 +383,24 @@ pub(crate) fn people_xml(vals: &[String], list: bool) -> Result<String> {
     Ok(xml)
 }
 
+/// A value marked as null stays null whatever its text says, so the mark goes when a value is set.
+fn filled(v: Node, e: &mut Edits) {
+    if let Some(nil) = v.attributes().find(|a| a.name() == "nil" && a.value() == "true") {
+        let r = nil.range_value();
+        e.replace_range(r.start, r.end, "false".into());
+    }
+}
+/// `new` with the value the same constant has in this environment. None when the value can't move, as when the type changed.
+pub fn keep_value(new: &Object, here: &Object) -> Option<Object> {
+    if new.kind != "constant" || here.kind != "constant" || new.data["type"] != here.data["type"] { return None }
+    if new.data["value"] == here.data["value"] { return Some(new.clone()) }
+    let (a, b) = (doc(&new.xml).ok()?, doc(&here.xml).ok()?);
+    let find = |d: Node| d.descendants().find(|n| n.tag_name().name() == "typedValue").and_then(|n| n.child("value")).map(|n| n.range());
+    let (at, from) = (find(a.root_element())?, find(b.root_element())?);
+    let xml = format!("{}{}{}", &new.xml[..at.start], &here.xml[from], &new.xml[at.end..]);
+    crate::parse_object(&new.path, &xml).ok().filter(|o| o.data["value"] == here.data["value"])
+}
+
 /// Site settings, in the order exports write them.
 const SITE: &[&str] = &["description", "urlStub", "page", "visibility", "headerBackgroundColorExpr", "selectedTabBackgroundColorExpr", "accentColorExpr", "faviconRef", "logoRef", "showName", "tempoLinkVisibility", "showRecordNews", "tasksInSitesVisibility", "buttonShape", "navigationBarStyle", "inputShape", "isSystem", "displayName", "isStaticDisplayName", "nameExprIsEvaluable", "primaryNavLayoutType", "buttonLabelCase", "dialogShape", "pageLabelCase", "showProfile", "showSettings", "loadingBarColorExpr", "pageBackgroundColorExpr", "cssProfile"];
 pub fn apply(o: &Object, c: &Change) -> Result<String> {
@@ -391,7 +415,17 @@ pub fn apply(o: &Object, c: &Change) -> Result<String> {
         else if let Some(a) = n.attributes().find(|a| a.name() == "name") { let r = a.range_value(); e.replace_range(r.start, r.end, crate::xml::esc_attr(name)) }
     }
     let set = |k: &str, v: &str, e: &mut Edits| { if let Some(x) = n.child(k) { e.text(x, v) } };
-    if let Some(v) = &c.description { if o.kind != "processModel" { set("description", v, &mut e) } }
+    if let Some(v) = c.description.as_ref().filter(|_| o.kind != "processModel") {
+        if n.child("description").is_some() { set("description", v, &mut e) }
+        else if !v.is_empty() {
+            // Some exports leave out an empty description. It follows the name, or comes first where the name is an attribute
+            let name = n.child("name");
+            let Some(by) = name.or_else(|| n.first_element_child()) else { bail!("This object's XML has no place for a description") };
+            let tag = o.xml[by.range().start + 1..].split(|c: char| c.is_whitespace() || matches!(c, '>' | '/')).next().unwrap_or("");
+            let prefix = tag.split_once(':').map_or(String::new(), |(p, _)| format!("{p}:"));
+            e.insert(if name.is_some() { by.range().end } else { by.range().start }, format!("<{prefix}description>{}</{prefix}description>", crate::xml::esc(v)));
+        }
+    }
     if let Some(v) = &c.expression { for k in ["definition", "expression", "uiExpr"] { if n.child(k).is_some() { set(k, v, &mut e); break } } }
     for (k, v) in &c.fields {
         if o.kind == "webApi" && matches!(k.as_str(), "papillonRequestsPerMinute" | "papillonCallerRequestsPerMinute") {
@@ -410,7 +444,13 @@ pub fn apply(o: &Object, c: &Change) -> Result<String> {
     if let Some(ps) = &c.params {
         let old = n.kids("namedTypedValue");
         // Unchanged inputs keep their original XML, including details we don't read
-        let body: Vec<String> = ps.iter().map(|p| { let want = split_type(&p.ty); old.iter().find(|x| x.txt("name") == p.name && split_type(&type_of(x.child("type"))) == want).map_or_else(|| param_xml(p), |x| o.xml[x.range()].to_string()) }).collect();
+        let body: Vec<String> = ps.iter().map(|p| { let want = split_type(&p.ty); old.iter().find(|x| x.txt("name") == p.name && split_type(&type_of(x.child("type"))) == want).map_or_else(|| param_xml(p), |x| {
+            if x.txt("description") == p.description { return o.xml[x.range()].to_string() }
+            let mut edit = Edits::new(&o.xml);
+            if let Some(d) = x.child("description") { edit.text(d, &p.description) }
+            else if let Some(name) = x.child("name") { edit.insert(name.range().end, format!("<description>{}</description>", crate::xml::esc(&p.description))) }
+            edit.slice(x.range().start, x.range().end)
+        }) }).collect();
         let joined = body.join("\n        ");
         match (old.first(), old.last()) {
             (Some(a), Some(b)) => e.replace_range(a.range().start, b.range().end, joined),
@@ -428,13 +468,11 @@ pub fn apply(o: &Object, c: &Change) -> Result<String> {
                 _ => String::new(),
             }).collect::<Vec<_>>();
             if &old != vals {
-                if let Some(nil) = v.attributes().find(|a| a.name() == "nil") {
-                    let r = nil.range_value();
-                    e.replace_range(r.start, r.end, "false".into());
-                }
+                filled(v, &mut e);
                 e.content(v, xml);
             }
         } else if list {
+            if !vals.is_empty() { filled(v, &mut e) }
             let old = v.kids("el");
             let items = vals.iter().enumerate().map(|(i, value)| {
                 if let Some(&item) = old.get(i) {
@@ -451,10 +489,37 @@ pub fn apply(o: &Object, c: &Change) -> Result<String> {
             }).collect();
             e.members(v, &old, items, "\n                ");
         }
-        else if let Some(a) = v.attributes().find(|a| matches!(a.name(), "uuid" | "id")) { let r = a.range_value(); e.replace_range(r.start, r.end, crate::xml::esc_attr(vals.first().map_or("", |s| s))) }
-        else { e.text(v, vals.first().map_or("", |s| s)) }
+        else if let Some(a) = v.attributes().find(|a| matches!(a.name(), "uuid" | "id")) { filled(v, &mut e); let r = a.range_value(); e.replace_range(r.start, r.end, crate::xml::esc_attr(vals.first().map_or("", |s| s))) }
+        else { if vals.first().is_some_and(|x| !x.is_empty()) { filled(v, &mut e) } e.text(v, vals.first().map_or("", |s| s)) }
     }
     Ok(e.done())
+}
+
+#[test]
+fn edits_reach_parts_an_export_left_out() {
+    let role = set_roles(r#"<tempoFeedHaul><tempoFeed><uuid>f</uuid><name>N</name></tempoFeed><roleMap><role name="viewer"><users/></role></roleMap></tempoFeedHaul>"#, &serde_json::json!({ "viewer": { "groups": ["g&1"] } })).unwrap();
+    assert_eq!(crate::parse_object("tempoFeed/f.xml", &role).unwrap().data["roles"]["viewer"]["groups"][0], "g&1");
+    let head = |rest: &str| format!(r#"<contentHaul xmlns:a="http://www.appian.com/ae/types/2009" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">{rest}</contentHaul>"#);
+    let rule = crate::parse_object("content/r.xml", &head(r#"<rule><name>R</name><uuid>r</uuid><definition>1</definition><namedTypedValue><name>n</name><type><name>int</name><namespace>http://www.w3.org/2001/XMLSchema</namespace></type><extra>keep</extra></namedTypedValue></rule>"#)).unwrap();
+    let ty = rule.data["params"][0]["type"].as_str().unwrap().to_string();
+    let out = apply(&rule, &Change { description: Some("What it does".into()), params: Some(vec![Param { name: "n".into(), ty, description: "How many".into() }]), ..Default::default() }).unwrap();
+    let now = crate::parse_object("content/r.xml", &out).unwrap();
+    assert_eq!((now.description.as_str(), now.data["params"][0]["description"].as_str()), ("What it does", Some("How many")));
+    assert!(out.contains("<extra>keep</extra>"));
+}
+
+#[test]
+fn constants_take_a_value_after_null_and_keep_it_across_environments() {
+    let c = |v: &str, name: &str| crate::parse_object("content/c.xml", &format!(r#"<contentHaul xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><constant><name>{name}</name><uuid>c</uuid><description/><typedValue><type><name>int</name><namespace>http://www.w3.org/2001/XMLSchema</namespace></type>{v}</typedValue></constant></contentHaul>"#)).unwrap();
+    let none = c(r#"<value xsi:nil="true"/>"#, "C");
+    let set = crate::parse_object("content/c.xml", &apply(&none, &Change { value: Some(vec!["5".into()]), ..Default::default() }).unwrap()).unwrap();
+    assert_eq!(set.data["value"], 5);
+    let kept = keep_value(&c("<value>1</value>", "Renamed"), &set).unwrap();
+    assert_eq!((kept.name.as_str(), &kept.data["value"]), ("Renamed", &serde_json::json!(5)));
+    assert_eq!(keep_value(&c("<value>1</value>", "C"), &none).unwrap().data["value"], serde_json::Value::Null);
+    let icf = |t: &str| crate::icf::check(&crate::icf::parse(t).unwrap(), std::slice::from_ref(&set));
+    assert_eq!(icf("content.c.VALUE=7"), (vec![], vec![]));
+    assert_eq!((icf("content.c.VALUE=abc").0.len(), icf("content.c.value=7").1.len(), icf("content.other.VALUE=7").1.len()), (1, 1, 1));
 }
 
 #[test]

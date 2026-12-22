@@ -26,6 +26,29 @@ impl Icf {
     pub fn force_update(&self) -> bool { self.get("importSetting", "", "FORCE_UPDATE").is_some_and(|v| v.eq_ignore_ascii_case("true")) }
 }
 
+/// What a connected system can have per environment.
+pub const SYSTEM: &[&str] = &["baseUrl", "username", "password", "apiKeyName", "apiKeyValue", "clientId", "clientSecret", "tokenUrl", "authorizationUrl", "scope", "clientAuth"];
+/// Values that don't fit their constant, and lines that would do nothing: unknown settings and objects that aren't in the package.
+pub fn check(icf: &Icf, objects: &[crate::Object]) -> (Vec<String>, Vec<String>) {
+    let (mut wrong, mut unused) = (vec![], vec![]);
+    for ((kind, uuid), props) in &icf.entries {
+        if kind == "importSetting" { continue }
+        let known: &[&str] = match kind.as_str() { "content" => &["VALUE"], "datatype" => &["TABLE"], "connectedSystem" => SYSTEM, _ => &[] };
+        for p in props.keys().filter(|p| !known.contains(&p.as_str())) {
+            unused.push(if known.is_empty() { format!("{kind}.{uuid}.{p} was ignored. Papillon reads content, datatype and connectedSystem settings") } else { format!("{kind}.{uuid}.{p} was ignored. The settings are {}", known.join(", ")) });
+        }
+        let Some(o) = objects.iter().find(|o| o.uuid == *uuid) else { unused.push(format!("{kind}.{uuid} was ignored. That object isn't in this package")); continue };
+        if let Some(v) = props.get("VALUE").filter(|_| o.kind == "constant") {
+            let ty = o.data["type"].as_str().unwrap_or("");
+            let (ty, list) = (ty.trim_end_matches("?list").rsplit(['}', ':']).next().unwrap_or("").to_lowercase(), ty.ends_with("?list"));
+            let items: Vec<&str> = if list { v.split(',').map(str::trim).collect() } else { vec![v.trim()] };
+            let fits = |s: &&str| s.is_empty() || match ty.as_str() { "int" | "integer" | "long" => s.parse::<i64>().is_ok(), "double" | "decimal" => s.parse::<f64>().is_ok(), "boolean" => matches!(*s, "true" | "false"), _ => true };
+            if let Some(bad) = items.iter().find(|s| !fits(s)) { wrong.push(format!("content.{uuid}.VALUE: “{bad}” doesn't fit {}, which is {ty}", o.name)) }
+        }
+    }
+    (wrong, unused)
+}
+
 /// A commented-out template listing every setting that can differ per environment.
 pub fn template(objects: &[crate::Object]) -> String {
     let mut s = String::from("## Import customization file, made by Papillon.\n## Remove the # in front of a line to set that value during import.\n## An uncommented line with nothing after = sets the value to null.\n");
