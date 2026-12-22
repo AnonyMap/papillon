@@ -2134,13 +2134,158 @@ def odd_requests(admin):
             if None not in p and m != "GET": break
     check(f"{len(calls)} routes refuse odd requests without a server error", not broken, sorted({x[1:3] for x in broken}))
 
+def exercise_procedure_types(adm, sql):
+    assert sql("""
+        create procedure appdata.round_trip(inout labels text[], inout ids uuid[], inout days date[],
+            inout stamp timestamptz, inout clock timetz, inout times time[], inout moment timestamp,
+            inout payload jsonb, inout docs json[], inout amounts numeric[], inout missing boolean[],
+            inout empty_values int[], inout absent uuid, out ok boolean)
+        language plpgsql as $$ begin
+            ok := labels[2]='NULL' and labels[3] is null and ids[2] is null and days[2] is null
+                and stamp = timestamptz '2026-02-03 04:05:06+00' and clock = timetz '01:02:03+00'
+                and payload->'values' = '[1.25,null,true]'::jsonb and docs[2] is null
+                and missing is null and cardinality(empty_values)=0 and absent is null;
+            stamp := timestamptz '2026-01-01 01:30:00+04';
+            clock := timetz '01:30:00+04';
+        end $$;
+        create function appdata.schedule_rows(token uuid, options json, at_time timestamptz[])
+            returns table(id uuid, settings jsonb, slots timestamptz[], offsets timetz[], days date[])
+            language sql stable as $$ select token, options::jsonb, at_time, array[timetz '23:15-02',null],
+                case when token is null then array[[current_date]] else array[date '2025-12-31',null] end $$;
+        create function appdata.pick_list(items bigint[]) returns text language sql stable as $$ select 'numbers'::text $$;
+        create function appdata.pick_list(items text[]) returns text language sql stable as $$ select 'words'::text $$;
+    """)
+    token = '12345678-1234-1234-1234-123456789abc'
+    inputs = dict(labels=r'{"a,b","NULL",null,"","a""b","x\y","{}"}',ids='{"'+token+'",null}',
+        days='{date(2024,2,29),null}', stamp='datetime(2026,2,3,4,5,6)',clock='time(1,2,3)',
+        times='{time(4,5,6),null}', moment='datetime(2026,1,2,3,4,5)',
+        payload='a!map(values:{1.25,null,true()})',docs='{a!map(x:1),null}',amounts='{-2.5,null,7}',
+        missing='null',empty_values='{}',absent='null')
+    def save(**change):
+        args = ','.join(f'a!storedProcedureInput("{k}",{v})' for k,v in {**inputs,**change}.items())
+        screen = Screen(adm,kind="preview",expression=f'''a!localVariables(local!result,
+            {{a!buttonWidget(label:"Run",saveInto:a!executeStoredProcedureOnSave(dataSource:"appdata",
+                procedureName:"round_trip",inputs:{{{args}}},onSuccess:a!save(local!result,fv!parameters),
+                onError:a!save(local!result,fv!errorMessage))),
+              a!textField(label:"Result",readOnly:true,value:local!result)}})''')
+        assert screen.status==200,screen.r
+        assert screen.send("Run")[0]==200
+        return find(screen.ui,labelled("Result"))["value"]
+    eq("typed arrays, JSON, UTC, empty lists and nulls",save(),dict(ok=True,
+        labels=['a,b','NULL',None,'','a"b',r'x\y','{}'],ids=[token,None],days=[{"$date":"2024-02-29"},None],
+        stamp={"$dt":"2025-12-31T21:30:00.000Z"},clock={"$time":"21:30:00.000"},
+        times=[{"$time":"04:05:06.000"},None],moment={"$dt":"2026-01-02T03:04:05.000Z"},
+        payload={"values":[{"$dec":1.25},None,True]},docs=[{"x":1},None],amounts=[{"$dec":-2.5},None,{"$dec":7}],
+        missing=None,empty_values=[],absent=None))
+    for key, bad in [('ids','{"secret"}'),('payload','"secret"'),('days','{"2026-02-29"}'),('times','4'),('absent','"secret"')]:
+        message = save(**{key:bad})
+        check("bad input names "+key,isinstance(message,str) and key in message and 'secret' not in message,message)
+    def pick(items):
+        expr = f'a!executeStoredProcedureForQuery(dataSource:"appdata",procedureName:"pick_list",inputs:a!storedProcedureInput("items",{items}))'
+        return adm("POST","/suite/api/studio/test",{"expression":expr})[1]["value"]
+    eq("numeric list overload",pick('{null,2}')["results"],[[{"pick_list":"numbers"}]])
+    eq("text list overload",pick('{"2"}')["results"],[[{"pick_list":"words"}]])
+    eq("all-null list cannot choose an overload",pick('{null,null}')["success"],False)
+    def schedule(*args):
+        inputs = ','.join(f'a!storedProcedureInput("{key}",{value})' for key,value in args)
+        expr = f'a!executeStoredProcedureForQuery(dataSource:"appdata",procedureName:"schedule_rows",inputs:{{{inputs}}})'
+        return adm("POST","/suite/api/studio/test",{"expression":expr})[1]["value"]
+    options = ('options','"{""limit"":2}"')
+    slots = ('at_time','{datetime(2026,1,2,3,4,5),null}')
+    key = ('token',f'"{token}"')
+    eq("typed function columns",schedule(key,options,slots)["results"],[[dict(id=token,settings=dict(limit=2),
+        slots=["2026-01-02T03:04:05Z",None],offsets=["01:15:00",None],days=["2025-12-31",None])]])
+    check("multidimensional output names the column","days" in schedule(('token','null'),options,slots)["error"])
+    check("missing input named","at_time" in schedule(key,options)["error"])
+    check("duplicate input named","token" in schedule(key,key,slots,options)["error"])
+    check("extra input named","unknown" in schedule(key,slots,options,("unknown","1"))["error"])
+    assert sql("drop procedure appdata.round_trip; drop function appdata.schedule_rows, appdata.pick_list(bigint[]), appdata.pick_list(text[])")
+
+def exercise_routine_cursors(adm, sql, sql_one):
+    assert sql("""
+        create function appdata.list_rows(items int[]) returns refcursor language plpgsql stable as $$
+        declare c refcursor := 'list "rows"'; spare refcursor := 'list spare'; begin
+            open spare for select 0;
+            if items is null then return null; end if;
+            if items[1]=0 then return 'missing'; end if;
+            open c for select items as numbers, jsonb_build_object('flag',true) as info,
+                array[date '2024-02-29',null] as days;
+            return c;
+        end $$;
+        create function appdata.two_lists(kind text) returns setof refcursor language plpgsql as $$
+        declare first_list refcursor := 'one'; second_list refcursor := 'two'; begin
+            insert into appdata.call_log values(kind);
+            if kind='rows' then
+                open first_list for select generate_series(1,6000) as x;
+                open second_list for select generate_series(1,4001) as x;
+            elsif kind='size' then
+                open first_list for select repeat('x',5000000) as x;
+                open second_list for select repeat('x',5000000) as x;
+            else
+                open first_list for select 1 as x;
+                open second_list for select 2 as x;
+            end if;
+            return next first_list;
+            if kind='duplicate' then return next first_list; else return next second_list; end if;
+        end $$;
+        create procedure appdata.open_list(inout entries refcursor, out total int, out more refcursor)
+            language plpgsql as $$ begin
+            if entries::text='prior' then close entries; end if;
+            if entries::text='absent' then return; end if;
+            open entries for select 3 as x;
+            total := 2;
+            open more for select 4 as x;
+        end $$;
+        create function appdata.named_list(inout entries refcursor) language plpgsql stable as $$
+            begin open entries for select 5 as x; end $$;
+    """)
+    def query(name,key,value):
+        expr = f'a!executeStoredProcedureForQuery(dataSource:"appdata",procedureName:"{name}",inputs:a!storedProcedureInput("{key}",{value}))'
+        return adm("POST","/suite/api/studio/test",{"expression":expr})[1]["value"]
+    eq("query reads function cursor",query("list_rows","items","{7,null}")["results"],
+        [[dict(numbers=[7,None],info=dict(flag=True),days=["2024-02-29",None])]])
+    eq("null function cursor keeps its place",query("list_rows","items","null")["results"],[[]])
+    check("unopened function cursor names its result","list_rows" in query("list_rows","items","{0}")["error"])
+    eq("stable function INOUT cursor",query("named_list","entries",'"a""b"')["results"],[[dict(x=5)]])
+    eq("volatile cursor function refused on query",query("two_lists","kind",'"unsafe"')["success"],False)
+    def action(name,key,value,success='fv!resultSets'):
+        return f'''a!executeStoredProcedureOnSave(dataSource:"appdata",procedureName:"{name}",
+            inputs:a!storedProcedureInput("{key}",{value}),onSuccess:a!save(local!result,{success}),
+            onError:a!save(local!result,fv!errorMessage))'''
+    def run(*actions):
+        screen = Screen(adm,kind="preview",expression=f'''a!localVariables(local!result,
+            {{a!buttonWidget(label:"Run",saveInto:{{{','.join(actions)}}}),
+              a!textField(label:"Result",readOnly:true,value:local!result)}})''')
+        assert screen.status==200,screen.r
+        assert screen.send("Run")[0]==200
+        return find(screen.ui,labelled("Result"))["value"]
+    read = action("list_rows","items","{1}")
+    eq("function closes its returned and spare cursors",run(read,read),[[dict(numbers=[1],info=dict(flag=True),days=[{"$date":"2024-02-29"},None])]])
+    eq("set of cursors in order",run(action("two_lists","kind",'"both"')),[[dict(x=1)],[dict(x=2)]])
+    for kind,reason in [("rows","Cursor returned more than 10000 rows"),("size","Cursor results exceed 8 MiB"),
+                        ("duplicate","Expected a new cursor for two_lists")]:
+        eq("function cursor "+kind,run(action("two_lists","kind",f'"{kind}"')),reason)
+    eq("failed functions roll back",sql_one("select note from appdata.call_log"),"both")
+    def opened(value):
+        return action("open_list","entries",value,'a!map(result:fv!resultSets,total:fv!parameters.total)')
+    expected = dict(result=[[dict(x=3)],[dict(x=4)]],total=2)
+    eq("null INOUT lets PostgreSQL name the cursor",run(opened("null")),expected)
+    named = opened('"items""here"')
+    eq("INOUT cursor name reusable after close",run(named,named),expected)
+    for bad in ['"absent"','""','repeat("é",32)','3']:
+        check("bad INOUT names the parameter","entries" in run(opened(bad)))
+    seed = 'a!executeStoredProcedureOnSave(dataSource:"appdata",procedureName:"seed_portal")'
+    eq("INOUT cannot pass a caller cursor",run(seed,opened('"prior"')),"Choose a new cursor name for entries")
+    assert sql("""drop function appdata.list_rows, appdata.two_lists, appdata.named_list;
+        drop procedure appdata.open_list; delete from appdata.call_log where note='both'""")
+
 def main():
     section("Setting up a cluster")
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
     b.set.update({"ai.provider": "openai", "ai.url": fake_ai(), "ai.model": "test-model", "ai.calls-per-user-hour": "3", "ai.max-tokens":"8192"})
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
-    a.set["procedures.query"] = "preview_note,log_note"
-    a.set["procedures.save"] = "log_note,seed_portal,quiet,pal_add"
+    a.set["procedures.query"] = "preview_note,log_note,pick_list,schedule_rows,list_rows,two_lists,named_list"
+    a.set["procedures.save"] = "log_note,seed_portal,quiet,pal_add,round_trip,list_rows,two_lists,open_list"
     b.set["integrations.allow-local"] = "true"
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
     b.env["PAPILLON_NODE_FORGET_HOURS"] = "37"
@@ -2407,6 +2552,7 @@ def main():
     adm = Client(a, "admin", "first console pw 1"); eq("administrator signs in", adm.status, 200)
     if adm("GET", "/suite/api/home")[0] == 403: adm("POST", "/suite/api/password", {"old": "first console pw 1", "new": "second console pw 2"}); adm = Client(a, "admin", "second console pw 2")
     section("Stored procedures")
+    exercise_procedure_types(adm, sql)
     assert sql("""
         create table appdata.call_log(note text);
         create function appdata.preview_note(note text, copies int) returns table(message text)
@@ -2461,6 +2607,7 @@ def main():
                 balance := -10002.125; token := '12345678-1234-1234-1234-123456789abc';
             end $$;
     """)
+    exercise_routine_cursors(adm, sql, sql_one)
     def routine(expr): return adm("POST", "/suite/api/studio/test", {"expression":expr})
     query = """a!executeStoredProcedureForQuery(dataSource:"jdbc/Papillon", procedureName:"preview_note",
         inputs:{a!storedProcedureInput("copies",2),a!storedProcedureInput(name:"note", value:"O'Brien")})"""
