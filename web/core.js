@@ -155,7 +155,12 @@ export function upgradeButton(p, reload) {
   }, 'small');
 }
 
-export const confirmBox = (title, text, label = 'Continue') => new Promise(ok => { const d = dialog(title, h('p', {}, text), [['Cancel', () => ok(false)], [label, () => ok(true), 'danger']]); d.el.addEventListener('close', () => ok(false)); });
+export const confirmBox = (title, text, label = 'Continue') => new Promise(ok => {
+  const message = h('p', { id: uid() }, text);
+  const d = dialog(title, message, [['Cancel', () => ok(false)], [label, () => ok(true), 'danger']]);
+  d.el.setAttribute('aria-describedby', message.id);
+  d.el.addEventListener('close', () => ok(false));
+});
 
 /**
  * Opens a menu under a button, or at {x, y}. Items: [icon, label, action, options]; null draws a line.

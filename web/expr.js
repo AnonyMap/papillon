@@ -106,7 +106,7 @@ export function exprEditor(value, o = {}) {
   const tall = !!o.height, pre = h('pre', { 'aria-hidden': 'true' }), nums = tall && h('pre', { class: 'gutter', 'aria-hidden': 'true' });
   const ta = h('textarea', { spellcheck: 'false', autocapitalize: 'off', 'aria-label': o.label || 'Expression', id: o.id, value: value || '', readonly: o.readonly, wrap: 'off', placeholder: o.placeholder });
   const idle = o.hint || (tall ? 'Ctrl+Space shows suggestions' : ''), foot = h('div', { class: 'editor-foot', role: 'status' }, idle), pop = h('ul', { class: 'pop suggest', hidden: true, role: 'listbox' });
-  const pane = h('div', { class: 'editor-text' }, pre, ta), inner = h('div', { class: 'editor-in' }, nums, pane), bar = h('div', { class: 'editor-bar' }), findBar = h('div', { class: 'editor-find', hidden: true });
+  const pane = h('div', { class: 'editor-text' }, pre, ta), inner = h('div', { class: 'editor-in' }, nums, pane), bar = h('div', { class: 'editor-bar' }), findBar = h('div', { class: 'editor-find', role: 'group', hidden: true });
   const el = h('div', { class: 'editor' + (tall ? ' tall' : '') + (o.compact ? ' compact' : ''), style: { height: o.height } }, tall && !o.readonly && bar, findBar, inner, foot);
   let bad = null, timer = null, problem = null, quiet = false, committed = ta.value;
   // A quote or comment can change the colour of later lines. Scan the whole
@@ -243,6 +243,7 @@ export function exprEditor(value, o = {}) {
   const tidy = () => { const f = S.format(ta.value); if (f === ta.value) return toast('Nothing to tidy'); put(0, ta.value.length, f, 0); };
   const comment = () => lines(S.toggleComments);
   function finder(withReplace) {
+    findBar.setAttribute('aria-label', withReplace && !o.readonly ? 'Find and replace' : 'Find');
     const selected = ta.value.slice(ta.selectionStart, ta.selectionEnd).split('\n')[0];
     const q = input(selected || findBar._q || '', { 'aria-label': 'Find', placeholder: 'Find' });
     const r = input('', { 'aria-label': 'Replace with', placeholder: 'Replace with' });
@@ -258,7 +259,8 @@ export function exprEditor(value, o = {}) {
     const next = back => {
       const l = hits(); if (!l.length) return;
       const at = ta.selectionStart, i = back ? l.findLast(x => x < at) ?? l.at(-1) : l.find(x => x >= ta.selectionEnd) ?? l[0];
-      ta.focus(); ta.setSelectionRange(i, i + q.value.length);
+      ta.setSelectionRange(i, i + q.value.length);
+      n.textContent = `${l.length} found, ${l.indexOf(i) + 1} of ${l.length}`;
       const before = ta.value.slice(0, i).split('\n');
       inner.scrollTop = (before.length - 5) * 20.8;
       inner.scrollLeft = Math.max(0, before.at(-1).length * chars() - inner.clientWidth / 3);
@@ -277,9 +279,11 @@ export function exprEditor(value, o = {}) {
       hits(); toast(`${l.length} replaced`);
     };
     const b = (i, l, f) => h('button', { type: 'button', class: 'icon-btn', title: l, 'aria-label': l, onclick: f }, icon(i));
+    // put() uses native editing for undo and temporarily focuses the expression.
+    const stay = fn => e => { fn(); e.currentTarget.focus(); };
     fill(findBar, q, n, b('arrow-up', 'Previous', () => next(true)), b('arrow-down', 'Next', () => next()),
-      withReplace && !o.readonly && [r, h('button', { type: 'button', class: 'btn small', onclick: one }, 'Replace'),
-        h('button', { type: 'button', class: 'btn small', onclick: all }, 'Replace all')], b('times', 'Close find', shut));
+      withReplace && !o.readonly && [r, h('button', { type: 'button', class: 'btn small', onclick: stay(one) }, 'Replace'),
+        h('button', { type: 'button', class: 'btn small', onclick: stay(all) }, 'Replace all')], b('times', 'Close find', shut));
     findBar.onkeydown = e => {
       if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); shut(); }
       else if (e.key === 'Enter' && e.target === q) { e.preventDefault(); next(e.shiftKey); q.focus(); }
