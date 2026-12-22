@@ -260,8 +260,14 @@ fn word_part(body: &[u8], root: &str, data: &Value, as_pdf: bool) -> Result<Vec<
     for p in doc.descendants().filter(|n| n.has_tag_name("p")) {
         // A text box starts a separate set of paragraphs inside the host paragraph.
         if let Some(parent) = p.ancestors().skip(1).find(|n| n.has_tag_name("p") || n.has_tag_name("txbxContent")) {
-            if as_pdf || parent.has_tag_name("p") { continue }
+            if parent.has_tag_name("p") { continue }
         }
+        // Word often supplies the same drawing twice, once as a legacy fallback.
+        if as_pdf && p.ancestors().filter(|n| n.has_tag_name("Fallback") || n.has_tag_name("Choice")).any(|branch| {
+            let Some(alt) = branch.parent().filter(|a| a.has_tag_name("AlternateContent")) else { return false };
+            alt.children().find(|c| c.has_tag_name("Choice") && c.descendants().any(|d| d.has_tag_name("txbxContent")))
+                .is_some_and(|chosen| chosen != branch)
+        }) { continue }
         let nodes: Vec<_> = p.descendants().filter(|n| n.has_tag_name("t"))
             .filter(|n| !n.ancestors().take_while(|a| *a != p).any(|a| a.has_tag_name("p") || a.has_tag_name("txbxContent")))
             .filter_map(|n| n.first_child().filter(|t| t.is_text())).collect();
@@ -310,6 +316,9 @@ fn word_part(body: &[u8], root: &str, data: &Value, as_pdf: bool) -> Result<Vec<
 // user text separate from PDF instructions. Offsets are byte positions.
 fn pdf(text: &str) -> Result<Vec<u8>> {
     ensure!(!text.trim().is_empty() && text.len() <= 500_000, "Choose printable text up to 500 KB");
+    if let Some(c) = text.chars().find(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t')) {
+        bail!("Unsupported control character U+{:04X} in PDF text", c as u32)
+    }
     let mut lines = vec![];
     for line in text.lines() {
         let mut bytes = vec![];
@@ -321,7 +330,7 @@ fn pdf(text: &str) -> Result<Vec<u8>> {
                 '‘' => bytes.push(145), '’' => bytes.push(146),
                 '“' => bytes.push(147), '”' => bytes.push(148),
                 '•' => bytes.push(149), '–' => bytes.push(150), '—' => bytes.push(151),
-                _ => bail!("Unsupported character {c} in PDF text"),
+                _ => bail!("PDF files can't hold the character {c} (U+{:04X}). Use a Word document for this text", c as u32),
             }
         }
         if bytes.is_empty() { lines.push(vec![]) }
@@ -365,7 +374,8 @@ fn markers_are_single_pass_and_required() {
     assert!(merge("{{missing}}", &data).is_err());
     assert!(merge("{{name", &data).is_err());
     assert!(pdf(" ").is_err());
-    assert!(pdf("水").is_err());
+    assert!(pdf("a\0b").is_err());
+    assert!(pdf("水").unwrap_err().to_string().contains("U+6C34"));
 }
 #[test]
 fn deeply_nested_documents_are_refused() {
@@ -404,12 +414,21 @@ fn word_fills_text_boxes_separately_from_their_paragraphs() {
 }
 
 #[test]
-fn word_requires_box_fields_but_pdf_only_prints_body_text() {
+fn word_and_pdf_require_and_print_box_fields() {
     let template = word_template("<w:body><w:p><w:r><w:t>Hi</w:t><w:txbxContent><w:p><w:r><w:t>{{absent}}</w:t></w:r></w:p></w:txbxContent></w:r></w:p></w:body>", "");
-    assert_eq!(template_bytes("docx", &template, &Value::Null, true).unwrap(), pdf("Hi\n").unwrap());
+    assert_eq!(template_bytes("docx", &template, &Value::Null, true).unwrap_err().to_string(), "Missing template field absent");
+    let data = Value::from_json(&serde_json::json!({"absent":"In the box"}));
+    assert_eq!(template_bytes("docx", &template, &data, true).unwrap(), pdf("Hi\nIn the box\n").unwrap());
     assert_eq!(template_bytes("txt", b"Hi", &Value::Null, true).unwrap(), pdf("Hi").unwrap());
     assert!(template_bytes("txt", b"Hi", &Value::Null, false).is_err());
     assert_eq!(word(&template, &Value::Null, false).unwrap_err().to_string(), "Missing template field absent");
+}
+
+#[test]
+fn pdf_uses_one_copy_of_an_alternate_drawing() {
+    let shape = "<w:txbxContent><w:p><w:r><w:t>Box</w:t></w:r></w:p></w:txbxContent>";
+    let body = format!("<w:p><w:r><w:t>Hi</w:t><w:AlternateContent><w:Choice>{shape}</w:Choice><w:Fallback>{shape}</w:Fallback></w:AlternateContent></w:r></w:p>");
+    assert_eq!(word(&word_template(&body, ""), &Value::Null, true).unwrap(), pdf("Hi\nBox\n").unwrap());
 }
 
 #[test]

@@ -23,6 +23,49 @@ fn inputs(ctx: &Ctx, env: &Env, dom: &str, v: &Fields, types: &dyn Fn(&str) -> O
 fn saved(ctx: &Ctx, dom: &str, v: &Fields) -> Fields { v.keys().map(|k| (k.clone(), ctx.ui.borrow().vars.get(dom).and_then(|s| s.get(&k.to_lowercase())).map_or(Value::Null, |x| x.0.clone()))).collect() }
 fn s<'a>(j: &'a J, k: &str) -> &'a str { j[k].as_str().unwrap_or("") }
 
+fn valid_presets(value: &J) -> bool {
+    let Some(rows) = value.as_array() else { return false };
+    let mut names = std::collections::HashSet::new();
+    let encoded = value.to_string();
+    rows.len() <= 10 && encoded.len() <= 32768 && !encoded.contains(r"\u0000")
+        && rows.iter().filter(|x| x["default"] == true).count() <= 1
+        && rows.iter().all(|x| {
+            let name = s(x, "name").trim();
+            !name.is_empty() && name.chars().count() <= 80 && names.insert(name)
+                && x["search"].is_string() && (x["default"].is_boolean() || x.get("default").is_none())
+                && x["filters"].as_object().is_some_and(|m| m.values().all(|v| v.as_array().is_some_and(|a| a.iter().all(J::is_string))))
+                && x.as_object().is_some_and(|m| m.keys().all(|k| matches!(k.as_str(), "name" | "search" | "filters" | "default")))
+        })
+}
+
+/// Read one grid, or replace its presets if another tab hasn't changed them.
+pub fn grid_filters(h: &PHost, body: &J) -> Result<J> {
+    use crate::http::deny;
+    let grid = s(body, "grid");
+    let user = &h.user.username;
+    if body["username"] != *user { return deny(403, "Check the signed-in account") }
+    if grid.is_empty() || grid.len() > 1024 || grid.contains('\0') { return deny(400, "Invalid grid key") }
+    let mut c = h.c.borrow_mut();
+    if let Some(next) = body.get("presets") {
+        if !valid_presets(next) { return deny(400, "Use up to 10 named filters and 32 KiB per grid, with one default") }
+        // Serialize even the first insert, including the account-wide quota check.
+        c.query_one("select 1 from pp_user where username=$1 for no key update", &[user])?;
+    }
+    let current = c.query_opt("select presets from pp_grid_filter where username=$1 and grid=$2", &[user, &grid])?
+        .map_or_else(|| json!([]), |r| r.get::<_, J>(0));
+    let Some(next) = body.get("presets") else { return Ok(current) };
+    if current != body["previous"] { return deny(409, "Saved filters changed. Reload before editing them.") }
+    if next == &json!([]) {
+        c.execute("delete from pp_grid_filter where username=$1 and grid=$2", &[user, &grid])?;
+    } else {
+        if current == json!([]) && c.query_one("select count(*) from pp_grid_filter where username=$1", &[user])?.get::<_, i64>(0) >= 100 {
+            return deny(400, "You have saved filters on 100 grids. Clear one to make room.")
+        }
+        c.execute("insert into pp_grid_filter values ($1,$2,$3) on conflict (username,grid) do update set presets=excluded.presets", &[user, &grid, next])?;
+    }
+    Ok(next.clone())
+}
+
 fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
     let env = Env::root();
     let mut out = Screen { original: None, expr: String::new(), env: env.clone(), title: String::new(), task: None, start: None };
@@ -584,7 +627,7 @@ fn record_events(h: &PHost, sources: &Value, page: i64, size: usize) -> Result<(
         query: Fields,
         sort: Value,
         start: i64,
-        pending: std::collections::VecDeque<(chrono::NaiveDateTime, Value)>,
+        pending: std::collections::VecDeque<(chrono::NaiveDateTime, Value, Value)>,
     }
     const PAGE: usize = 100;
     let ctx = Ctx::new(h);
@@ -620,25 +663,26 @@ fn record_events(h: &PHost, sources: &Value, page: i64, size: usize) -> Result<(
             if pending.is_empty() && *start > 0 {
                 query.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(*start)),
                     ("batchSize".into(), Value::Int(PAGE as i64 + 1)), ("sort".into(), sort.clone())].into()));
-                let rows = ctx.host.query("queryrecordtype", query)?.rows;
+                let result = ctx.host.query("queryrecordtype", query)?;
+                let rows = result.rows;
                 *start = if rows.len() > PAGE { *start + rows.len() as i64 } else { 0 };
                 let timestamp = source.field("timestamp").unwrap();
-                for row in rows {
+                for (index, row) in rows.into_iter().enumerate() {
                     if let Value::DateTime(at) = ctx.index(&row, timestamp)? {
-                        pending.push_back((at, row));
+                        pending.push_back((at, row, result.ids.get(index).cloned().unwrap_or(Value::Null)));
                     }
                 }
                 // Descending timestamp puts nulls last.
                 if pending.is_empty() { *start = 0; }
             }
-            if let Some((at, _)) = pending.front() {
+            if let Some((at, _, _)) = pending.front() {
                 if next.is_none_or(|(_, best)| *at > best) { next = Some((i, *at)); }
             }
         }
         let Some((i, at)) = next else { return Ok((J::Array(events), false)) };
         if events.len() == size { return Ok((J::Array(events), true)) }
         let Stream { source, pending, .. } = &mut streams[i];
-        let (_, row) = pending.pop_front().unwrap();
+        let (_, row, id) = pending.pop_front().unwrap();
         if skip > 0 { skip -= 1; continue }
         let read = |key: &str| -> Result<Value> {
             let Some(v) = source.field(key) else { return Ok(Value::Null) };
@@ -655,8 +699,10 @@ fn record_events(h: &PHost, sources: &Value, page: i64, size: usize) -> Result<(
             }
             Ok(value)
         };
-        events.push(json!({"at":at.to_string(), "actor":read("user")?.to_text(),
-            "label":read("eventTypeName")?.to_text(), "comment":read("comment")?.to_text()}));
+        let mut event = json!({"at":at.to_string(), "actor":read("user")?.to_text(),
+            "label":read("eventTypeName")?.to_text(), "comment":read("comment")?.to_text()});
+        crate::replies::identify(&mut event, source, &id, page);
+        events.push(event);
     }
 }
 
@@ -678,7 +724,7 @@ fn event_sizes_keep_old_batches_and_bound_explicit_requests() {
     }
 }
 
-fn event_list(h: &PHost, fields: &Fields, page: i64) -> Result<J> {
+fn event_list(h: &PHost, fields: &Fields, page: i64, posting: bool) -> Result<J> {
     let mut out = J::Object(fields.iter()
         .filter(|(k, _)| matches!(k.as_str(), "#t" | "#id" | "#span" | "label" | "labelPosition" | "instructions" | "marginAbove" | "marginBelow" | "showSearchBox" | "showReverseSortButton"
             | "helpTooltip" | "accessibilityText" | "emptyListMessage" | "eventStyle" | "formatTimestamp" | "displayUser" | "displayUserColorScheme"
@@ -691,7 +737,10 @@ fn event_list(h: &PHost, fields: &Fields, page: i64) -> Result<J> {
     if let Some(sources) = fields.get("eventData") {
         // One source this person can't read mustn't take the whole screen down
         match h.step(|| record_events(h, sources, page, size).map_err(|e| papillon_expr::ExprError::new(format!("{e:#}")))) {
-            Ok((events, more)) => { out["events"] = events; out["more"] = json!(more); }
+            Ok((mut events, more)) => {
+                if !posting { crate::replies::attach(h, events.as_array_mut().unwrap())?; }
+                out["events"] = events; out["more"] = json!(more);
+            }
             Err(_) => out["unavailable"] = json!(true),
         }
         return Ok(out)
@@ -742,7 +791,7 @@ fn action_item(h: &PHost, m: &Fields, out: &mut serde_json::Map<String, J>) -> R
 fn view(h: &PHost, v: &Value, interactive: bool) -> Result<J> {
     Ok(match v {
         Value::List(l) => J::Array(l.iter().map(|x| view(h, x, interactive)).collect::<Result<_>>()?),
-        Value::Map(m) if matches!(m.get("#t"), Some(Value::Text(k)) if matches!(&**k, "eventHistoryList" | "eventHistoryListField")) => event_list(h, m, 0)?,
+        Value::Map(m) if matches!(m.get("#t"), Some(Value::Text(k)) if matches!(&**k, "eventHistoryList" | "eventHistoryListField")) => event_list(h, m, 0, false)?,
         Value::Map(m) | Value::Typed(_, m) => {
             let password = interactive && m.contains_key("#id") && kind(v) == "encryptedTextField";
             let mut out = serde_json::Map::new();
@@ -1335,7 +1384,12 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         }
         let tree = h.rendering(|| ctx.run(&scr.expr, &scr.env))?;
         let c = find(&tree, s(ev, "id")).filter(|c| matches!(kind(c).as_str(), "eventHistoryList" | "eventHistoryListField")).context("History unavailable")?;
-        return event_list(h, c.fields().unwrap(), page)
+        let result = event_list(h, c.fields().unwrap(), page, ev.get("reply").is_some())?;
+        if let Some(reply) = ev.get("reply") {
+            if src["kind"] == "portal" { return crate::http::deny(403, "Sign in to reply") }
+            return crate::replies::post(h, &result, reply)
+        }
+        return Ok(result)
     }
     let (tree, ui) = show(h, &ctx, &scr)?;
     if ev["refresh"] == true {

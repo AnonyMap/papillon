@@ -17,6 +17,9 @@ create table if not exists pp_override (uuid text not null, key text not null, v
 create table if not exists pp_user (username text primary key, password text, first_name text not null default '', last_name text not null default '', email text not null default '',
   role text not null default 'user' check (role in ('user','designer','admin')), active boolean not null default true, must_change boolean not null default false, created_at timestamptz not null default now());
 create unique index if not exists pp_user_lower on pp_user(lower(username));
+create table if not exists pp_grid_filter (
+  username text references pp_user on delete cascade, grid text, presets jsonb not null,
+  primary key (username, grid));
 create table if not exists pp_group_member (grp text not null, member text not null, is_group boolean not null, primary key (grp, member, is_group));
 create index if not exists pp_direct_user_groups on pp_group_member(lower(member)) where not is_group;
 create index if not exists pp_parent_groups on pp_group_member(member) where is_group;
@@ -90,7 +93,6 @@ create table if not exists pp_process (id bigserial primary key, model text not 
   initiator text not null, parent bigint, parent_token bigint, started_at timestamptz not null default now(), ended_at timestamptz);
 create index if not exists pp_waiting_children on pp_process(parent) where status in ('active','paused');
 create index if not exists pp_process_status on pp_process(status);
-create index if not exists pp_monitor_order on pp_process ((status='paused') desc, started_at desc);
 create table if not exists pp_process_archive (
   id bigint primary key, model text not null, model_version int not null, initiator text not null,
   ended_at timestamptz not null, summary jsonb not null, archived_at timestamptz not null default now());
@@ -110,12 +112,7 @@ create index if not exists pp_object_version_at on pp_object_version(at);
 create table if not exists pp_task (id bigserial primary key, process bigint not null references pp_process on delete cascade, token bigint not null, node bigint not null, name text not null, status text not null default 'assigned',
   owner text, inputs jsonb not null, created_at timestamptz not null default now(), completed_at timestamptz);
 create index if not exists pp_task_process on pp_task(process);
-create index if not exists pp_task_open_date on pp_task(created_at desc) where status in ('assigned','accepted');
 create table if not exists pp_task_assignee (task bigint not null references pp_task on delete cascade, kind text not null, id text not null, primary key (task, kind, id));
--- Statistics for lower(id) let the planner start with recent tasks for busy assignees.
-create index if not exists pp_assignee_user on pp_task_assignee(lower(id),task);
--- Both sides of the user-or-group filter need an index for sparse assignments.
-create index if not exists pp_assignee_group on pp_task_assignee(id,task) where kind='group';
 
 create table if not exists pp_job (id bigserial primary key, kind text not null, payload jsonb not null, run_at timestamptz not null, attempts int not null default 0, error text);
 create unique index if not exists pp_start_due on pp_job ((payload->>'model'),(payload->>'node')) where kind='start';
@@ -169,6 +166,11 @@ alter table pp_user add column if not exists task_email boolean not null default
 alter table pp_task add column if not exists notify boolean not null default true;
 alter table pp_task add column if not exists return_groups text[] not null default '{}';
 alter table pp_task add column if not exists deadline timestamptz;
+create table if not exists pp_event_reply (id bigserial primary key, thread text not null, author text not null, message text not null, at timestamptz not null default now());
+create index if not exists pp_event_thread on pp_event_reply(thread,id);
+create table if not exists pp_reply_alert (username text references pp_user on delete cascade, thread text, source jsonb not null,
+  reply bigint not null references pp_event_reply on delete cascade, primary key(username,thread));
+
 -- News: entries that processes post to feeds, and people's comments on them
 create table if not exists pp_feed_entry (id bigserial primary key, feed text not null, author text not null, message text not null, viewers jsonb, tags jsonb not null default '[]', process bigint, at timestamptz not null default now());
 create index if not exists pp_feed_entry_feed on pp_feed_entry (feed, id desc);
