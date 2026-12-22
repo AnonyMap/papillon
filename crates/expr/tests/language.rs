@@ -897,3 +897,31 @@ fn add_working_time() {
     fails(r#"a!addDateTime(now(),useProcessCalendar:true,processCalendarName:"Missing")"#,"calendar");
     fails("a!addDateTime(now(),useProcessCalendar:true,days:-1)","nonnegative");
 }
+
+#[test]
+fn recursive_type_casts_follow_values() {
+    struct Tree;
+    impl Host for Tree {
+        fn name_ref(&self, d: &str, n: &str) -> Option<Value> { (d == "type").then(|| Value::obj("type", n)) }
+        fn type_fields(&self, id: &str) -> Vec<(String, String)> {
+            if id != "Branch" { return vec![] }
+            vec![("n".into(),"Integer".into()), ("next".into(),"Branch".into()), ("twigs".into(),"Branch?list".into())]
+        }
+    }
+    let ctx = Ctx::new(&Tree);
+    let run = |s: &str| ctx.run(s, &Env::root());
+    for src in [r#"cast(type!Branch,a!map(next:a!map(N:"3"),twigs:{a!map(n:"4")}))"#,
+                r#"type!Branch(next:a!map(N:"3"),twigs:{a!map(n:"4")})"#] {
+        let tree = run(src).unwrap();
+        let next = tree.field("next").unwrap();
+        assert!(matches!(next, Value::Typed(..)));
+        assert_eq!(next.field("n"), Some(&Value::Int(3)));
+        assert_eq!(tree.field("twigs").unwrap().items()[0].field("n"), Some(&Value::Int(4)));
+        assert!(matches!(run(&format!("cast(typeof(a!map()),{src})")).unwrap(), Value::Map(_)));
+    }
+    assert!(run("type!Branch().next").unwrap().is_null());
+    assert!(run("type!Branch(other:1)").is_err());
+    assert!(run("type!Branch(n:1,N:2)").is_err());
+    assert!(run("type!Branch(next:a!map(n:{1,2}))").is_err());
+    assert_eq!(run("type!Branch(next:a!map(n:{7})).next.n").unwrap(), Value::Int(7));
+}

@@ -975,6 +975,15 @@ impl Q<'_> {
                     return err(format!("The filter on {} has no value. Use applyWhen, or “is null”", if let Value::Obj(_) = get("field") { "this record field".into() } else { get("field").to_text() }))
                 }
                 let compare = |q: &mut Self, x: String, ty: &str, op: &str| -> R<String> {
+                    // PostgreSQL orders booleans and can stringify any column.
+                    // Neither is a valid comparison for a typed query filter.
+                    let valid = match op {
+                        ">" | ">=" | "<" | "<=" | "between" => pg(ty) != "boolean",
+                        "includes" | "not includes" | "starts with" | "not starts with" | "ends with" | "not ends with" =>
+                            !matches!(pg(ty), "boolean" | "date" | "timestamp" | "time"),
+                        _ => true,
+                    };
+                    if !valid { return err(format!("Cannot use “{op}” on {}", short(ty))) }
                     let like = |q: &mut Self, pre: &str, post: &str| -> R<String> { let e = v.to_text().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"); q.args.push(Some(format!("{pre}{e}{post}"))); Ok(format!("{x}::text ilike ${}::text", q.args.len())) };
                     Ok(match op {
                         "=" | "<>" | "<" | ">" | "<=" | ">=" => { let a = q.arg(&v, ty)?; if op == "<>" { format!("{x} is distinct from {a}") } else { format!("{x} {op} {a}") } }
@@ -1193,11 +1202,20 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
     }
     for k in ["filters", "filter", "logicalExpression"] { wh.extend(q.filter(t, &get(k), false)?) }
     let s = get("searchText").to_text();
-    if !s.trim().is_empty() {
+    let searching = !s.trim().is_empty();
+    if searching {
         q.args.push(Some(format!("%{}%", s.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))));
         let n = q.args.len();
-        let v: Vec<String> = t.cols.iter().filter(|x| x.live.is_none() && x.measure.is_none() && matches!(pg(&x.ty), "text" | "bigint")).map(|x| format!("t0.{}::text ilike ${n}::text", ident(&x.column))).collect();
-        wh.push(if v.is_empty() { "false".into() } else { format!("({})", v.join(" or ")) });
+        let fields: Vec<String> = t.cols.iter().filter(|x| x.live.is_none() && x.measure.is_none() && matches!(pg(&x.ty), "text" | "bigint")).map(|x| format!("t0.{}::text", ident(&x.column))).collect();
+        // One literal substring search per group of visible columns. A separator absent
+        // from the needle prevents matches spanning columns. Stay below PostgreSQL's
+        // function argument limit and keep the old path for a literal separator.
+        let width = if s.contains('\x01') { 1 } else { 64 };
+        let tests: Vec<_> = fields.chunks(width).map(|chunk| {
+            let text = if chunk.len() == 1 { chunk[0].clone() } else { format!("concat_ws(chr(1), {})", chunk.join(", ")) };
+            format!("{text} ilike ${n}::text")
+        }).collect();
+        wh.push(if tests.is_empty() { "false".into() } else { format!("({})", tests.join(" or ")) });
     }
     let wh = if wh.is_empty() { String::new() } else { format!("where {}", wh.join(" and ")) };
     let p = get("pagingInfo");
@@ -1402,9 +1420,33 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
     }
     // A final sort by key keeps pages stable
     if let Ok(k) = t.key() { ob.push(format!("t0.{}", ident(&k.column))) }
-    let total = if count { run(c, &format!("select count(*) from {} t0 {wh}", t.sql()), &q.args[..filter_args])?[0].get(0) } else { -1 };
     let tail = format!("{joins} {wh} {} limit {limit} offset {}", if ob.is_empty() { String::new() } else { format!("order by {}", ob.join(", ")) }, start - 1);
-    let mut rs = if batch == 0 { vec![] } else { let cols = q.columns(t, &sorted); rows(c, t, &cols, &tail, &q.args, max_kb)? };
+    // A rare search hit can require a full scan even for the first page.
+    // Get the count in that same scan, including zero hits on page one.
+    let together = searching && count && batch != 0 && t.rt.is_some();
+    let mut total = if count { 0 } else { -1 };
+    let mut rs = if batch == 0 { vec![] } else {
+        let cols = q.columns(t, &sorted);
+        if together {
+            // For key-ordered lists, count and page just the keys. Carrying
+            // every matching wide row through the window spills to disk.
+            // Recheck the predicate on the fetched rows too, since an external
+            // table may not enforce the declared key.
+            let sql = if let Some(key) = t.key().ok().filter(|_| sorts.is_empty() && t.over.is_none() && batch > 0) {
+                let k = ident(&key.column);
+                let table = t.sql();
+                let page = format!("select t0.{k} as id, count(*) over () as total from {table} t0 {tail}");
+                format!("select {}, page.total from ({page}) page join {table} t0 on t0.{k}=page.id {wh} order by t0.{k}", cols.join(", "))
+            } else { format!("select {}, count(*) over () from {} t0 {tail}", cols.join(", "), t.sql()) };
+            read_rows(c, &sql, &q.args, max_kb, |r| {
+                total = r.get(cols.len());
+                t.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect()
+            })?
+        } else { rows(c, t, &cols, &tail, &q.args, max_kb)? }
+    };
+    if count && (!together || (rs.is_empty() && start > 1)) {
+        total = run(c, &format!("select count(*) from {} t0 {wh}", t.sql()), &q.args[..filter_args])?[0].get(0);
+    }
     if t.rt.is_none() { decode_embedded(reg, t, &mut rs)?; }
     let mut want = vec![];
     for f in get("fields").items().iter().flat_map(|f| if f.field("#t").is_some() { f.field("additionalFields").map(|v| v.items()).unwrap_or_default() } else { vec![f.clone()] }) {
@@ -1412,7 +1454,22 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
     }
     let ctx = papillon_expr::Ctx::new(reader);
     t.refresh(&ctx, &mut rs)?;
-    related(c, &q, t, &mut rs, &want, 0, &ctx)?;
+    let mut options = Vec::new();
+    let (default, max) = if a.get("#byIdentifier").is_some_and(Value::truthy) { (100, 250) } else { (10, 100) };
+    for item in get("relatedRecordData").items() {
+        if item.is_null() { continue }
+        let Some(Value::Obj(o)) = item.field("relationship") else { return err("Choose a relationship for relatedRecordData") };
+        let Some((root, path, None)) = reg.field(&o.id) else { return err("Unknown relationship") };
+        if root.uuid != t.id || !path.last().and_then(|r| r["type"].as_str()).is_some_and(|k| k.ends_with("TO_MANY")) {
+            return err("Choose a to-many relationship from this record type")
+        }
+        let limit = match item.field("limit") {
+            None | Some(Value::Null) => default,
+            Some(v) => v.int().filter(|n| (1..=max).contains(n)).ok_or_else(|| ExprError::new(format!("Related record limit must be between 1 and {max}")))?,
+        };
+        options.push((path, item, limit));
+    }
+    related(c, &q, t, &mut rs, &want, 0, &ctx, &options)?;
     let ids = t.key().map(|k| rs.iter().map(|r| r[&k.name].clone()).collect()).unwrap_or_default();
     let mut headings = vec![];
     // Project entity rows only after collecting the paging identifiers.
@@ -1440,7 +1497,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
 /// The most related records one request loads for each relationship.
 const RELATED: usize = 50_000;
 /// Loads related records one relationship at a time and nests them under the relationship's name.
-fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want: &[Vec<J>], depth: usize, ctx: &papillon_expr::Ctx) -> R<()> {
+fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want: &[Vec<J>], depth: usize, ctx: &papillon_expr::Ctx, options: &[(Vec<J>, Value, i64)]) -> R<()> {
     if rs.is_empty() || depth > 5 { return Ok(()) }
     let mut done: Vec<String> = vec![];
     for w in want {
@@ -1453,7 +1510,22 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         let keys: Vec<String> = rs.iter().map(|x| bind(&x[&fc.name], &fc.ty)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect();
         // $1 is the keys; the guard's values follow
         let mut g = Q { reg: q.reg, args: vec![None], guards: q.guards, guarding: false, reader: q.reader, active: vec![], measuring: false };
-        let gw = g.guard_on(&to, 0)?;
+        let mut gw = g.guard_on(&to, 0)?;
+        let mut order = vec![];
+        let option = options.iter().find(|(path, _, _)| path == &w[..=depth]);
+        if let Some((_, item, _)) = option {
+            if let Some(test) = g.filter(&to, item.field("filters").unwrap_or(&Value::Null), false)? {
+                gw.push_str(&format!(" and ({test})"));
+            }
+            for sort in item.field("sort").unwrap_or(&Value::Null).items() {
+                let Some(f) = sort.field("field") else { continue };
+                if g.hidden_field(f) { continue }
+                let (rels, col) = g.field(&to, f)?;
+                let dir = if sort.field("ascending").is_some_and(Value::truthy) { "asc nulls first" } else { "desc nulls last" };
+                order.push(format!("{} {dir}", g.scalar(&to, 0, &rels, &col, Some(dir))?));
+            }
+            order.push(format!("t0.{}", ident(&to.key()?.column)));
+        }
         let cols = g.columns(&to, &[]);
         let mut p: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&keys];
         p.extend(g.args.iter().skip(1).map(|a| a as &(dyn postgres::types::ToSql + Sync)));
@@ -1461,13 +1533,18 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         // Cast the keys to the target's type so its index is used, when both sides share a type. Otherwise a
         // key that can't be cast (text pointing at a number) would fail the whole query instead of matching nothing
         let matches = if pg(&fc.ty) == pg(&tc.ty) { format!("t0.{} = any($1::text[]::{}[])", ident(&b), pg(&tc.ty)) } else { format!("t0.{}::text = any($1::text[])", ident(&b)) };
-        let found = c.query(&format!("select {} from {} t0 where {matches}{gw} order by 1 limit {}", cols.join(", "), to.sql(), RELATED + 1), &p).map_err(db)?;
+        let from = format!("from {} t0 where {matches}{gw}", to.sql());
+        // Rank visible children within each parent before applying the overall safety cap.
+        let sql = if let Some((_, _, limit)) = option {
+            format!("select * from (select {}, row_number() over (partition by t0.{} order by {}) as \"#rank\" {from}) children where \"#rank\" <= {limit} order by \"#rank\"", cols.join(", "), ident(&b), order.join(", "))
+        } else { format!("select {} {from} order by 1", cols.join(", ")) };
+        let found = c.query(&format!("{sql} limit {}", RELATED + 1), &p).map_err(db)?;
         // Leaving some out would make totals and lists quietly wrong
         if found.len() > RELATED { return err(format!("These {} records have more than {RELATED} related {} records. Ask for fewer at a time, or query {} directly", t.name, to.name, to.name)) }
         let mut sub: Vec<Fields> = found.iter().map(|r| to.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect()).collect();
         let deeper: Vec<Vec<J>> = want.iter().filter(|x| x.len() > depth + 1 && x[depth]["uuid"] == r["uuid"]).cloned().collect();
         to.refresh(ctx, &mut sub)?;
-        related(c, q, &to, &mut sub, &deeper, depth + 1, ctx)?;
+        related(c, q, &to, &mut sub, &deeper, depth + 1, ctx, options)?;
         let many = r["type"].as_str().unwrap_or("").ends_with("TO_MANY");
         let id: Arc<str> = Arc::from(to.id.as_str());
         let mut by_key = std::collections::HashMap::<String, Vec<Value>>::new();

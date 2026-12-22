@@ -218,6 +218,7 @@ alter table pp_process add column if not exists portal_screen text;
 alter table pp_process add column if not exists type_versions jsonb;
 create index if not exists pp_running_types on pp_process using gin(type_versions jsonb_path_ops) where status in ('active','paused');
 alter table pp_document add column if not exists portal_screen text;
+create index if not exists pp_document_folder on pp_document(folder) where folder is not null;
 create index if not exists pp_document_portal on pp_document(portal_screen) where portal_screen is not null;
 -- The portal screen a filed visitor file came from: inside portals only that screen and its processes reach it
 alter table pp_document add column if not exists from_portal text;

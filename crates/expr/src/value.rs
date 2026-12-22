@@ -195,6 +195,7 @@ impl Value {
                 _ => Value::Encrypted(EncryptedText::seal(&v.to_text())?),
             },
             "intervalds" | "interval (day to second)" => crate::interval::convert(&v)?,
+            "map" => match v { Value::Typed(_, fields) => Value::Map(fields), _ => v },
             "text" | "string" => Value::text(v.to_text()),
             "integer" | "int" | "long" | "number (integer)" => v.int().map_or(Value::Null, Value::Int),
             "decimal" | "double" | "float" | "number (decimal)" => v.num().map_or(Value::Null, Value::Dec),

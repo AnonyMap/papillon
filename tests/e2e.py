@@ -6284,6 +6284,10 @@ def main():
     exercise_expression_options(adm)
     exercise_catalog(adm)
     exercise_record_edges(adm, dee, sql)
+    exercise_typed_filters(adm, dee, sql)
+    exercise_cast_store(adm)
+    exercise_upload_versions(adm)
+    exercise_grid_actions(adm,sql)
 
     section("Provisioning with SCIM")
     SC, PO = "/suite/scim/v2", ["urn:ietf:params:scim:api:messages:2.0:PatchOp"]
@@ -7300,6 +7304,196 @@ def exercise_record_edges(adm, dee, sql):
             result = query(f"{start},{batch}",extra)
             eq(f"empty page keeps count and offset ({start},{batch}, grouped {bool(extra)})",
                [result.get(k) for k in ("data","identifiers","totalCount","startIndex","batchSize")],[[],[],4,start,batch])
+
+def exercise_typed_filters(adm, dee, sql):
+    section("Typed filters on records and entities")
+    studio = "/suite/api/studio/objects"
+    def make(kind, name, **args):
+        c, r = adm("POST",studio,dict(kind=kind,name=name,**args))
+        assert c == 200,r
+        return r["uuid"]
+    fields = [dict(name="id",type="Integer",key=True)] + [dict(name=k,type=t) for k,t in
+        [("day","Date"),("clock","Time"),("stamp","DateTime"),("active","Boolean"),("owner","User"),("team","Group")]]
+    ty = make("datatype","QBX_Slot",fields=fields)
+    store = make("dataStore","QBX Schedule")
+    path = studio+"/"+store
+    c,r = adm("PUT",path,dict(version=1,lists=dict(entities=[dict(name="slots",type=ty)])))
+    assert c == 200,r
+    entity = adm("GET",path)[1]["data"]["entities"][0]["uuid"]
+    make("constant","QBX_SLOTS",type="DataStoreEntity",value=[entity+"@"+store])
+    make("recordType","QBX Slot",table="qbx_slot",fields=fields)
+    assert sql("""insert into appdata.qbx_slot(id,day,clock,stamp,active,owner,team) values
+        (1,'2030-01-01','08:00','2030-01-01 08:00',true,'ash','11'),
+        (2,'2030-01-02','09:00','2030-01-02 09:00',false,'bee','12'),
+        (3,null,null,null,null,null,null)""")
+    for source in ["entity","record"]:
+        def field(k): return f'"{k}"' if source=="entity" else f"'recordType!QBX Slot.fields.{k}'"
+        def test(expr, want, count="true"):
+            page = f'a!pagingInfo(1,10,a!sortInfo({field("id")},true))'
+            if source=="entity":
+                query = f'a!queryEntity(cons!QBX_SLOTS,a!query(logicalExpression:{expr},pagingInfo:{page}),fetchTotalCount:{count})'
+            else:
+                query = f"a!queryRecordType(recordType:'recordType!QBX Slot',filters:{expr},pagingInfo:{page},fetchTotalCount:{count})"
+            c,r = adm("POST","/suite/api/studio/test",dict(expression=query))
+            if want is None:
+                eq(source+" rejects "+expr,c,400)
+                return
+            assert c == 200,r
+            result = r["value"]
+            eq(source+" "+expr,([x["id"] for x in result["data"]],result["totalCount"]),(want,len(want) if count=="true" else -1))
+        for k,op,v,want in [
+            ("day","between","{date(2030,1,1),date(2030,1,2)}",[1,2]),
+            ("clock","<","time(9,0,0)",[1]), ("stamp",">=","datetime(2030,1,2,9,0,0)",[2]),
+            ("active","=","false",[2]), ("active","is null","null",[3]),
+            ("owner","in",'touser({"ash","cee"})',[1]), ("team","=","togroup(12)",[2]),
+            ("team","not null","null",[1,2]), ("active",">","false",None),
+            ("clock","includes",'"08"',None), ("day","starts with",'"2030"',None),
+            ("stamp","ends with",'"00"',None), ("day","between","{date(2030,1,1)}",None)]:
+            test(f'a!queryLogicalExpression(operator:"AND",filters:a!queryFilter({field(k)},"{op}",{v}))',want)
+        test(f'''a!queryLogicalExpression(operator:"AND",filters:a!queryFilter({field("active")},"not null"),
+            logicalExpressions:a!queryLogicalExpression(operator:"OR",filters:{{
+              a!queryFilter({field("id")},"=",2),a!queryFilter({field("id")},"=",3)}}))''',[2],"false")
+
+    # The first batch has more than ten readings. The second must still get its own page.
+    parent = make("recordType","QBX Batch",table="qbx_batch",fields=fields[:1])
+    child = make("recordType","QBX Reading",table="qbx_reading",fields=fields[:1]+[dict(name="batch",type="Integer")])
+    def col(uid,i): return adm("GET",studio+"/"+uid)[1]["data"]["fields"][i]["uuid"]
+    link = {"name":"readings","type":"ONE_TO_MANY","target":child,"from":col(parent,0),"to":col(child,1)}
+    c,r = adm("PUT",studio+"/"+parent,dict(version=1,lists=dict(relationships=[link])))
+    assert c == 200,r
+    assert sql("""insert into appdata.qbx_batch(id) values(1),(2),(3);
+        insert into appdata.qbx_reading(id,batch) select i,case when i<=12 then 1 else 2 end from generate_series(1,15) i""")
+    rel = "recordType!QBX Batch.relationships.readings"
+    key = "'recordType!QBX Reading.fields.id'"
+    def readings(limit):
+        return adm("POST","/suite/api/studio/test",dict(expression=f"""a!queryRecordType(recordType:'recordType!QBX Batch',
+            fields:'{rel}.fields.id',pagingInfo:a!pagingInfo(1,3),
+            relatedRecordData:a!relatedRecordData(relationship:'{rel}',limit:{limit},sort:a!sortInfo({key},false),
+                filters:a!queryFilter({key},"<>",12)))"""))
+    for limit,want in [("2",[[11,10],[15,14],[]]),("null",[list(range(11,1,-1)),[15,14,13],[]])]:
+        c,r = readings(limit)
+        assert c == 200,r
+        eq("filtered readings per batch "+limit,[[x["id"] for x in row["readings"]] for row in r["value"]["data"]],want)
+    eq("reject excess related records",readings("101")[0],400)
+    def one(limit):
+        return adm("POST","/suite/api/studio/test",dict(expression=f"""a!queryRecordByIdentifier(recordType:'recordType!QBX Batch',
+            identifier:1,fields:'{rel}.fields.id',relatedRecordData:a!relatedRecordData(relationship:'{rel}',limit:{limit}))"""))
+    eq("single parent accepts the larger limit",len(one(250)[1]["value"]["readings"]),12)
+    eq("single parent enforces the larger limit",one(251)[0],400)
+    for uid,version,rules in [(parent,2,[]),(child,1,[dict(everyone=True,expr=f'a!queryFilter({key},"<>",12)')])]:
+        c,r = adm("PUT",studio+"/"+uid,dict(version=version,roles={"record_type_viewer":{"users":["dee"]}},lists=dict(rowSecurity=rules)))
+        assert c == 200,r
+    grid = Screen(dee,kind="preview",expression=f"""a!gridField(data:a!recordData(recordType:'recordType!QBX Batch',
+        relatedRecordData:a!relatedRecordData(relationship:'{rel}',limit:1,sort:a!sortInfo({key},false))),
+        columns:a!gridColumn(label:"Last",value:fv!row['{rel}.fields.id']))""")
+    assert grid.status == 200,grid.r
+    eq("row security before per-parent limit",[x["v"]["0"] for x in grid.ui["rows"]["cells"]],[[11],[15],[]])
+
+def exercise_cast_store(adm):
+    section("Custom data type casts through a data store")
+    base = "/suite/api/studio/objects"
+    def make(kind,name,**kw):
+        c,r = adm("POST",base,dict(kind=kind,name=name,**kw))
+        assert c == 200,r
+        return r["uuid"]
+    part = make("datatype","QBX_Part",fields=[dict(name="qty",type="Integer"),dict(name="label",type="Text")])
+    fields = [dict(name="qty",type="Integer"),dict(name="label",type="Text"),dict(name="sub",type=part,list=True)]
+    c,r = adm("PUT",base+"/"+part,dict(version=1,lists=dict(fields=fields)))
+    assert c == 200,r
+    kit = make("datatype","QBX_Kit",fields=[dict(name="id",type="Integer",key=True),dict(name="main",type=part),dict(name="parts",type=part,list=True)])
+    store = make("dataStore","QBX Kits")
+    path = base+"/"+store
+    c,r = adm("PUT",path,dict(version=1,lists=dict(entities=[dict(name="kits",type=kit)])))
+    assert c == 200,r
+    entity = adm("GET",path)[1]["data"]["entities"][0]["uuid"]
+    make("constant","QBX_KITS",type="DataStoreEntity",value=[entity+"@"+store])
+    value = 'cast(type!QBX_Kit,a!map(id:"1",main:a!map(QTY:"7"),parts:{a!map(qty:"4",sub:{a!map(qty:"6")}),type!QBX_Part(qty:5)}))'
+    def evaluate(expr):
+        c,r = adm("POST","/suite/api/studio/test",dict(expression=expr))
+        assert c == 200,r
+        return r["value"]
+    eq("nested cast before save",evaluate(value+".main.qty"),7)
+    eq("cast back to map",evaluate(f"typeof(cast(typeof(a!map()),{value}))"),252)
+    def save(v):
+        screen = Screen(adm,kind="preview",expression=f'a!buttonWidget(label:"Keep", saveInto:a!writeToDataStoreEntity(dataStoreEntity:cons!QBX_KITS,valueToStore:{v}))')
+        c,r = screen.send("Keep")
+        assert c == 200,r
+    save(value)
+    save('type!QBX_Kit(id:1,main:a!map(qty:"9"))')
+    row = evaluate("a!queryEntity(cons!QBX_KITS,a!query(pagingInfo:a!pagingInfo(1,1))).data")[0]
+    eq("finite self-reference survives storage",row["parts"][0]["sub"][0]["qty"],6)
+    eq("a partial update keeps the list",(row["main"]["qty"],[p["qty"] for p in row["parts"]]),(9,[4,5]))
+
+def exercise_upload_versions(adm):
+    section("Download link and file version boundaries")
+    first,second = adm.upload("leaf.txt",b"one"),adm.upload("seed.txt",b"two")
+    screen = Screen(adm,kind="preview",expression="""a!localVariables(local!file, {
+        a!fileUploadField(label:"Attach",value:local!file,saveInto:local!file,maxSelections:1),
+        a!documentDownloadLink(label:"Fetch",document:local!file,showWhen:not(isnull(local!file)))})""")
+    eq("no download before attachment",find(screen.ui,labelled("Fetch")),None)
+    eq("reject two attachments",screen.send("Attach",[first,second])[0],400)
+    eq("one attachment",screen.send("Attach",[first])[0],200)
+    link = find(screen.ui,labelled("Fetch"))
+    eq("download link resolves uploaded file",link["document"]["id"],first)
+    path = "/suite/api/documents/"+first
+    def replace(name):
+        body = f'--up\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n\r\nnew\r\n--up--\r\n'.encode()
+        return adm("POST",path+"/versions?version=1",body,content_type="multipart/form-data; boundary=up")[0]
+    eq("wrong extension, replacement, stale request",[replace(x) for x in ["new.csv","new.txt","late.txt"]],[400,200,409])
+    eq("archived and current bytes",[adm.raw("GET",path+s)[1] for s in ["/versions/1",""]],[b"one",b"new"])
+    eq("only the accepted upload made a version",[v["version"] for v in adm("GET",path+"/versions")[1]],[2,1])
+
+def exercise_grid_actions(adm,sql):
+    section("Record list search and selection")
+    base = "/suite/api/studio/objects"
+    def make(kind,name,**kw):
+        c,r = adm("POST",base,dict(kind=kind,name=name,**kw))
+        assert c == 200,r
+        return r["uuid"]
+    rt = make("recordType","QBX Desk",table="qbx_desk",fields=[dict(name="id",type="Integer",key=True),
+        dict(name="title",type="Text"),dict(name="area",type="Text")])
+    model = make("processModel","QBX Inspect")
+    edit = dict(key="inspect",title="Inspect",target=model,dialogSize="LARGE",visible="rv!identifier < 3")
+    create = dict(key="addDesk",title="Add",target=model,list=True)
+    summary = dict(name='"Summary"',url="summary",visible="",ui="")
+    notes = dict(name='"Notes"',url="notes",visible="rv!identifier = 1",ui='a!textField(label:"Notes",value:"Check",readOnly:true)')
+    c,r = adm("PUT",base+"/"+rt,dict(version=1,lists=dict(actions=[edit,create],views=[summary,notes])))
+    assert c == 200,r
+    assert sql("""insert into appdata.qbx_desk(id,title,area) values (1,'Elm','Wood'),(2,'Elm%','Stone'),(3,'Ash','Metal')""")
+    listing = Screen(adm,kind="recordList",type=rt)
+    eq("only list action",[a["title"] for a in listing.r["record"]["actions"]],["Add"])
+    for term,want in [("ELM",2),("mW",0),("%",1),("_",0),("metal",1),("",3)]:
+        grid = find(listing.ui,lambda v:"totalCount" in v)
+        c,r = adm("POST","/suite/api/event",dict(screen=listing.r["screen"],revision=listing.r.get("revision",0),id=grid["#id"],grid=dict(search=term)))
+        assert c == 200,r
+        listing.r.update(r)
+        listing.ui = r["ui"]
+        eq("list search "+term,find(listing.ui,lambda v:"totalCount" in v)["totalCount"],want)
+    def detail(i): return Screen(adm,kind="record",type=rt,id=i).r["record"]
+    def actions(i): return detail(i)["actions"]
+    eq("views depend on the current record",[[v["url"] for v in detail(i)["views"]] for i in [1,2]],[["summary","notes"],["summary"]])
+    eq("direct view checks the same condition",[Screen(adm,kind="record",type=rt,id=i,view="notes").status for i in [1,2]],[200,403])
+    action = actions(1)[0]
+    eq("visible related action",(action["title"],action["dialogSize"]),("Inspect","LARGE"))
+    eq("hidden related action",actions(3),[])
+    for i in [3,[1,2]]:
+        eq("direct launch refused "+str(i),Screen(adm,kind="start",model=model,recordType=rt,id=i,action=action["uuid"]).status,400)
+    form = Screen(adm,kind="preview",expression="""a!localVariables(local!ids:{},
+        a!gridField(label:"Desks",data:a!recordData(recordType:'recordType!QBX Desk',
+            filters:a!queryFilter('recordType!QBX Desk.fields.id',"<",3)),pageSize:2,
+            initialSorts:a!sortInfo('recordType!QBX Desk.fields.id',false),
+            columns:a!gridColumn(label:"Title",value:fv!row.title),
+            recordActions:a!recordActionItem(action:'recordType!QBX Desk.actions.inspect',identifier:fv!identifier),
+            selectable:true,selectionValue:local!ids,selectionSaveInto:local!ids))""")
+    assert form.status == 200,form.r
+    eq("sorted and filtered keys",form.ui["ids"],[2,1])
+    item = lambda v: v.get("#t") == "recordActionItem"
+    eq("select two",form.send("Desks",[2,1])[0],200)
+    eq("never launch on the first key of two",form.send(item)[0],400)
+    eq("reduce to one",form.send("Desks",[1])[0],200)
+    c,r = form.send(item)
+    assert c == 200,r
+    eq("one selected desk opens and requests refresh",(r["start"]["title"],r["recordAction"]),("Inspect",True))
 
 def exercise_large_insights(adm, sql):
     section("Batched process insights")
