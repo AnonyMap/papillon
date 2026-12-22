@@ -2094,7 +2094,7 @@ def main():
     eq("documents limits which files are submitted", (place(d), place(e_)), ("none", "f-submitted"))
     form = uploader('tofolder("f-nowhere")'); d = adm.upload("lost.txt", b"1"); form.send("File", [d]); c, r = form.send("Keep")
     check("a folder that can't take files runs onError", c == 200 and "Editor rights" in said(form) and place(d) == "none", said(form))
-    check("outside a button it says where it works", "saveInto of a button" in json.dumps(Screen(adm, kind="preview", expression="a!submitUploadedFiles()").r))
+    check("it doesn't run while a screen is shown", "only run when something is saved" in json.dumps(Screen(adm, kind="preview", expression="a!submitUploadedFiles()").r))
     manual = adm.upload("manual.txt", b"first"); assert sql(f"update pp_document set folder='f-submitted' where id='{manual}'")
     revision = lambda d: sql_one(f"select version||' '||name from pp_document where id='{d}'")
     form = uploader(f'todocument("{manual}")'); d = adm.upload("changed.txt", b"second"); form.send("File", [d]); form.send("Keep"); form.send("Keep")
@@ -5165,11 +5165,12 @@ def main():
     # As in Appian, an upload with a target folder is filed there when the form is submitted, by the
     # service account, which needs Editor rights on the folder. Unfiled visitor files stay on the screen.
     assert sql("insert into pp_folder(id,name,parent,created_by) values ('f-visitor-files','Visitor files',null,'zed'),('f-closed-files','Closed',null,'admin')")
-    filing = adm("POST", S+"objects", {"kind":"interface", "name":"FLT_Filing", "app":mine["uuid"]})[1]["uuid"]
-    assert adm("PUT", S+"objects/"+filing, {"version":1, "change":{"params":[{"name":"to","type":"Text"},{"name":"peek","type":"Text"}], "expression":"""a!localVariables(local!doc: null(), {
+    FILING = """a!localVariables(local!doc: null(), {
         a!textField(label: "Seen", readOnly: true, value: if(isnull(ri!peek), "", a!doesDocumentExist(todocument(ri!peek)))),
         a!fileUploadField(label: "Scan", target: tofolder(ri!to), value: local!doc, saveInto: local!doc),
-        a!buttonWidget(label: "File it", submit: true)})"""}})[0] == 200
+        a!buttonWidget(label: "File it", submit: true)})"""
+    filing = adm("POST", S+"objects", {"kind":"interface", "name":"FLT_Filing", "app":mine["uuid"]})[1]["uuid"]
+    assert adm("PUT", S+"objects/"+filing, {"version":1, "change":{"params":[{"name":"to","type":"Text"},{"name":"peek","type":"Text"}], "expression":FILING}})[0] == 200
     saved = adm("GET", S+"objects/"+po)[1]
     pages = saved["data"]["pages"] + [{"name":"Filing", "url":"filing", "target":filing, "parameters":["to","peek"]}]
     assert adm("PUT", S+"objects/"+po, {"version":saved["version"], "portal":{"pages":pages}})[0] == 200
@@ -5189,7 +5190,8 @@ def main():
     check("without Editor rights on the folder the form says so and keeps the file", c == 400 and "Editor rights" in json.dumps(done) and sql_one(f"select folder is null and portal_screen is not null from pp_document where id='{d}'") == "t", (c, done))
     # A document as target gets a new version from a visitor, if the service account has Editor rights where it is
     versioned = adm("GET", S+"objects/"+filing)[1]
-    assert adm("PUT", S+"objects/"+filing, {"version":versioned["version"], "change":{"expression":versioned["data"]["expression"].replace("tofolder(ri!to)", "todocument(ri!to)")}})[0] == 200
+    assert adm("PUT", S+"objects/"+filing, {"version":versioned["version"], "change":{"expression":FILING.replace("tofolder(ri!to)", "todocument(ri!to)")}})[0] == 200
+    saved = adm("GET", S+"objects/"+po)[1]
     mine_ = sql_one("select id from pp_document where folder='f-visitor-files' and from_portal is not null limit 1")
     assert sql("""insert into pp_document(id,name,ext,size,folder,bytes,created_by) values
         ('d-open-notice','Notice','pdf',3,'f-visitor-files','old','admin'), ('d-closed-notice','Notice','pdf',3,'f-closed-files','old','admin'), ('d-loose-notice','Notice','pdf',3,null,'old','zed')""")

@@ -1140,7 +1140,8 @@ impl Host for PHost<'_> {
                 if let Some((k, _)) = a.iter().find(|(k, _)| !k.eq_ignore_ascii_case("documents")) { return err(format!("a!submitUploadedFiles() has no parameter {k}")) }
                 // Files already submitted, or not on this screen, are ignored
                 let only = (!arg(a, "documents").is_empty()).then(|| arg(a, "documents").items().iter().map(oid).collect::<Vec<_>>());
-                let filed = crate::ui::file_uploads(self, &fields, only.as_deref()).map_err(x)?;
+                let filed = crate::ui::file_uploads(self, &fields, only.as_deref())
+                    .map_err(|e| e.downcast::<postgres::Error>().map_or_else(x, records::db))?;
                 one("documents", Value::list(filed.iter().map(|d| Value::obj("document", d)).collect()))
             }
             // These do what the process step of the same name does, with its permission checks
