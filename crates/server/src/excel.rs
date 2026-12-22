@@ -600,10 +600,9 @@ pub fn merge(h: &PHost, docs: &Value, name: &str, folder: Option<&str>) -> Resul
                     if v.is_null() {
                         body.push_str("<c/>");
                     } else {
-                        body.push_str(&format!(
-                            r#"<c t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
-                            quick_xml::escape::escape(v.to_text())
-                        ));
+                        body.push_str(r#"<c t="inlineStr"><is><t xml:space="preserve">"#);
+                        cell_text(&mut body, &v.to_text());
+                        body.push_str("</t></is></c>");
                     }
                     ensure!(size + body.len() <= 30 << 20, "Merged workbook too large");
                 }
@@ -622,9 +621,22 @@ pub fn merge(h: &PHost, docs: &Value, name: &str, folder: Option<&str>) -> Resul
 const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 fn sheet_start() -> String { format!(r#"<worksheet xmlns="{NS}"><sheetData>"#) }
 
+// XML readers normalize literal CR and CRLF to LF, even with xml:space.
+pub(crate) fn cell_text(out: &mut String, text: &str) {
+    for (i, part) in text.split('\r').enumerate() {
+        if i > 0 { out.push_str("&#13;") }
+        out.push_str(&quick_xml::escape::escape(part));
+    }
+}
+
 /// One worksheet of rows. A system marking prints at the top and bottom of every page.
-pub fn grid(body: String, marking: &str) -> Result<Vec<u8>> {
-    workbook(vec![("Records".into(), sheet_start() + &body + "</sheetData>" + &print_marking(marking) + "</worksheet>")])
+pub fn grid(mut body: String, marking: &str) -> Result<Vec<u8>> {
+    // Reuse the rows buffer instead of holding a second worksheet during compression.
+    body.insert_str(0, &sheet_start());
+    body.push_str("</sheetData>");
+    body.push_str(&print_marking(marking));
+    body.push_str("</worksheet>");
+    workbook(vec![("Records".into(), body)])
 }
 fn print_marking(marking: &str) -> String {
     let text = marking.trim();

@@ -94,8 +94,7 @@ pub fn known(n: &str) -> bool { NAMES.contains(&n) || PLUGINS.iter().any(|(_, fs
 pub fn names() -> Vec<&'static str> { let mut v = NAMES.to_vec(); for (_, fs) in PLUGINS { v.extend_from_slice(fs) } v.sort(); v.dedup(); v }
 
 fn days_in_month(y: i32, m: u32) -> u32 {
-    let (ny, nm) = if m == 12 { (y.saturating_add(1), 1) } else { (y, m + 1) };
-    NaiveDate::from_ymd_opt(ny, nm, 1).and_then(|d| d.pred_opt()).map_or(30, |d| d.day())
+    NaiveDate::from_ymd_opt(y, m, 1).map_or(30, |d| u32::from(d.num_days_in_month()))
 }
 fn add_months(d: NaiveDate, n: i64) -> Option<NaiveDate> {
     let t = d.year() as i64 * 12 + d.month0() as i64;
@@ -1377,8 +1376,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "eomonth" => add_months(need_date(0)?, int(1, 0)).map_or(Value::Null, |d| Value::Date(d.with_day(days_in_month(d.year(), d.month())).unwrap())),
         "calisworkday" | "calisworktime" | "caladddays" | "caladdhours" | "calworkdays" | "calworkhours" =>
             ctx.host.calendar(g(if n.starts_with("calis") { 1 } else { 2 }).to_text().trim())?.eval(n, &g(0), &g(1))?,
-        "networkdays" => { let (x, y) = (need_date(0)?, need_date(1)?); let h: Vec<_> = g(2).items().iter().filter_map(|v| v.date()).collect(); let (lo, hi, s) = if x <= y { (x, y, 1) } else { (y, x, -1) }; Value::Int(s * lo.iter_days().take_while(|d| *d <= hi).take(1_000_000).filter(|d| !matches!(weekday(*d), 1 | 7) && !h.contains(d)).count() as i64) }
-        "workday" => { let mut d = need_date(0)?; let h: Vec<_> = g(2).items().iter().filter_map(|v| v.date()).collect(); let mut k = int(1, 0).clamp(-100_000, 100_000); while k != 0 { d = days_after(d, k.signum())?; if !matches!(weekday(d), 1 | 7) && !h.contains(&d) { k -= k.signum() } } Value::Date(d) }
+        "networkdays" => Value::Int(crate::calendar::Calendar::weekdays(&g(2)).count(need_date(0)?, need_date(1)?)),
+        "workday" => Value::Date(crate::calendar::Calendar::weekdays(&g(2)).shift(need_date(0)?, int(1, 0))?),
         "days360" => { let (x, y) = (need_date(0)?, need_date(1)?); Value::Int((y.year() - x.year()) as i64 * 360 + (y.month() as i64 - x.month() as i64) * 30 + y.day().min(30) as i64 - x.day().min(30) as i64) }
         "yearfrac" => Value::Dec((need_date(1)? - need_date(0)?).num_days().abs() as f64 / 365.0),
         "lastndays" => { let x = crate::zone::wall(ctx.host.now(), zone()?)?.date(); let d = need_date(1).unwrap_or(x); Value::Bool(d <= x && (x - d).num_days() <= int(0, 0)) }

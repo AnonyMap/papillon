@@ -40,9 +40,10 @@ fn csv_row<'a>(out: &mut String, fields: impl Iterator<Item=&'a J>) -> anyhow::R
         let s = cell(v);
         out.push('"');
         // Neutralise what a spreadsheet would run as a formula; a plain number, such as -5, stays a number
-        if s.trim().parse::<f64>().is_err() && s.trim_start().starts_with(['=', '+', '-', '@']) { out.push('\'') }
-        anyhow::ensure!(out.len() + s.len() + s.matches('"').count() + 3 <= EXPORT_BYTES, "CSV too large");
-        out.push_str(&s.replace('"', "\"\""));
+        if s.trim().parse::<f64>().is_err() && s.trim_start_matches(|c: char| c.is_whitespace() || c.is_control() || c == '\u{feff}').starts_with(['=', '+', '-', '@']) { out.push('\'') }
+        let quotes = s.matches('"').count();
+        anyhow::ensure!(out.len() + s.len() + quotes + 3 <= EXPORT_BYTES, "CSV too large");
+        if quotes > 0 { out.push_str(&s.replace('"', "\"\"")) } else { out.push_str(&s) }
         out.push('"');
     }
     anyhow::ensure!(out.len() + 2 <= EXPORT_BYTES, "CSV too large");
@@ -57,7 +58,7 @@ fn export_row<'a>(out: &mut String, fields: impl Iterator<Item=&'a J>, xlsx: boo
         anyhow::ensure!(text.encode_utf16().count() <= 32767, "Cell too long for Excel");
         anyhow::ensure!(text.chars().all(|c| matches!(c, '\t'|'\n'|'\r'|' '..='\u{d7ff}'|'\u{e000}'..='\u{fffd}'|'\u{10000}'..)), "Invalid worksheet character");
         out.push_str(r#"<c t="inlineStr"><is><t xml:space="preserve">"#);
-        out.push_str(&quick_xml::escape::escape(text));
+        crate::excel::cell_text(out, &text);
         out.push_str("</t></is></c>");
         anyhow::ensure!(out.len() <= EXPORT_BYTES, "Workbook too large");
     }
@@ -911,6 +912,42 @@ impl<'a> Q<'a> {
         let k = ident(&t.key()?.column);
         Ok(Some(format!("t{n}.{k} in (select t0.{k} from {} t0 where {sql})", t.sql())))
     }
+    fn search(&mut self, t: &Table, s: &str) -> String {
+        let mut fields = vec![];
+        let mut numbers = vec![];
+        let numeric = s.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+        for col in t.cols.iter().filter(|x| x.live.is_none() && x.measure.is_none()) {
+            let field = format!("t0.{}", ident(&col.column));
+            match pg(&col.ty) {
+                "bigint" if !numeric => numbers.push(field),
+                "text" | "bigint" => fields.push(field),
+                _ => (),
+            }
+        }
+        if fields.is_empty() && numbers.is_empty() { return "false".into() }
+        self.args.push(Some(format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))));
+        let n = self.args.len();
+        // A separator absent from the needle prevents matches spanning
+        // columns. Keep each group below PostgreSQL's argument limit.
+        let width = if s.contains('\x01') { 1 } else { 64 };
+        let like = |chunk: &[String]| {
+            let columns = chunk.join("::text, ") + "::text";
+            let text = if chunk.len() == 1 { columns } else { format!("concat_ws(chr(1), {columns})") };
+            format!("{text} ilike ${n}::text")
+        };
+        // A common title match can skip the other fields entirely.
+        let mut tests = vec![];
+        let first = usize::from(!numeric && !fields.is_empty());
+        if first > 0 { tests.push(like(&fields[..first])); }
+        tests.extend(fields[first..].chunks(width).map(like));
+        // Don't format integers for a nonnumeric search. An external
+        // table or view can differ from the declared type, so check it too.
+        for chunk in numbers.chunks(width) {
+            let other = chunk.iter().map(|x| format!("pg_typeof({x}) <> 'bigint'::regtype")).collect::<Vec<_>>();
+            tests.push(format!("(({}) and {})", other.join(" or "), like(chunk)));
+        }
+        format!("({})", tests.join(" or "))
+    }
     fn arg(&mut self, v: &Value, ty: &str) -> R<String> { self.args.push(bind(v, ty)?); Ok(format!("${}::text::{}", self.args.len(), pg(ty))) }
 
     /// Resolves a field reference to (relationships to follow, column, owning table).
@@ -1295,18 +1332,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
     let s = get("searchText").to_text();
     let searching = !s.trim().is_empty();
     if searching {
-        q.args.push(Some(format!("%{}%", s.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))));
-        let n = q.args.len();
-        let fields: Vec<String> = t.cols.iter().filter(|x| x.live.is_none() && x.measure.is_none() && matches!(pg(&x.ty), "text" | "bigint")).map(|x| format!("t0.{}::text", ident(&x.column))).collect();
-        // One literal substring search per group of visible columns. A separator absent
-        // from the needle prevents matches spanning columns. Stay below PostgreSQL's
-        // function argument limit and keep the old path for a literal separator.
-        let width = if s.contains('\x01') { 1 } else { 64 };
-        let tests: Vec<_> = fields.chunks(width).map(|chunk| {
-            let text = if chunk.len() == 1 { chunk[0].clone() } else { format!("concat_ws(chr(1), {})", chunk.join(", ")) };
-            format!("{text} ilike ${n}::text")
-        }).collect();
-        wh.push(if tests.is_empty() { "false".into() } else { format!("({})", tests.join(" or ")) });
+        wh.push(q.search(t, s.trim()));
     }
     let wh = if wh.is_empty() { String::new() } else { format!("where {}", wh.join(" and ")) };
     let p = get("pagingInfo");
@@ -1488,12 +1514,14 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
 
     let filter_args = q.args.len();
     let mut joins = String::new();
+    let mut simple_sort = t.rt.is_some() && batch > 0 && !sorts.is_empty() && !t.cols.iter().any(Col::measured);
     let mut sorted = vec![];
     let mut ob = vec![];
     for s in &sorts {
         let Some(f) = s.field("field") else { continue };
         let order = dir(s);
         let expr = if t.entity_path(&f.to_text()) {
+            simple_sort = false;
             let path = EntityPath::resolve(reg, t, &f.to_text())?;
             let (x, tables) = path.sql(&mut q)?;
             let from = tables.join(" cross join lateral ");
@@ -1502,6 +1530,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
             // A saved or default sort on a field hidden from this person is skipped, which reveals nothing
             if !q.guarding && q.hidden_field(f) { continue }
             let (rels, col) = q.field(t, f)?;
+            simple_sort &= rels.is_empty() && !col.measured() && col.live.is_none();
             if rels.is_empty() && col.measured() {
                 let x = q.project(t, 0, &col, Some((&mut joins, sorted.len())))?;
                 sorted.push((col.name, x.clone()));
@@ -1536,6 +1565,16 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
                 total = r.get(cols.len());
                 t.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect()
             })?
+        } else if simple_sort && !ob.is_empty() {
+            // Keep native values through the sort. Otherwise PostgreSQL may
+            // convert every candidate to text before discarding all but a page.
+            let mut fields: Vec<_> = t.cols.iter().map(|x| ident(&x.column)).collect();
+            fields.sort();
+            fields.dedup();
+            let page = format!("select {} from {} t0 {tail}", fields.join(", "), t.sql());
+            let sql = format!("select {} from ({page}) t0 order by {}", cols.join(", "), ob.join(", "));
+            read_rows(c, &sql, &q.args, max_kb, |r|
+                t.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect())?
         } else { rows(c, t, &cols, &tail, &q.args, max_kb)? }
     };
     if count && (!together || (rs.is_empty() && start > 1)) {
@@ -2021,6 +2060,14 @@ mod tests {
         assert_eq!(super::row_limit(false, -1), "10000");
         assert_eq!(super::row_limit(true, 30000), "10000");
         assert_eq!(super::row_limit(true, 12), "12");
+    }
+
+    #[test]
+    fn csv_signed_text_and_composite_cells() {
+        let mut out = String::new();
+        let row = serde_json::json!(["+123x", "-0.50", "\t@name", "\u{feff}=2", {"label":"-1+2","$dec":1}, -3.5]);
+        super::csv_row(&mut out, row.as_array().unwrap().iter()).unwrap();
+        assert_eq!(out, "\"'+123x\",\"-0.50\",\"'\t@name\",\"'\u{feff}=2\",\"'-1+2\",\"-3.5\"\r\n");
     }
 
     #[test]
