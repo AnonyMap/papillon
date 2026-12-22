@@ -90,7 +90,7 @@ try:
     server.cli("deploy", "import", str(ROOT / "examples/equipment-requests.zip"), "--name", "Damaged", "--url", f"http://127.0.0.1:{server.port}",
                "--key", json.loads(server.call("POST", "/suite/api/admin/keys", json.dumps(dict(name="load", username="admin")), signed)[1])["key"])
     get = lambda p: json.loads(server.call("GET", "/suite/api/" + p, headers=signed)[1])
-    real = [o["uuid"] for o in get("studio/objects")["objects"]] if isinstance(get("studio/objects"), dict) else [o.get("uuid") or o.get("id") for o in get("studio/objects")]
+    real = [o["uuid"] for o in get("studio/objects")]
     print(f"{len(real)} objects, {len(routes())} routes, {len(KEYS)} names")
     form = json.loads(server.call("POST", "/suite/api/screen", json.dumps(dict(kind="page", site="equipment", page="new")), signed)[1])
     R = random.Random(SEED)
@@ -137,6 +137,79 @@ try:
     began = time.time()
     with ThreadPoolExecutor(8) as pool: list(pool.map(send, range(COUNT)))
     print(f"{COUNT} requests in {time.time() - began:.0f} s: {dict(sorted(codes.items()))}")
+
+    # Every page of the example applications, with odd values for the fields, grids and buttons it shows
+    key = json.loads(server.call("POST", "/suite/api/admin/keys", json.dumps(dict(name="more", username="admin")), signed)[1])["key"]
+    for app in ("case-management", "dispatch", "tideworks", "kestrel"):
+        server.cli("deploy", "import", str(ROOT / f"examples/{app}.zip"), "--name", app, "--url", f"http://127.0.0.1:{server.port}", "--key", key)
+    scim = json.loads(server.call("POST", "/suite/api/admin/scim", json.dumps(dict(name="Odd")), signed)[1])["token"]
+    from_api = lambda p: json.loads(server.call("GET", "/suite/api/" + p, headers=signed)[1])
+    signed = server.sign_in()
+    stubs = [o["uuid"] for o in from_api("studio/objects") if o["kind"] == "site"]
+    sites = {}
+    for u in stubs:
+        d = from_api("studio/objects/" + u)["data"]
+        stub = d.get("urlStub") or d.get("url")
+        found = from_api(f"site/{stub}")
+        def flat(l):
+            for x in l:
+                if x.get("url") and not x.get("pages"): yield x["url"]
+                yield from flat(x.get("pages") or x.get("children") or [])
+        sites[stub] = list(flat(found.get("pages", [])))
+    targets = [(site, page) for site, pages in sites.items() for page in pages]
+    if len(targets) < 10: raise SystemExit(f"Too few pages to test: {sites}")
+
+    def parts(v):
+        if isinstance(v, dict):
+            if "#id" in v: yield v
+            for x in v.values(): yield from parts(x)
+        elif isinstance(v, list):
+            for x in v: yield from parts(x)
+
+    def note(status, took, method, path, body, raw):
+        codes[status] += 1
+        if status == 0 or status >= 500 or took > 10: bad.append((status, round(took, 1), method, path[:200], (body or "")[:1500], raw[:300].decode("utf-8", "replace")))
+
+    def timed(method, path, body, headers):
+        start = time.time()
+        try: status, raw, _ = server.call(method, path, body, headers)
+        except (OSError, http.client.HTTPException) as e: status, raw = 0, repr(e).encode()
+        note(status, time.time() - start, method, path, body, raw)
+        try: return status, json.loads(raw)
+        except ValueError: return status, {}
+
+    def visit(n):
+        r = random.Random(SEED * 7_000_003 + n); site, page = targets[n % len(targets)]
+        status, screen = timed("POST", "/suite/api/screen", json.dumps(dict(kind="page", site=site, page=page)), signed)
+        for _ in range(12):
+            shown = list(parts(screen.get("ui")))
+            if not shown: return
+            c = r.choice(shown); body = dict(screen=screen["screen"], revision=screen.get("revision", 0), id=c["#id"])
+            x = r.random()
+            if x < .6: body["value"] = r.choice([value(r), len(r.choice(["a", "ab"])), [1], [0, 1, 1], str(r.randrange(99))])
+            elif x < .75: body["grid"] = r.choice([value(r), {"start": value(r)}, {"sort": [value(r)]}, {"start": 1, "search": value(r), "filters": value(r)}])
+            else: body.update({k: value(r) for k in r.sample(["submit", "suggest", "page", "historyPage", "order", "key", "openIn", "refresh", "pageWidth", "draft", "value"], 2)})
+            status, now = timed("POST", "/suite/api/event", json.dumps(body), signed)
+            if status == 200 and now.get("ui"): screen.update(ui=now["ui"], revision=now.get("revision", 0))
+
+    def provision(n):
+        r = random.Random(SEED * 9_000_011 + n); method = r.choice(["GET", "POST", "PUT", "PATCH", "DELETE"]); kind = r.choice(["Users", "Groups", "Bulk", "Schemas", "Me"])
+        names = ["schemas", "userName", "name", "active", "emails", "externalId", "displayName", "members", "Operations", "op", "path", "value", "givenName", "familyName", "primary", "groups"]
+        odd = lambda: {k: value(r) for k in r.sample(names, r.randrange(1, 9))}
+        body = {**odd(), **({"Operations": [{"op": r.choice(["add", "replace", "remove", 1]), "path": r.choice(["active", "members", "emails[type eq \"work\"].value", "members[value eq \"", "", value(r)]), "value": value(r)} for _ in range(3)]} if method == "PATCH" else {})}
+        path = f"/suite/scim/v2/{kind}" + (f"/{quote(str(r.choice(['admin', 'nobody', value(r, 3)])), safe='', errors='replace')}" if r.random() < .6 else "")
+        if method == "GET": path += "?filter=" + quote(str(r.choice(['userName eq "a"', 'userName eq "', "a co 1 and (", 'displayName eq "\\"', value(r, 3)])), errors="replace") + f"&startIndex={quote(str(value(r, 3)), errors='replace')}&count={quote(str(value(r, 3)), errors='replace')}"
+        # The administrator who runs this test has to stay
+        if "admin" in path and method != "GET": return
+        timed(method, path, None if method == "GET" else json.dumps(body), {"Authorization": "Bearer " + scim, "Content-Type": "application/scim+json"})
+
+    began, before = time.time(), Counter(codes); visits = max(len(targets), COUNT // 50)
+    with ThreadPoolExecutor(8) as pool: list(pool.map(visit, range(visits)))
+    print(f"{visits} visits to {len(targets)} pages in {time.time() - began:.0f} s: {dict(sorted((codes - before).items()))}")
+    began, before = time.time(), Counter(codes)
+    with ThreadPoolExecutor(8) as pool: list(pool.map(provision, range(COUNT // 10)))
+    print(f"{COUNT // 10} provisioning requests in {time.time() - began:.0f} s: {dict(sorted((codes - before).items()))}")
+
     if server.p.poll() is not None: print("FAIL The server stopped"); bad.append(None)
     log = "\n".join(p.read_text("utf-8", "replace") for p in server.tmp.rglob("*.log*") if p.is_file())
     crashes = [l for l in log.splitlines() if "panicked" in l or "stack overflow" in l]
