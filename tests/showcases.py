@@ -70,7 +70,7 @@ def showcase(page, slug, output=None):
         expect(page.locator(".chart svg")).to_have_count(3)
         expect(page.locator(".chart svg.column")).to_have_attribute("aria-label", "Containers: East 119, West 58, South 192, North 64")
         expect(page.get_by_text("433", exact=True)).to_be_visible()
-        expect(page.locator("tbody tr")).to_have_count(9)
+        expect(page.locator(".table tbody tr")).to_have_count(9)
     page.evaluate("document.fonts.ready")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     if output:
@@ -96,7 +96,7 @@ def showcase(page, slug, output=None):
         expect(email).to_be_visible()
     else:
         button("Unloading").click()
-        expect(page.locator("tbody tr")).to_have_count(2)
+        expect(page.locator(".table tbody tr")).to_have_count(2)
         expect(page.get_by_text("Willow Sea", exact=True)).to_be_visible()
         page.get_by_text("Copper Lark", exact=True).click()
         expect(page.get_by_text("Dock lead / Mina Cole", exact=True)).to_be_visible()
