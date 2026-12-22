@@ -47,3 +47,12 @@ test('Designer only offers settings that the page or the server uses', () => {
   const idle = Object.entries(PARAMS).flatMap(([c, p]) => Object.keys(p).filter(k => !used.has(k.toLowerCase())).map(k => c + '.' + k));
   assert.deepEqual(idle, []);
 });
+
+test('grid, field and button settings use the matching property editors', () => {
+  const grid = PARAMS.gridField;
+  assert.equal(grid.secondarySorts, grid.initialSorts);
+  assert.equal(groupOf('secondarySorts'), 'Data');
+  assert.equal(grid.disableRowSelectionWhen, 'expr');
+  for (const setting of [grid.showSelectionCount, PARAMS.textField.showCharacterCount,
+    PARAMS.paragraphField.showCharacterCount, PARAMS.buttonWidget.loadingIndicator]) assert.equal(setting, 'bool');
+});

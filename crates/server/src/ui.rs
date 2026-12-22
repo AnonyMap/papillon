@@ -948,28 +948,45 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
         let l: Vec<Value> = ids.iter().map(|id| Value::obj("document", id)).collect();
         return Ok(if l.is_empty() { Value::Null } else if l.len() == 1 { l[0].clone() } else { Value::list(l) })
     }
-    if k == "gridField" {
-        // A selection is rows this grid showed, or rows already selected (on other pages), as plain keys
-        if !c.field("selectable").is_some_and(Value::truthy) { bail!("This grid's rows can't be selected") }
-        let J::Array(keys) = v else { bail!("Send the selected rows as a list") };
-        let max = c.field("maxSelections").and_then(Value::int).filter(|m| *m > 0);
-        if max.is_some_and(|m| keys.len() as i64 > m) { bail!("Select at most {} rows", max.unwrap_or(0)) }
-        let from = c.field("startIndex").and_then(Value::int).unwrap_or(1);
-        let ids = c.field("ids").map(Value::items).unwrap_or_default();
-        let cells = c.field("rows").and_then(|r| r.field("cells")).map(Value::items).unwrap_or_default();
-        let mut known: Vec<String> = c.field("selectionValue").map(Value::items).unwrap_or_default().iter().map(Value::to_text).collect();
-        for (n, cell) in cells.iter().enumerate() {
-            let key = cell.field("k").filter(|k| !k.is_null()).cloned().or_else(|| ids.get(n).cloned()).unwrap_or(Value::Int(n as i64 + from));
-            known.push(key.to_text());
-        }
-        for key in keys {
-            let plain = matches!(key, J::String(_) | J::Number(_));
-            let text = match key { J::String(t) => t.clone(), other => other.to_string() };
-            if !plain || !known.contains(&text) { bail!("Select rows shown in this grid") }
-        }
-        return Ok(Value::from_json(v))
-    }
+    if k == "gridField" { return grid_selection(c, v) }
     Ok(c.field("value").cloned().unwrap_or(Value::Null))
+}
+
+fn grid_selection(c: &Value, v: &J) -> Result<Value> {
+    // A selection is rows this grid showed, or rows already selected (on other pages), as plain keys
+    if !c.field("selectable").is_some_and(Value::truthy) { bail!("This grid's rows can't be selected") }
+    let J::Array(keys) = v else { bail!("Send the selected rows as a list") };
+    let max = c.field("maxSelections").and_then(Value::int).filter(|m| *m > 0);
+    if max.is_some_and(|m| keys.len() as i64 > m) { bail!("Select at most {} rows", max.unwrap_or(0)) }
+    let from = c.field("startIndex").and_then(Value::int).unwrap_or(1);
+    let ids = c.field("ids").map(Value::items).unwrap_or_default();
+    let cells = c.field("rows").and_then(|r| r.field("cells")).map(Value::items).unwrap_or_default();
+    let mut known: Vec<String> = c.field("selectionValue").map(Value::items).unwrap_or_default().iter().map(Value::to_text).collect();
+    let disabled = c.field("disabledRows").map(Value::items).unwrap_or_default();
+    for (n, cell) in cells.iter().enumerate() {
+        // A disabled key is allowed only if already in selectionValue.
+        if disabled.get(n).is_some_and(Value::truthy) { continue }
+        let key = cell.field("k").filter(|k| !k.is_null()).cloned().or_else(|| ids.get(n).cloned()).unwrap_or(Value::Int(n as i64 + from));
+        known.push(key.to_text());
+    }
+    for key in keys {
+        let plain = matches!(key, J::String(_) | J::Number(_));
+        let text = match key { J::String(t) => t.clone(), other => other.to_string() };
+        if !plain || !known.contains(&text) { bail!("Select rows shown in this grid") }
+    }
+    Ok(Value::from_json(v))
+}
+
+#[test]
+fn disabled_grid_keys_must_already_be_selected() {
+    let grid = Value::from_json(&json!({
+        "selectable":true, "ids":[20,30,40], "rows":{"cells":[{},{},{}]},
+        "disabledRows":[true,true,false], "selectionValue":[10,20]
+    }));
+    let allowed = json!([10,20,40]);
+    assert_eq!(grid_selection(&grid, &allowed).unwrap().to_json(), allowed);
+    assert!(grid_selection(&grid, &json!([10,20,30])).is_err());
+    assert!(grid_selection(&grid, &json!(["30"])).is_err());
 }
 
 fn show(h: &PHost, ctx: &Ctx, scr: &Screen) -> Result<(Value, J)> {
@@ -1164,13 +1181,17 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             let col = c.field("columns").map(|v| v.items()).unwrap_or_default().get(i.max(0) as usize).cloned().context("No such column")?;
             let f: Fields = [("#t".to_string(), Value::text("sortInfo")), ("field".to_string(), col.field("sortField").cloned().context("This column can't be sorted")?), ("ascending".to_string(), Value::Bool(g.get("asc").and_then(|x| x.as_bool()).unwrap_or(true)))].into_iter().collect();
             m.insert("sort".into(), (Value::map(f), 1));
+            m.insert("start".into(), (Value::Int(1), 1));
         }
         if let Some(Value::Func(save)) = c.field("pagingSaveInto") {
             if let Closure::Lazy(e, en) = &**save {
+                let primary = m.get("sort").map(|x| &x.0).or_else(|| c.field("initialSorts"));
+                let mut sorts = primary.map(Value::items).unwrap_or_default();
+                sorts.extend(c.field("secondarySorts").map(Value::items).unwrap_or_default());
                 let page = Value::map([
-                    ("startIndex".into(), if g.contains_key("sort") { Value::Int(1) } else { m.get("start").map_or(Value::Int(1), |x| x.0.clone()) }),
+                    ("startIndex".into(), m.get("start").map_or(Value::Int(1), |x| x.0.clone())),
                     ("batchSize".into(), c.field("batch").cloned().unwrap_or(Value::Int(10))),
-                    ("sort".into(), m.get("sort").map_or(Value::Null, |x| x.0.clone())),
+                    ("sort".into(), match sorts.len() { 0 => Value::Null, 1 => sorts.remove(0), _ => Value::list(sorts) }),
                 ].into_iter().collect());
                 drop(ui);
                 ctx.exec_saves(e, en, &page)?;
