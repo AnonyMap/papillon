@@ -18,7 +18,13 @@ export async function open([p = 'overview', x]) {
   if (p === 'logs') { const e = document.querySelector('.log'); if (e) e.scrollTop = e.scrollHeight; }
 }
 const head = (t, d, ...b) => h('div', { class: 'head' }, h('div', {}, h('h1', {}, t), d && h('p', {}, d)), h('div', { class: 'row' }, b));
-const reload = () => open(where().slice(1));
+// After a change the lists stay filtered and on the same page
+const reload = async () => {
+  const path = location.pathname, lists = () => [...document.querySelectorAll('.list-table')];
+  const places = lists().map(l => l.place?.());
+  await open(where().slice(1));
+  if (location.pathname === path) lists().forEach((l, i) => places[i] && l.restore?.(places[i]));
+};
 const kv = o => h('dl', { class: 'kv' }, o.flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)]));
 const secret = (t, note, s) => dialog(t, [h('p', {}, note), h('p', { class: 'out code' }, s)], [['Copy', async () => { await navigator.clipboard.writeText(s); toast('Copied'); return false; }], ['Done', () => {}, 'primary']]);
 const V = {

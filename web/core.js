@@ -253,11 +253,15 @@ export function listTable(heads, rows, empty, whole = false) {
     count.textContent = matches.length ? `${start + 1}–${start + slice.length} of ${matches.length}` : '0 results';
     fill(results, pageTable(slice, 'No matching rows. Change or clear the filter.'));
   }
-  search.oninput = () => {
+  const filter = at => {
     const term = search.value.trim().toLowerCase();
     matches = rows.filter((_, i) => index[i].includes(term));
-    draw(0);
+    draw(Math.max(0, Math.min(at, Math.ceil(matches.length / size) - 1)));
   };
+  search.oninput = () => filter(0);
+  // For a page that loads its lists again after a change
+  box.place = () => [search.value, page];
+  box.restore = ([term, at]) => { search.value = term; filter(at); };
   draw(0);
   fill(box, h('div', { class: 'row wrap' }, search, count, !whole && [prev, next]), results);
   return box;

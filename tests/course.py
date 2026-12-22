@@ -49,6 +49,12 @@ def course(browser, requests, url, guide, target, industry):
     def row(tab, name):
         return tab.get_by_role("row").filter(has=tab.get_by_text(name, exact=True))
 
+    def narrow(tab, text):
+        """Long lists show 50 rows at a time and have a filter, which stays after each change."""
+        expect(tab.get_by_role("table").first).to_be_visible()
+        search = tab.get_by_role("searchbox", name=re.compile("^Filter rows"))
+        if search.count(): search.first.fill(text)
+
     def secret(tab):
         value = dialog(tab).locator(".out.code").inner_text()
         button(dialog(tab), "Done").click()
@@ -68,6 +74,7 @@ def course(browser, requests, url, guide, target, industry):
                 dialog(admin).get_by_label("Role").select_option("admin")
                 button(dialog(admin), "Save").click()
             else:
+                narrow(admin, user)
                 button(row(admin, user), "Reset password").click()
                 button(dialog(admin), "Reset").click()
             password = secret(admin)
@@ -167,6 +174,7 @@ def course(browser, requests, url, guide, target, industry):
 
     def crews(admin, base, local):
         admin.goto(base + "/suite/admin/groups")
+        narrow(admin, "WD ")
         pilot = row(admin, "WD Pilot")
         expect(pilot).to_be_visible()
         expect(pilot.locator(".chip")).to_have_count(2 if local else 0)
@@ -934,10 +942,14 @@ def course(browser, requests, url, guide, target, industry):
             assert {b["title"] for b in bikes} == {f"Wing-{i:03}" for i in range(1, 5)}
             assert all(not b["cost"] for b in bikes)
     admin.goto(url + "/suite/admin/audit")
+    narrow(admin, "WD Cycle")
     expect(row(admin, "WD Cycle").filter(has_text="record.import-table")).to_contain_text("appdata.kc_cycle")
+    narrow(admin, "KC_Limit")
     expect(row(admin, "KC_Limit").filter(has_text="create")).to_contain_text("admin")
+    narrow(admin, "Kestrel Workshop")
     changes = admin.get_by_role("row").filter(has_text="security-change")
     expect(changes.filter(has_text="Kestrel Workshop").filter(has_text="(roles)")).to_have_count(2)
+    narrow(admin, "WD Cycle")
     expect(changes.filter(has_text="WD Cycle").filter(has_text="(rows, fields)")).to_contain_text("admin")
     print("  ok    Kestrel L4 security review")
 
