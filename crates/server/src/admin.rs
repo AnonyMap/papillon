@@ -441,7 +441,14 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["processes", id]) => { let x = c.query_opt("select name,status,state,pvs,model from pp_process where id=$1", &[&id.parse::<i64>()?])?.context("No such process")?; js(json!({ "name": x.get::<_, String>(0), "status": x.get::<_, String>(1), "state": papillon_expr::encrypted::masked(x.get(2)), "variables": papillon_expr::encrypted::masked(x.get(3)), "model": x.get::<_, String>(4) })) }
         ("POST", ["processes", id, act]) => { drop(c); let id: i64 = id.parse()?; tx(app, u, |h| match *act { "upgrade" => proc::upgrade(h, id, r.q("version").map(|v| v.parse()).transpose()?), "retry" => proc::retry(h, id), "cancel" => proc::cancel(h, id), _ => deny(404, "Not found") })?; note(&format!("process-{act}"), &id.to_string()); ok() }
         ("GET", ["jobs"]) => js(json!(c.query("select id,kind,attempts,error,case when run_at='infinity' then null else run_at end from pp_job order by run_at limit 200", &[])?.iter().map(|x| json!({ "id": x.get::<_, i64>(0), "kind": x.get::<_, String>(1), "attempts": x.get::<_, i32>(2), "error": x.get::<_, Option<String>>(3), "runAt": x.get::<_, Option<Time>>(4) })).collect::<Vec<_>>())),
-        ("POST", ["jobs", "retry"]) => { let n = c.execute("update pp_job set run_at=now(), attempts=0 where run_at='infinity'", &[])?; js(json!({ "retried": n })) }
+        ("POST", ["jobs", "retry"]) => {
+            let mut t = c.transaction()?;
+            // A step takes one message. Of several parked for the same one, the first is enough
+            t.execute("delete from pp_job j where kind='message' and run_at='infinity' and exists(select 1 from pp_job o where o.kind='message' and o.id<>j.id
+                and o.payload->>'process'=j.payload->>'process' and o.payload->>'token'=j.payload->>'token' and (o.run_at<>'infinity' or o.id<j.id))", &[])?;
+            let n = t.execute("update pp_job set run_at=now(), attempts=0 where run_at='infinity'", &[])?;
+            t.commit()?;
+            js(json!({ "retried": n })) }
         ("POST", ["outbox", "send"]) => {
             if app.cfg.get("smtp.host").is_empty() { return deny(409, "Set a mail server (smtp.host) first") }
             let id = r.json()?["id"].as_i64();
@@ -452,7 +459,12 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             t.commit()?;
             js(json!({ "queued": n }))
         }
-        ("POST", ["jobs", id, "retry"]) => { c.execute("update pp_job set run_at=now(), attempts=0 where id=$1", &[&id.parse::<i64>()?])?; ok() }
+        ("POST", ["jobs", id, "retry"]) => {
+            let n = c.execute("update pp_job j set run_at=now(), attempts=0 where id=$1 and not (kind='message' and run_at='infinity' and exists(select 1 from pp_job o where o.kind='message' and o.id<>j.id
+                and o.payload->>'process'=j.payload->>'process' and o.payload->>'token'=j.payload->>'token' and o.run_at<>'infinity'))", &[&id.parse::<i64>()?])?;
+            if n == 0 { return deny(409, "This job is gone, or another message is already on its way to the same step") }
+            ok()
+        }
         ("GET", ["deployments"]) => js(json!(c.query("select id,kind,name,status,by,at,summary from pp_deployment order by at desc limit 100", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "kind": x.get::<_, String>(1), "name": x.get::<_, String>(2), "status": x.get::<_, String>(3), "by": x.get::<_, String>(4), "at": x.get::<_, Time>(5), "summary": x.get::<_, J>(6) })).collect::<Vec<_>>())),
         ("POST", ["deployments", id, verdict @ ("approve" | "reject")]) => {
             let j = r.json().unwrap_or(json!({}));

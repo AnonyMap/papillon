@@ -167,15 +167,17 @@ impl Store {
         let have = self.registry.read().unwrap().clone();
         let max: i64 = c.query_one("select coalesce(max(rev),0) from pp_object", &[])?.get(0);
         if max == have.rev { return Ok(have) }
-        let mut w = self.registry.write().unwrap();
-        let mut r = (**w).clone();
+        // Not while holding the lock: a database that stops answering would hold up everyone who only reads
+        let mut r = (*have).clone();
         for row in c.query("select * from pp_object where rev > $1 order by rev", &[&r.rev])? {
             let o = ObjInner::from_row(&row);
             r.rev = r.rev.max(row.get("rev"));
             if row.get("deleted") { r.remove(&o.uuid) } else { r.put(o) }
         }
-        *w = Arc::new(r);
-        Ok(w.clone())
+        let r = Arc::new(r);
+        let mut w = self.registry.write().unwrap();
+        if r.rev > w.rev { *w = r.clone() }
+        Ok(r)
     }
 }
 
@@ -207,7 +209,7 @@ pub fn save_as(c: &mut impl postgres::GenericClient, o: &Object, user: &str, exp
         };
         if c.query_opt("select 1 from pp_object where not deleted and uuid<>$1 and kind=any($2) and lower(name)=lower($3) limit 1", &[&o.uuid, &kinds, &o.name])?.is_some() { anyhow::bail!("The name {} is already used", o.name) }
     }
-    if matches!(o.kind.as_str(), "site" | "portal") {
+    if matches!(o.kind.as_str(), "site" | "portal") && !(o.kind == "site" && matches!(publication, Publication::Import(_))) {
         let at = o.data["urlStub"].as_str().unwrap_or("");
         if !at.is_empty() && fresh(at, &|r| r.get::<_, J>(4)["urlStub"].as_str().unwrap_or("").into()) {
             if let Some(r) = c.query_opt("select name from pp_object where kind=$1 and not deleted and uuid<>$2 and data->>'urlStub'=$3 limit 1", &[&o.kind, &o.uuid, &at])? {

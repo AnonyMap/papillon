@@ -157,11 +157,12 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     }
     let reg = app.store.fresh(c)?;
     // A constant whose value differs per environment keeps the one it has here, unless the customization file gives another
-    let mut kept = HashSet::new();
+    let (mut kept, mut replaced) = (HashSet::new(), vec![]);
     for o in p.objects.iter_mut().filter(|o| o.kind == "constant" && ic.get("content", &o.uuid, "VALUE").is_none()) {
         let Some(here) = reg.get(&o.uuid).filter(|x| x.kind == "constant" && x.data["value"] != o.data["value"]) else { continue };
         if o.data["environmentSpecific"] != true && c.query_opt("select 1 from pp_override where uuid=$1 and key='VALUE'", &[&o.uuid])?.is_none() { continue }
         if let Some(x) = object::keep_value(o, &here.object()) { *o = x; kept.insert(o.uuid.clone()); }
+        else { replaced.push((o.name.clone(), o.uuid.clone())) }
     }
     let uuids: HashSet<&str> = p.objects.iter().map(|o| o.uuid.as_str()).collect();
     let have = |r: &str| uuids.contains(r) || reg.get(r).is_some();
@@ -171,6 +172,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     for x in &p.problems { (if x.error { &mut errors } else { &mut warnings }).push(json!({ if x.error { "errorMessage" } else { "warningMessage" }: x.message, "objectName": x.name, "objectUuid": x.uuid })) }
     let (wrong, unused) = icf::check(&ic, &p.objects);
     if !wrong.is_empty() { bail!("The customization file has mistakes: {}", wrong.join("; ")) }
+    for (name, uuid) in replaced { warnings.push(json!({ "warningMessage": "Its type changed, so the value set for this environment can't be kept. Check the new value, or give one in the customization file", "objectName": name, "objectUuid": uuid })) }
     for m in unused { warnings.push(json!({ "warningMessage": format!("Customization file: {m}"), "objectName": "", "objectUuid": J::Null })) }
     let record_tables: HashSet<_> = p.objects.iter().filter(|o| o.kind == "recordType" && o.data["sourceType"] == "RDBMS_TABLE")
         .filter_map(|o| Some(o.data["source"].as_str()?.split_once('@')?.0.to_lowercase())).collect();
@@ -186,10 +188,23 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         for m in missing(o, &have) { warnings.push(json!({ "warningMessage": format!("Refers to an object that isn't in this package or environment: {m}. Import the missing dependency or replace its reference."), "objectName": o.name, "objectUuid": o.uuid })) }
         // The same package may rename the object that has the name now
         let free = |x: &store::Obj| p.objects.iter().any(|y| y.uuid == x.uuid && !y.name.eq_ignore_ascii_case(&o.name));
-        if o.kind == "site" { if let Some(x) = o.data["urlStub"].as_str().and_then(|u| reg.named_site(u)).filter(|x| x.uuid != o.uuid) {
+        let leaves = |x: &store::Obj| p.objects.iter().any(|y| y.uuid == x.uuid && y.data["urlStub"] != o.data["urlStub"]);
+        if o.kind == "site" { if let Some(x) = o.data["urlStub"].as_str().and_then(|u| reg.named_site(u)).filter(|x| x.uuid != o.uuid && !leaves(x)) {
             errors.push(json!({ "errorMessage": format!("The site {} already has the address {}", x.name, o.data["urlStub"].as_str().unwrap_or("")), "objectName": o.name, "objectUuid": o.uuid })); bad.insert(o.uuid.clone());
         } }
         if reg.named(&o.kind, &o.name).is_some_and(|x| x.uuid != o.uuid && x.kind == o.kind && !free(&x)) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "group" | "recordType") { errors.push(json!({ "errorMessage": format!("A different {} named {} already exists here", o.kind, o.name), "objectName": o.name, "objectUuid": o.uuid })); bad.insert(o.uuid.clone()); }
+    }
+    // A name or address is only free if the object that gives it up is imported too
+    loop {
+        let stays = |x: &store::Obj, o: &Object| x.uuid != o.uuid && x.kind == o.kind && bad.contains(&x.uuid);
+        let clash = p.objects.iter().filter(|o| !bad.contains(&o.uuid)).find(|o| match o.kind.as_str() {
+            "rule" | "interface" | "constant" | "decision" | "integration" | "group" | "recordType" => reg.named(&o.kind, &o.name).is_some_and(|x| stays(&x, o)),
+            "site" => o.data["urlStub"].as_str().and_then(|u| reg.named_site(u)).is_some_and(|x| stays(&x, o)),
+            _ => false,
+        });
+        let Some(o) = clash else { break };
+        errors.push(json!({ "errorMessage": "The object that has this name or address here was going to change it, but can't be imported", "objectName": o.name, "objectUuid": o.uuid }));
+        bad.insert(o.uuid.clone());
     }
     let mode = app.cfg.effective(c, "ui.terminology")?;
     for (o, m) in gaps_with(&p.objects, &standins(c)?) { warnings.push(json!({ "warningMessage": format!("This object {m}. {}", advice(&m, &mode)), "objectName": o.name, "objectUuid": o.uuid })) }
@@ -539,7 +554,7 @@ pub fn begin(app: &'static App, kind: &str, name: &str, by: &str, pkg: Vec<u8>, 
     let running: i64 = c.query_one("select count(*) from pp_deployment where status='IN_PROGRESS' and at > now() - interval '1 hour'", &[])?.get(0);
     if running >= 20 { bail!("20 deployments are already running. Try again shortly") }
     let mut t = c.transaction()?;
-    t.execute("insert into pp_deployment(id,kind,name,status,by,artifact) values ($1,$2,$3,'IN_PROGRESS',$4,$5)", &[&id, &kind, &name, &by, &pkg])?;
+    t.execute("insert into pp_deployment(id,kind,name,status,by,artifact,node) values ($1,$2,$3,'IN_PROGRESS',$4,$5,$6)", &[&id, &kind, &name, &by, &pkg, &app.cfg.node()])?;
     store::audit(&mut t,by,"deployment",&id,kind)?;
     t.commit()?;
     launch(app, slot, &id, kind == "import", by, name, pkg, custom, scripts);
@@ -576,7 +591,7 @@ pub fn review(app: &'static App, id: &str, reviewer: &str, approve: bool, note: 
     let pkg: Vec<u8> = r.get(2);
     let custom: Option<String> = r.get(3);
     let scripts: Vec<(String,String)> = serde_json::from_value(r.get::<_, Option<J>>(4).unwrap_or(json!([])))?;
-    t.execute("update pp_deployment set status='IN_PROGRESS',at=now() where id=$1", &[&id])?;
+    t.execute("update pp_deployment set status='IN_PROGRESS',at=now(),node=$2 where id=$1", &[&id, &app.cfg.node()])?;
     store::audit(&mut t,reviewer,"deployment-approved",id,note)?;
     t.commit()?;
     // The import runs with the sender's name, as it would have without review
@@ -595,14 +610,28 @@ fn launch(app: &'static App, slot: ImportSlot, id: &str, go: bool, by: &str, nam
         app.log.deployment(&i, &name, st, &by);
     });
 }
-pub fn finish(p: &Pool, id: &str, st: &str, sum: &J, log: &str) { if let Ok(mut c) = p.get() { let _ = c.execute("update pp_deployment set status=$2,summary=$3,log=$4,ended_at=now() where id=$1", &[&id, &st, &sum, &log]); } }
+pub fn finish(p: &Pool, id: &str, st: &str, sum: &J, log: &str) {
+    // The work is done by now. A database that is away for a moment mustn't hide how it ended
+    for wait in [0, 1, 5, 15, 30] {
+        if !cfg!(target_arch = "wasm32") { std::thread::sleep(std::time::Duration::from_secs(wait)); }
+        let saved = p.get().map_err(anyhow::Error::from).and_then(|mut c| Ok(c.execute("update pp_deployment set status=$2,summary=$3,log=$4,ended_at=now() where id=$1", &[&id, &st, &sum, &log])?));
+        if saved.is_ok() || cfg!(target_arch = "wasm32") { return }
+    }
+}
+/// Closes deployments whose node stopped in the middle of them: nothing works on those any more.
+pub fn close_interrupted(c: &mut crate::db::Conn) -> Result<u64> {
+    Ok(c.execute("update pp_deployment d set status='FAILED', ended_at=now(),
+        log=concat_ws(E'\\n', nullif(d.log,''), 'ERROR    The server stopped while this was running. Nothing was imported unless the objects show it. Run it again.')
+        where status='IN_PROGRESS' and (case when node is null then at < now()-interval '1 day'
+            else not exists(select from pp_node n where n.name=d.node and n.seen_at > now()-interval '2 minutes' and n.started_at <= d.at) end)", &[])?)
+}
 
 /// Exports in the background. The artifact is the package; `icf` is a customization file to fill in.
 pub fn begin_export(app: &'static App, ids: Vec<String>, name: &str, by: &str) -> Result<String> {
     let id = uuid::Uuid::new_v4().to_string();
     let mut c = app.pool.get()?;
     let mut t = c.transaction()?;
-    t.execute("insert into pp_deployment(id,kind,name,status,by) values ($1,'export',$2,'IN_PROGRESS',$3)", &[&id, &name, &by])?;
+    t.execute("insert into pp_deployment(id,kind,name,status,by,node) values ($1,'export',$2,'IN_PROGRESS',$3,$4)", &[&id, &name, &by, &app.cfg.node()])?;
     store::audit(&mut t,by,"deployment",&id,"export")?;
     t.commit()?;
     drop(c);

@@ -292,7 +292,10 @@ impl Config {
         for h in &hosts { c.host(h); }
         // With standbys listed too, only the primary will do: after a failover, new connections find the promoted one
         if hosts.len() > 1 { c.target_session_attrs(postgres::config::TargetSessionAttrs::ReadWrite); }
-        c.port(self.int("db.port") as u16).dbname(self.get("db.name")).user(self.get("db.user")).password(self.get("db.password")).application_name(&format!("papillon {}", self.node())).connect_timeout(std::time::Duration::from_secs(5));
+        c.port(self.int("db.port") as u16).dbname(self.get("db.name")).user(self.get("db.user")).password(self.get("db.password")).application_name(&format!("papillon {}", self.node())).connect_timeout(std::time::Duration::from_secs(5))
+            // A server that loses power or its network doesn't say goodbye. Notice within half a minute, not after hours
+            .keepalives_idle(std::time::Duration::from_secs(15)).keepalives_interval(std::time::Duration::from_secs(5)).keepalives_retries(3)
+            .tcp_user_timeout(std::time::Duration::from_secs(30));
         c
     }
 }

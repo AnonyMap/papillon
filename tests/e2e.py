@@ -2086,21 +2086,6 @@ def main():
     objs = {o["name"]: o for o in pr("GET", "/suite/api/studio/objects")[1]}; lim = objs["EQ_APPROVAL_LIMIT"]["uuid"]
     c, r = pr.form(f"{DEP}/deployments", {**meta, "customizationFileName": "c.properties"}, pk_zip + [("c.properties", f"content.{lim}.VALUE=900\n".encode())]); d = wait_for(pr, "deployments", r["uuid"]); eq("import with a customization file", d["status"], "COMPLETED")
     c, o = pr("GET", f"/suite/api/studio/objects/{lim}"); check("it changed the constant", "900" in json.dumps(o["data"]["value"]), o["data"])
-    def send_package(ids, name="Again", custom=None):
-        c, z, _ = adm.raw("GET", "/suite/api/studio/export?ids=" + ids); assert c == 200, z[:200]
-        files = [("p.zip", z)] + ([("c.properties", custom.encode())] if custom else [])
-        c, r = pr.form(f"{DEP}/deployments", {"name": name, "packageFileName": "p.zip", **({"customizationFileName": "c.properties"} if custom else {})}, files)
-        if c != 200: return {"status": "FAILED", "log": r}
-        return {**wait_for(pr, "deployments", r["uuid"]), "log": pr("GET", f"{DEP}/deployments/{r['uuid']}/log")[1]}
-    there = lambda uid: pr("GET", f"/suite/api/studio/objects/{uid}")[1]
-    c, r = adm("POST", "/suite/api/studio/objects", {"kind": "rule", "name": "PRO_Twice", "app": app, "expression": "1"}); assert c == 200, r
-    twice = r["uuid"]; eq("a first promotion", send_package(twice)["status"], "COMPLETED")
-    o = adm("GET", f"/suite/api/studio/objects/{twice}")[1]
-    c, r = adm("PUT", f"/suite/api/studio/objects/{twice}", {"version": o["version"], "expression": "2"}); assert c == 200, r
-    eq("a second promotion of an edited object", (send_package(twice)["status"], sql_one_prod(f"select xml like '%>2<%' or data::text like '%\"2\"%' from pp_object where uuid='{twice}'")), ("COMPLETED", "t"))
-    d = send_package(lim); check("a value set for this environment survives an import without a customization file", d["status"] == "COMPLETED" and "900" in json.dumps(there(lim)["data"]["value"]), (d, there(lim)["data"]))
-    d = send_package(twice, custom=f"content.{lim}.VALUE=5\n"); check("a customization line for nothing in the package is a warning", d["status"] == "COMPLETED" and lim in d["log"], d)
-    check("and changes nothing", "900" in json.dumps(there(lim)["data"]["value"]))
 
     section("Deployment review")
     prod.cli("user", "add", "rev", "--role", "admin", "--password-stdin", stdin="second console pw 2\n")
@@ -3277,6 +3262,23 @@ def main():
     eq("never fall back to Default for a missing name", adm("POST", "/suite/api/screen", {"kind":"preview","expression":expr})[0], 400)
     assert adm("PUT", cal, original_cal)[0] == 200
 
+    section("Promoting again")
+    lim_ = next(o["uuid"] for o in pr("GET", "/suite/api/studio/objects")[1] if o["name"] == "EQ_APPROVAL_LIMIT")
+    def send_package(ids, name="Again", custom=None):
+        c, z, _ = adm.raw("GET", "/suite/api/studio/export?ids=" + ids); assert c == 200, z[:200]
+        files = [("p.zip", z)] + ([("c.properties", custom.encode())] if custom else [])
+        c, r = pr.form(f"{DEP}/deployments", {"name": name, "packageFileName": "p.zip", **({"customizationFileName": "c.properties"} if custom else {})}, files)
+        if c != 200: return {"status": "FAILED", "log": r}
+        return {**wait_for(pr, "deployments", r["uuid"]), "log": pr("GET", f"{DEP}/deployments/{r['uuid']}/log")[1]}
+    there = lambda uid: pr("GET", f"/suite/api/studio/objects/{uid}")[1]
+    c, r = adm("POST", "/suite/api/studio/objects", {"kind": "rule", "name": "PRO_Twice", "app": app, "expression": "1"}); assert c == 200, r
+    twice = r["uuid"]; eq("a first promotion", send_package(twice)["status"], "COMPLETED")
+    o = adm("GET", f"/suite/api/studio/objects/{twice}")[1]
+    c, r = adm("PUT", f"/suite/api/studio/objects/{twice}", {"version": o["version"], "expression": "2"}); assert c == 200, r
+    eq("a second promotion of an edited object", (send_package(twice)["status"], sql_one_prod(f"select xml like '%>2<%' or data::text like '%\"2\"%' from pp_object where uuid='{twice}'")), ("COMPLETED", "t"))
+    d = send_package(lim_); check("a value set for this environment survives an import without a customization file", d["status"] == "COMPLETED" and "901" in json.dumps(there(lim_)["data"]["value"]), (d, there(lim_)["data"]))
+    d = send_package(twice, custom=f"content.{lim_}.VALUE=5\n"); check("a customization line for nothing in the package is a warning", d["status"] == "COMPLETED" and lim_ in d["log"], d)
+    check("and changes nothing", "901" in json.dumps(there(lim_)["data"]["value"]))
     section("Scheduled starts, process alerts and repair")
     def process_exercises():
         uuid = adm("POST", S+"objects", {"kind":"processModel","name":"EQ Schedule Lab","app":app})[1]["uuid"]
@@ -7146,9 +7148,12 @@ def main():
     b.cli("start")
     before = len(Client(a, key=dk)("GET", "/suite/webapi/equipment-requests")[1]); r = a.cli("backup", TMP / "b.tar"); check("backup", r.returncode == 0, r.stdout + r.stderr)
     dev("POST", "/suite/webapi/equipment-categories", {"name": "After the backup"})
+    # As if a newer version had added tables that refer to older ones
+    assert sql("create table pp_later(username text references pp_user(username)); create table appdata.later(id int, f text references public.pp_user(username)); insert into appdata.later values (1)")
     r = a.cli("restore", TMP / "b.tar"); check("restore asks for --yes", r.returncode != 0, r)
     a.cli("stop"); b.cli("stop"); r = a.cli("restore", TMP / "b.tar", "--yes"); check("restore", r.returncode == 0, r.stdout + r.stderr); a.cli("start")
     left = len(Client(a, key=dk)("GET", "/suite/webapi/equipment-requests")[1]); eq("data is back", left, before)
+    eq("tables a newer version added don't stop a restore",sql_one("select (to_regclass('pp_later') is null)::text||(select count(*) from appdata.later)"),"true1")
     logs = "".join(f.read_text() for n in (a, b, prod) for f in n.home.rglob("server.log")); check("no panics or passwords in the logs", "panicked" not in logs and "first console pw" not in logs and dk not in logs, [l for l in logs.splitlines() if "panick" in l][:3])
     check("audit log records the deployment", "deployment" in (prod.home / "logs/audit.csv").read_text())
     return a, b, prod

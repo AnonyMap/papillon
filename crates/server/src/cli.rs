@@ -534,13 +534,56 @@ fn restore(file: &Path, yes: bool) -> Result<()> {
     std::fs::create_dir(&t)?; std::fs::set_permissions(&t, std::fs::Permissions::from_mode(0o700))?;
     let r = (|| -> Result<()> {
         if !Command::new("tar").arg("-xf").arg(file).arg("-C").arg(&t).arg("database.dump").status()?.success() { bail!("{} isn't a Papillon backup", file.display()) }
-        if !pg_tool(&c, "pg_restore")?.args(["--clean", "--if-exists", "--no-owner", "--single-transaction", "-d", c.get("db.name")]).arg(t.join("database.dump")).status()?.success() { bail!("pg_restore failed. It ran in one transaction, so the database is unchanged") }
-        Ok(())
+        replace_database(&c, &t.join("database.dump"))
     })();
     let _ = std::fs::remove_dir_all(&t);
     r?;
     println!("The database is restored. The configuration files weren't touched: if this is a new machine, copy conf/ out of the backup, because stored credentials need the old secret.key.");
     Ok(())
+}
+
+/// Replaces the database's contents in one transaction. pg_restore alone can't: it stops at the first table that a newer
+/// version added with a reference to an older one. So its script runs through psql, with what depends on a table going too.
+fn replace_database(c: &Config, dump: &Path) -> Result<()> {
+    use std::io::{BufRead, Write};
+    let mut to = pg_tool(c, "psql")?.args(["-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", c.get("db.name"), "-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
+    let mut from = pg_tool(c, "pg_restore")?.args(["--clean", "--if-exists", "--no-owner", "-f", "-"]).arg(dump).stdout(Stdio::piped()).spawn()?;
+    let copied = (|| -> Result<()> {
+        let mut out = std::io::BufWriter::new(to.stdin.take().context("psql has no input")?);
+        // Papillon's own tables all go, also those the backup doesn't know
+        out.write_all(b"begin;\ndo $$ declare t text; begin for t in select format('%I.%I', schemaname, tablename) from pg_tables where schemaname='public' and starts_with(tablename, 'pp_') loop execute 'drop table if exists '||t||' cascade'; end loop; end $$;\n")?;
+        let mut script = std::io::BufReader::new(from.stdout.take().context("pg_restore has no output")?);
+        // The script starts with everything it drops, before any data
+        let (mut line, mut dropping) = (vec![], true);
+        while { line.clear(); script.read_until(b'\n', &mut line)? > 0 } {
+            if dropping && line.starts_with(b"CREATE ") { dropping = false }
+            if dropping { line = with_cascade(line) }
+            out.write_all(&line)?;
+        }
+        if !from.wait()?.success() { bail!("pg_restore couldn't read the backup") }
+        // Without this last line psql ends without keeping anything
+        out.write_all(b"\ncommit;\n")?;
+        out.flush()?;
+        Ok(())
+    })();
+    let _ = from.kill(); let _ = from.wait();
+    let done = to.wait()?.success();
+    if copied.is_err() || !done { bail!("The restore failed. It ran in one transaction, so the database is unchanged{}", copied.err().map(|e| format!(" ({e:#})")).unwrap_or_default()) }
+    Ok(())
+}
+fn with_cascade(line: Vec<u8>) -> Vec<u8> {
+    let table = line.starts_with(b"DROP TABLE IF EXISTS ") || line.starts_with(b"DROP VIEW IF EXISTS ") || line.starts_with(b"DROP MATERIALIZED VIEW IF EXISTS ")
+        || line.starts_with(b"DROP FUNCTION IF EXISTS ") || line.starts_with(b"DROP TYPE IF EXISTS ") || line.starts_with(b"DROP SEQUENCE IF EXISTS ") || line.starts_with(b"DROP SCHEMA IF EXISTS ")
+        || (line.starts_with(b"ALTER TABLE IF EXISTS ") && line.windows(27).any(|w| w == b" DROP CONSTRAINT IF EXISTS "));
+    match line.strip_suffix(b";\n") { Some(l) if table => [l, b" CASCADE;\n"].concat(), _ => line }
+}
+#[test]
+fn restores_drop_what_depends_on_a_table() {
+    let f = |s: &str| String::from_utf8(with_cascade(s.into())).unwrap();
+    assert_eq!(f("DROP TABLE IF EXISTS public.pp_user;\n"), "DROP TABLE IF EXISTS public.pp_user CASCADE;\n");
+    assert_eq!(f("ALTER TABLE IF EXISTS ONLY public.a DROP CONSTRAINT IF EXISTS a_pkey;\n"), "ALTER TABLE IF EXISTS ONLY public.a DROP CONSTRAINT IF EXISTS a_pkey CASCADE;\n");
+    assert_eq!(f("DROP INDEX IF EXISTS public.i;\n"), "DROP INDEX IF EXISTS public.i;\n");
+    assert_eq!(f("ALTER TABLE IF EXISTS public.a ALTER COLUMN id DROP DEFAULT;\n"), "ALTER TABLE IF EXISTS public.a ALTER COLUMN id DROP DEFAULT;\n");
 }
 
 fn check(p: &Path, as_json: bool) -> Result<()> {

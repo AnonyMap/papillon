@@ -103,7 +103,9 @@ pub fn login(c: &mut Conn, name: &str, pw: &str, ip: &str, purpose: Purpose) -> 
     #[allow(unused_mut)]
     let mut recovery = Vec::new();
     let mut local_hash = None;
-    let ok = match crate::sso::password(c, name, pw)? {
+    // A directory that can't answer hasn't judged the password
+    let checked = match crate::sso::password(c, name, pw) { Ok(p) => p, Err(e) => { forget(c)?; return Err(e) } };
+    let ok = match checked {
         crate::sso::Pass::Local => {
             let hash = c.query_opt("select password from pp_user where lower(username)=lower($1) and active and (expires_on is null or expires_on>(now() at time zone 'UTC')::date)", &[&name])?.and_then(|r| r.get::<_, Option<String>>(0));
             #[allow(unused_mut)]

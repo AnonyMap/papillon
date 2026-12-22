@@ -50,6 +50,7 @@ fn start_at(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>, entr
     let initiator = h.user.username.clone();
     let id: i64 = h.c.borrow_mut().query_one("insert into pp_process(model,model_version,name,status,pvs,state,initiator,parent,parent_token,portal_screen,type_versions) values ($1,$2,$3,'active','{}','{}',$4,$5,$6,case when $7::bigint=0 then $8::text else (select portal_screen from pp_process where id=$7) end,$9) returning id", &[&o.uuid, &o.version, &o.name, &initiator, &parent.map(|p| p.0), &parent.map(|p| p.1), &h.pid.get(), &*h.portal_screen.borrow(), &versions])?.get(0);
     let outer = h.pid.replace(id);
+    let _waits = h.nested(outer);
     let e = Engine { model: &m, host: h, pid: id, initiator, started: chrono::Utc::now().naive_utc() };
     let name = if m.process_name.is_empty() { o.name.clone() } else if m.process_name.trim_start().starts_with('=') { Ctx::new(h).run(&m.process_name, &e.env(&pvs, None)).map(|v| v.to_text()).unwrap_or_else(|_| o.name.clone()) } else { m.process_name.clone() };
     h.c.borrow_mut().execute("update pp_process set name=$2 where id=$1", &[&id, &name.chars().take(500).collect::<String>()])?;
@@ -150,6 +151,9 @@ fn match_message(h: &PHost, model: &str, key: &str, body: &Value, sent: Option<&
     let o = h.current.get(model).context("Missing receiving model")?;
     let m = o.model()?;
     let mut failed = None;
+    // A step that sends as its designer doesn't lend those rights to whoever edits the receiving model
+    let runner = h.runner.clone().map(|u| h.scoped(h.reg.clone(), u));
+    let starter = runner.as_ref().unwrap_or(h);
     for n in m.nodes.iter().filter(|n| n.kind == "core.0" && n.message_start) {
         if !n.message_filter.trim().is_empty() {
             let env = papillon_expr::Env::root();
@@ -165,7 +169,7 @@ fn match_message(h: &PHost, model: &str, key: &str, body: &Value, sent: Option<&
         if bump(h, "papillon.message_depth", 1)? > 10 { bail!("Messages are starting processes more than 10 deep. A process may be messaging itself") }
         let outer = h.pid.get();
         // A start that can't take the message mustn't keep it from the others
-        match h.step(|| start_at(h, &o, &Fields::new(), None, Entry::Message(n.id, inputs.clone())).map_err(|e| papillon_expr::ExprError::new(format!("{e:#}")))) {
+        match h.step(|| start_at(starter, &o, &Fields::new(), None, Entry::Message(n.id, inputs.clone())).map_err(|e| papillon_expr::ExprError::new(format!("{e:#}")))) {
             Ok(_) => count += 1,
             Err(e) => { h.pid.set(outer); h.app.log.error(&format!("{}: a message couldn't start it: {e}", o.name)); failed = Some(e) }
         }
@@ -218,11 +222,13 @@ fn resume(h: &PHost, id: i64, act: &dyn Fn(&Engine, &mut State, &mut Fields) -> 
     let mut s: State = serde_json::from_value(r.get(2))?;
     let mut pvs = fields(&r.get(3));
     let outer = h.pid.replace(id);
+    let waits = h.nested(outer);
     let e = Engine { model: &m, host: h, pid: id, initiator: r.get(4), started: r.get::<_, chrono::DateTime<chrono::Utc>>(8).naive_utc() };
     if !act(&e, &mut s, &mut pvs)? { h.pid.set(outer); return Ok(false) }
     let f = e.run(&mut s, &mut pvs);
     persist(h, &e, &mut s, &pvs, f)?;
     h.pid.set(outer);
+    drop(waits);
     if let (Flow::Completed, Some(p), Some(t)) = (f, r.get::<_, Option<i64>>(5), r.get::<_, Option<i64>>(6)) {
         resume(h, p, &|e, s, v| { let Some(k) = s.tokens.iter().find(|x| x.id == t && x.state == "sub").cloned() else { return Ok(false) }; e.arrive(s, v, &k, pvs.clone())?; Ok(true) })?;
     }
@@ -522,7 +528,9 @@ struct Undelivered { refused: Vec<String>, later: Vec<String> }
 #[cfg(not(target_arch = "wasm32"))]
 fn deliver(m: &lettre::Message, only: &[String], send: &dyn Fn(&lettre::address::Envelope, &[u8]) -> std::result::Result<(), (Option<bool>, anyhow::Error)>) -> Result<Undelivered> {
     use lettre::address::Envelope;
-    let to: Vec<_> = m.envelope().to().iter().filter(|a| only.is_empty() || only.iter().any(|o| *o == a.to_string())).cloned().collect();
+    let mut to: Vec<lettre::Address> = vec![];
+    // Someone can be in both To and Cc
+    for a in m.envelope().to() { if !to.contains(a) && (only.is_empty() || only.iter().any(|o| *o == a.to_string())) { to.push(a.clone()) } }
     let (from, bytes) = (m.envelope().from().cloned(), m.formatted());
     let mut left = Undelivered::default();
     let mut last = match send(&Envelope::new(from.clone(), to.clone())?, &bytes) {
@@ -576,7 +584,7 @@ fn blind_copy_only_in_envelope() {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
 fn one_bad_address_doesnt_stop_the_others() {
-    let m = email_message("me@example.org", ["one@example.org, gone@example.org, full@example.org", "", "two@example.org", ""], "Notice", "Hello", false, vec![]).unwrap();
+    let m = email_message("me@example.org", ["one@example.org, gone@example.org, full@example.org", "one@example.org", "two@example.org", ""], "Notice", "Hello", false, vec![]).unwrap();
     let got = std::cell::RefCell::new(vec![]);
     let send = |e: &lettre::address::Envelope, _: &[u8]| {
         for a in e.to() { match a.to_string().split('@').next().unwrap() {
@@ -690,7 +698,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
         }
         "email" | "email-full" => {
             let id = p["id"].as_i64().context("bad job")?;
-            let Some(r) = c.query_opt("select recipients,subject,body,html,cc,bcc,reply_to from pp_outbox where id=$1 and status='queued'", &[&id])? else { return Ok(()) };
+            let Some(r) = c.query_opt("select recipients,subject,body,html,cc,bcc,reply_to,remaining from pp_outbox where id=$1 and status='queued'", &[&id])? else { return Ok(()) };
             if app.cfg.get("smtp.host").is_empty() { c.execute("update pp_outbox set status='held' where id=$1", &[&id])?; return Ok(()) }
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -700,7 +708,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
                 let mut t = SmtpTransport::starttls_relay(app.cfg.get("smtp.host"))?.port(app.cfg.int("smtp.port") as u16).timeout(Some(std::time::Duration::from_secs(30)));
                 if !app.cfg.get("smtp.user").is_empty() { t = t.credentials(Credentials::new(app.cfg.get("smtp.user").into(), app.cfg.get("smtp.password").into())) }
                 let server = t.build();
-                let only: Vec<String> = p["only"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(Into::into)).collect();
+                let only: Vec<String> = r.get(7);
                 let left = deliver(&message, &only, &|envelope, bytes| server.send_raw(envelope, bytes).map(|_| ()).map_err(|e| {
                     let answer = (e.status().is_some() && !sign_in(&e)).then(|| e.is_permanent());
                     (answer, e.into())
@@ -710,7 +718,8 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
                     c.execute("update pp_outbox set error=concat_ws(', ', error, $2::text) where id=$1", &[&id, &format!("Refused: {}", left.refused.join(", "))])?;
                 }
                 if !left.later.is_empty() {
-                    c.execute("insert into pp_job(kind,payload,run_at) values('email-full',$1,now()+interval '10 minutes')", &[&serde_json::json!({"id":id,"only":left.later})])?;
+                    c.execute("insert into pp_job(kind,payload,run_at) values('email-full',$1,now()+interval '10 minutes')", &[&serde_json::json!({"id":id})])?;
+                    c.execute("update pp_outbox set remaining=$2 where id=$1", &[&id, &left.later])?;
                     return Ok(())
                 }
                 c.execute("update pp_outbox set status='sent' where id=$1", &[&id])?;
@@ -725,6 +734,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
 pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
     // A problem with either mustn't stop the rest of the clean-up. Their errors are returned at the end
     let accounts = account_cleanup(c,cfg);
+    crate::deploy::close_interrupted(c)?;
     let audit = prune_audit(c,cfg.int("audit.retention-days") as i32);
     c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_ui_done where expires < now(); delete from pp_login where at < now() - interval '90 days'; delete from pp_api_key where expires < now() - interval '90 days';")?;
     // Copies of attached files don't outlive mail that was never sent

@@ -157,7 +157,9 @@ pub fn sync(c: &mut Conn, i: &Idp, p: &Person, may_create: bool) -> Result<User>
             let name: Option<String> = c.query_opt("select name from pp_object where uuid=$1 and kind='group' and not deleted", &[&g])?.map(|r| r.get(0));
             let Some(name) = name else { continue };
             if have.contains(&name.to_lowercase()) || have.contains(&g.to_lowercase()) {
-                if c.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[&g, &u])? > 0 {
+                // In the account's own spelling, whatever the provider's is
+                c.execute("delete from pp_group_member where grp=$1 and lower(member)=lower($2) and not is_group and not member=(select username from pp_user where lower(username)=lower($2))", &[&g, &u])?;
+                if c.execute("insert into pp_group_member select $1,username,false from pp_user where lower(username)=lower($2) on conflict do nothing", &[&g, &u])? > 0 {
                     crate::store::audit(c, "system", "group-member-add", g, &format!("{u}, from {}", i.name))?;
                 }
             } else if c.execute("delete from pp_group_member where grp=$1 and lower(member)=lower($2) and not is_group", &[&g, &u])? > 0 {
@@ -203,12 +205,26 @@ mod native {
         if let Some(c) = crate::tls::OIDC.get() { a = a.tls_config(c.clone()); }
         a.build()
     }
-    /// Discovery documents and signing keys, kept for an hour
+    /// Discovery documents and signing keys, each with the moment to read it again. Null: it couldn't be read
     static CACHE: Mutex<Option<HashMap<String, (Instant, J)>>> = Mutex::new(None);
     fn fetch(url: &str, fresh: bool) -> Result<J> {
-        if !fresh { if let Some((at, j)) = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get(url) { if at.elapsed() < Duration::from_secs(3600) { return Ok(j.clone()) } } }
-        let j: J = agent().get(url).call().with_context(|| format!("Can't read {url}"))?.into_json().with_context(|| format!("{url} didn't return JSON"))?;
-        CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(url.into(), (Instant::now(), j.clone()));
+        let mut old = None;
+        if !fresh { if let Some((until, j)) = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get_mut(url) {
+            if Instant::now() < *until { return if j.is_null() { bail!("Can't read {url}. Trying again shortly") } else { Ok(j.clone()) } }
+            // This caller reads it again. Everyone else goes on with the last copy meanwhile, and so does this one if the provider is away
+            if !j.is_null() { *until = Instant::now() + Duration::from_secs(60); old = Some(j.clone()); }
+        } }
+        let read = || -> Result<J> { agent().get(url).call().with_context(|| format!("Can't read {url}"))?.into_json().with_context(|| format!("{url} didn't return JSON")) };
+        let j = match (read(), old) {
+            (Ok(j), _) => j,
+            (Err(_), Some(old)) => return Ok(old),
+            (Err(e), None) => {
+                // Nobody else has to wait for the same silence for a few seconds
+                if !fresh { CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(url.into(), (Instant::now() + Duration::from_secs(5), J::Null)); }
+                return Err(e)
+            }
+        };
+        CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(url.into(), (Instant::now() + Duration::from_secs(3600), j.clone()));
         Ok(j)
     }
     fn discover(i: &Idp) -> Result<J> {
@@ -404,6 +420,8 @@ mod native {
         use super::*;
         use ldap3::{LdapConn, LdapConnSettings, Scope, SearchEntry};
         pub struct Found { pub dn: String, pub person: Person }
+        /// A directory can accept a connection and then never answer
+        const WAIT: Duration = Duration::from_secs(10);
         fn connect(i: &Idp) -> Result<LdapConn> {
             let url = i.s("url");
             let tls = i.on("startTls");
@@ -418,11 +436,11 @@ mod native {
             if username.trim().is_empty() { return Ok(None) }
             let mut l = connect(i)?;
             let bind = i.s("bindDn");
-            if !bind.is_empty() { l.simple_bind(&bind, i.secret.as_deref().unwrap_or(""))?.success().with_context(|| format!("{} refused Papillon's own account ({bind})", i.name))?; }
+            if !bind.is_empty() { l.with_timeout(WAIT).simple_bind(&bind, i.secret.as_deref().unwrap_or(""))?.success().with_context(|| format!("{} refused Papillon's own account ({bind})", i.name))?; }
             let filter = { let f = i.s("filter"); if f.is_empty() { "(uid={username})".to_string() } else { f } }.replace("{username}", &ldap3::ldap_escape(username));
             let k = |n: &str, d: &str| { let v = i.s(n); if v.is_empty() { d.to_string() } else { v } };
             let (un, fi, la, em, gr) = (k("usernameAttribute", "uid"), k("firstNameAttribute", "givenName"), k("lastNameAttribute", "sn"), k("emailAttribute", "mail"), i.s("groupsAttribute"));
-            let (rs, _) = l.search(&i.s("baseDn"), Scope::Subtree, &filter, vec![un.as_str(), fi.as_str(), la.as_str(), em.as_str(), gr.as_str()])?.success()?;
+            let (rs, _) = l.with_timeout(WAIT).search(&i.s("baseDn"), Scope::Subtree, &filter, vec![un.as_str(), fi.as_str(), la.as_str(), em.as_str(), gr.as_str()])?.success()?;
             let _ = l.unbind();
             if rs.len() > 1 { bail!("{} has several entries for {username}. Make the filter stricter", i.name) }
             let Some(e) = rs.into_iter().next().map(SearchEntry::construct) else { return Ok(None) };
@@ -436,7 +454,7 @@ mod native {
             // An empty password is an anonymous sign-in, which many directories allow
             if pw.is_empty() { return Ok(false) }
             let mut l = connect(i)?;
-            let r = l.simple_bind(dn, pw)?;
+            let r = l.with_timeout(WAIT).simple_bind(dn, pw)?;
             let _ = l.unbind();
             match r.rc { 0 => Ok(true), 49 => Ok(false), n => bail!("{} answered {n}: {}", i.name, r.text) }
         }

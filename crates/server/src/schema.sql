@@ -389,3 +389,8 @@ alter table pp_deployment add column if not exists scripts jsonb;
 
 -- Who made each table by publishing a data store, so they can use it again after removing the entity
 create table if not exists pp_table_maker (name text primary key, id oid not null, username text not null);
+
+-- Who still has to get a message that some of its recipients already have. Empty means everyone
+alter table pp_outbox add column if not exists remaining text[] not null default '{}';
+-- The node running a deployment, so one cut off by a restart doesn't stay in progress
+alter table pp_deployment add column if not exists node text;

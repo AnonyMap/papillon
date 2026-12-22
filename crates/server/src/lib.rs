@@ -84,6 +84,7 @@ pub fn serve() -> Result<()> {
     }
     let addr = format!("{}:{}", app.cfg.get("server.host"), app.cfg.get("server.port"));
     beat(app)?;
+    { let n = crate::deploy::close_interrupted(&mut app.pool.get()?)?; if n > 0 { app.log.warn(&format!("{n} deployments were cut off when their server stopped")) } }
     std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_secs(5)); if let Err(e) = beat(app) { app.log.error(&format!("heartbeat failed: {e:#}")) } });
     let engine = app.cfg.role("engine");
     if engine { deep(move || mailbox::worker(app)); }

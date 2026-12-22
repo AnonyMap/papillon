@@ -183,6 +183,8 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
             let n = s(&j["displayName"]);
             if n.is_empty() { return bad("invalidValue", "A group needs a displayName") }
             if groups(&mut c)?.iter().any(|(_, x)| x.eq_ignore_ascii_case(&n)) { return Err(Fail(409, format!("There's already a group {n}"), Some("uniqueness"))) }
+            // A member who isn't here yet refuses the request before there is a group
+            known(&mut *c, &j["members"])?;
             drop(c);
             // Groups are design objects, so they're made the way Designer makes them
             let system = crate::auth::User { username: by.clone(), name: "Provisioning".into(), role: "admin".into(), must_change: false, locale: String::new(), zone: "GMT".into(), zone_override: String::new(), groups: Default::default() };
@@ -255,7 +257,8 @@ fn filter(r: &Req, allowed: &[&str]) -> R<Option<(String, String)>> {
 fn ops(j: &J) -> R<Vec<(String, Option<String>, J)>> {
     if !j["schemas"].as_array().is_some_and(|a| a.iter().any(|x| x == PATCH)) { return bad("invalidSyntax", "A PATCH needs the PatchOp schema") }
     let l = j["Operations"].as_array().ok_or(Fail(400, "A PATCH needs Operations".into(), Some("invalidSyntax")))?;
-    l.iter().take(500).map(|o| {
+    if l.len() > 5000 { return Err(Fail(413, "A PATCH can have at most 5,000 operations. Send the rest in another one".into(), Some("tooMany"))) }
+    l.iter().map(|o| {
         let k = s(&o["op"]).to_lowercase();
         if !matches!(k.as_str(), "add" | "replace" | "remove") { return bad("invalidSyntax", format!("Unknown operation {k}")) }
         Ok((k, o["path"].as_str().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()), o["value"].clone()))
@@ -352,17 +355,23 @@ fn group(c: &mut Conn, u: &str, n: &str, base: &str, with_members: bool) -> R<J>
 #[derive(PartialEq)]
 enum Change { Add, Remove, Replace }
 fn members(t: &mut postgres::Transaction, g: &str, v: &J, how: Change) -> R<()> {
-    let want: Vec<String> = v.as_array().into_iter().flatten().map(|m| s(&m["value"])).filter(|m| !m.is_empty()).collect();
+    let names = known(t, v)?;
+    if how == Change::Replace { t.execute("delete from pp_group_member where grp=$1 and not is_group", &[&g])?; }
+    for m in &names {
+        if how == Change::Remove { t.execute("delete from pp_group_member where grp=$1 and lower(member)=lower($2) and not is_group", &[&g, m])?; }
+        else { t.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[&g, m])?; }
+    }
+    Ok(())
+}
+/// The accounts a list of members names, or a single member.
+fn known(t: &mut impl postgres::GenericClient, v: &J) -> R<Vec<String>> {
+    let one = v.is_object().then(|| std::slice::from_ref(v));
+    let want: Vec<String> = one.or(v.as_array().map(Vec::as_slice)).into_iter().flatten().map(|m| s(&m["value"])).filter(|m| !m.is_empty()).collect();
     if want.len() > 10000 { return bad("tooMany", "At most 10,000 members at once") }
     let mut names = vec![];
     for m in &want {
         let Some(r) = t.query_opt("select username from pp_user where lower(username)=lower($1)", &[m])? else { return bad("invalidValue", format!("There's no user {m}. Provision them before adding them to a group")) };
         names.push(r.get::<_, String>(0));
     }
-    if how == Change::Replace { t.execute("delete from pp_group_member where grp=$1 and not is_group", &[&g])?; }
-    for m in &names {
-        if how == Change::Remove { t.execute("delete from pp_group_member where grp=$1 and member=$2 and not is_group", &[&g, m])?; }
-        else { t.execute("insert into pp_group_member values ($1,$2,false) on conflict do nothing", &[&g, m])?; }
-    }
-    Ok(())
+    Ok(names)
 }

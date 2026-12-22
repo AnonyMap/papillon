@@ -148,6 +148,9 @@ fn receive(app: &App, row: &postgres::Row, stream: impl Read + Write) -> Result<
         let size = sizes.iter().find(|m| m.uid == Some(uid)).and_then(|m| m.size).context("Missing message size")?;
         // A message that can never be taken is skipped, so one bad email doesn't stop the mailbox
         if u64::from(size) > max { skip(app, row, validity, uid.into(), "it is over the size limit")?; continue }
+        // A big message on a slow line takes longer than the claim. Another node would start on it too, and neither would finish
+        let secs = 60.0 + f64::from(size) / 50_000.0;
+        ensure!(app.pool.get()?.execute("update pp_mailbox set due=now()+make_interval(secs => $3) where id=$1 and revision=$2", &[&row.get::<_, &str>(0), &row.get::<_, i64>(1), &secs])? == 1, "Mailbox changed");
         let data = session.uid_fetch(uid.to_string(), "(UID BODY.PEEK[])").context("Cannot fetch message")?;
         let raw = data.iter().find(|m| m.uid == Some(uid)).and_then(|m| m.body()).context("Missing message")?;
         if raw.len() as u64 > max { skip(app, row, validity, uid.into(), "it is over the size limit")?; continue }

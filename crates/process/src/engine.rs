@@ -158,7 +158,7 @@ impl<'a> Engine<'a> {
         let n = self.node(node)?;
         // A subprocess or a started process runs as the person who moved this one on, never as the designer:
         // otherwise whoever can edit the other model would act with this designer's rights
-        if !n.run_as_designer || n.kind == "internal.38" || n.kind.contains("start-process") { return run(self) }
+        if !n.run_as_designer || n.kind == "internal.38" || n.kind.contains("start-process") || n.kind.contains("complete-task") { return run(self) }
         let actor = self.host.designer()?;
         run(&Engine { host: &*actor, model: self.model, pid: self.pid, initiator: self.initiator.clone(), started: self.started })
     }
@@ -536,7 +536,7 @@ impl<'a> Engine<'a> {
             "resume" if t.state != "error" && t.state != "rule" => return Err(ExprError::new("Resume a failed step or a rule wait")),
             "resume" | "restart" => {
                 let k = s.tokens.iter_mut().find(|x| x.id == id).unwrap();
-                if action == "restart" || k.state == "rule" {
+                if action == "restart" || k.state == "rule" || (k.results.is_none() && n.kind == "internal.38") {
                     s.next += 1;
                     k.id = s.next;
                     k.alerted = false;
@@ -659,8 +659,11 @@ impl<'a> Engine<'a> {
         self.log(s, n.id, "escalated", &n.name);
         Ok(true)
     }
-    /// Puts failed steps back in line.
-    pub fn retry(&self, s: &mut State) { for t in &mut s.tokens { if t.state == "error" { t.state = "ready".into(); t.message.clear(); } } }
+    /// Puts failed steps back in line. A new subprocess gets a new wait, so the time limit of the last one can't end it.
+    pub fn retry(&self, s: &mut State) { for t in &mut s.tokens { if t.state == "error" {
+        t.state = "ready".into(); t.message.clear();
+        if t.results.is_none() && self.node(t.node).is_ok_and(|n| n.kind == "internal.38") { s.next += 1; t.id = s.next; t.exception_to = None; }
+    } } }
 }
 
 impl Model {

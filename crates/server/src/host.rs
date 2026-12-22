@@ -37,17 +37,22 @@ pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<
     /// Serving a portal visitor, including while their page first opens, before it has a screen
     pub in_portal: Cell<bool>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, render_users: RefCell<Option<RenderUsers>>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>>, /// Set when this request changed data through a smart service or a record write
     pub wrote: Cell<bool>,
+    /// Processes further up that wait, unsaved, for what runs now
     completing: Rc<RefCell<Vec<i64>>>,
+    /// Who moves the process on, while a step runs as its designer
+    pub runner: Option<User>,
     /// The upload fields on the screen whose saves are running, by target, for a!submitUploadedFiles()
     pub uploads: RefCell<Option<Vec<(Value, Vec<Value>)>>> }
+pub struct Nested(Option<Rc<RefCell<Vec<i64>>>>);
+impl Drop for Nested { fn drop(&mut self) { if let Some(l) = &self.0 { l.borrow_mut().pop(); } } }
 impl<'a> PHost<'a> {
     pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self::connected(app, c, user, reg, false)) }
-    pub fn connected(app: &'a App, c: Conn, user: User, reg: Arc<Registry>, in_transaction: bool) -> Self { Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, completing: Default::default(), pid: Cell::new(0), portal_screen: RefCell::new(None), in_portal: Cell::new(false), tx: Cell::new(in_transaction), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false), uploads: Default::default() } }
+    pub fn connected(app: &'a App, c: Conn, user: User, reg: Arc<Registry>, in_transaction: bool) -> Self { Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, completing: Default::default(), runner: None, pid: Cell::new(0), portal_screen: RefCell::new(None), in_portal: Cell::new(false), tx: Cell::new(in_transaction), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false), uploads: Default::default() } }
     // Share the transaction, never cached permissions. A nested process starts
     // against the current registry even when its caller uses old data types.
     pub fn scoped(&self, reg: Arc<Registry>, user: User) -> Self {
         Self { app: self.app, c: self.c.clone(), reg, current: self.current.clone(), user,
-            pid: self.pid.clone(), completing: self.completing.clone(), portal_screen: self.portal_screen.clone(), in_portal: self.in_portal.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
+            pid: self.pid.clone(), completing: self.completing.clone(), runner: None, portal_screen: self.portal_screen.clone(), in_portal: self.in_portal.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
             guards: Default::default(), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false), uploads: Default::default() }
     }
     /// What record-level security lets this person see. Administrators see every record.
@@ -311,7 +316,8 @@ impl<'a> PHost<'a> {
                 let code = r.status();
                 let headers: Fields = r.headers_names().iter().map(|n| (n.clone(), Value::text(r.header(n).unwrap_or("")))).collect();
                 use std::io::Read;
-                let mime = r.content_type().to_owned();
+                let (mime, charset) = (r.content_type().to_owned(), r.charset().to_ascii_lowercase());
+                let declared = r.header("content-type").is_some_and(|h| h.to_ascii_lowercase().contains("charset"));
                 let mut b = vec![];
                 if let Err(e) = r.into_reader().take((20 << 20) + 1).read_to_end(&mut b) {
                     return fail("Couldn't read the response", anyhow::anyhow!(without_urls(&e.to_string())))
@@ -319,7 +325,7 @@ impl<'a> PHost<'a> {
                 if b.len() > 20 << 20 { return fail("Response too large", anyhow::anyhow!("Response exceeds 20 MiB")) }
                 let ok = code < 400 && (!no_redirects || code < 300);
                 let convert = d["config"]["automaticallyConvert"] != false;
-                let parsed = if convert { serde_json::from_slice::<J>(&b).ok().map(|j| Value::from_json(&j)) } else { None };
+                let parsed = if convert { serde_json::from_slice::<J>(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok().map(|j| Value::from_json(&j)) } else { None };
                 let expects_json = |s: &str| {
                     let mime = s.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
                     mime == "application/json" || mime.ends_with("+json")
@@ -328,7 +334,7 @@ impl<'a> PHost<'a> {
                     && !b.is_empty() && expects_json(&mime) {
                     return fail("Invalid response", anyhow::anyhow!("HTTP {code}: expected JSON"))
                 }
-                let t = String::from_utf8_lossy(&b);
+                let t = response_text(&b, if declared { &charset } else { "" });
                 (ok, map(vec![("statusCode", Value::Int(code as i64)), ("headers", Value::map(headers)), ("body", parsed.unwrap_or_else(|| Value::text(t)))]), if ok { Value::Null } else { map(vec![("title", Value::text("The other system returned an error")), ("message", Value::text(format!("HTTP {code}"))), ("detail", Value::Null)]) })
             }
             Err(e) => (false, Value::Null, map(vec![("title", Value::text("Couldn't reach the other system")), ("message", Value::text(without_urls(&e.to_string()))), ("detail", Value::Null)])),
@@ -997,6 +1003,11 @@ impl<'a> PHost<'a> {
         let xml = papillon_package::edit::group(row.get(1), &json!({"attributes":group.data["attributes"]}), defined)?;
         crate::store::save_xml(&mut **c, row.get(0), &xml, &self.user.username, Some(row.get(2)))?;
         Ok(())
+    }
+    /// Remembers that `outer` waits while another process runs, until the result is dropped.
+    pub fn nested(&self, outer: i64) -> Nested {
+        if outer != 0 { self.completing.borrow_mut().push(outer) }
+        Nested((outer != 0).then(|| self.completing.clone()))
     }
     // Resuming or cancelling a synchronous relative can overwrite the running
     // engine's unsaved tokens. Also protect callers suspended in Complete Task.
@@ -1754,7 +1765,7 @@ impl Host for PHost<'_> {
                     *slot = v.clone();
                 }
                 self.other_process(task.process)?;
-                if self.completing.borrow().len() >= 16 { return err("Too many nested task completions") }
+                if self.completing.borrow().len() >= 64 { return err("Too many nested task completions") }
                 self.completing.borrow_mut().push(self.pid.get());
                 let result = crate::proc::complete(self, &task, inputs);
                 self.completing.borrow_mut().pop();
@@ -2153,6 +2164,20 @@ fn update_named_attributes_only() {
 }
 
 /// Text files: UTF-8, or UTF-16 when a byte order mark says so, as Windows tools often write.
+/// A response's text in the encoding it declares. Many older systems still send Latin-1.
+fn response_text(b: &[u8], charset: &str) -> String {
+    if let Some(t) = decode_text(b) { return t }
+    if !matches!(charset, "iso-8859-1" | "latin1" | "us-ascii" | "windows-1252") { return String::from_utf8_lossy(b).into_owned() }
+    // Browsers read all of these as Windows-1252, which has printable characters where Latin-1 has control codes
+    const HIGH: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
+    b.iter().map(|&x| if (0x80..0xA0).contains(&x) { HIGH.chars().nth(x as usize - 0x80).unwrap_or('\u{fffd}') } else { x as char }).collect()
+}
+#[test]
+fn older_encodings_of_responses() {
+    assert_eq!(response_text(b"Caf\xE9 \x80\x9F", "iso-8859-1"), "Café €Ÿ");
+    assert_eq!(response_text("Café".as_bytes(), "iso-8859-1"), "Café");
+    assert_eq!(response_text(b"Caf\xE9", "utf-8"), "Caf\u{fffd}");
+}
 pub(crate) fn decode_text(bytes: &[u8]) -> Option<String> {
     let utf16 = |rest: &[u8], le: bool| -> Option<String> {
         if rest.len() % 2 != 0 { return None }
@@ -2359,7 +2384,9 @@ impl ProcHost for PHost<'_> {
         let name = self.model_designer()?.ok_or_else(|| ExprError::new("Missing process model version"))?;
         let user = auth::load(&mut self.c.borrow_mut(), &name).map_err(x)?
             .ok_or_else(|| ExprError::new(format!("Process designer {name} is missing or inactive")))?;
-        Ok(Box::new(self.scoped(self.reg.clone(), user)))
+        let mut h = self.scoped(self.reg.clone(), user);
+        h.runner = Some(self.user.clone());
+        Ok(Box::new(h))
     }
     fn checkpoint(&self, s: &papillon_process::State, _: &Fields) {
         // A later step of this run may send the message an earlier one waits for, and senders look in the database
