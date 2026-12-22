@@ -151,6 +151,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if h.c.borrow_mut().execute("delete from pp_tag where id=$1 and not system", &[id])? == 0 { bail!("Built-in tags can't be deleted") } Ok(())
         })?; js(json!({ "ok": true })) }
         ("POST", ["tags", id, "objects"]) => { let j = r.json()?; tx(app, u, |h| {
+            if h.c.borrow_mut().query_opt("select 1 from pp_tag where id=$1", &[id])?.is_none() { return deny(404, "There is no such tag") }
             for o in j["uuids"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
                 need(h, o, Level::Editor)?;
                 if j["remove"] == true { h.c.borrow_mut().execute("delete from pp_object_tag where tag=$1 and uuid=$2", &[id, &o])?; } else { h.c.borrow_mut().execute("insert into pp_object_tag values ($1,$2) on conflict do nothing", &[id, &o])?; }

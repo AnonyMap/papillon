@@ -1673,6 +1673,22 @@ def route_permissions(adm, designer, user, visitor, app):
     eq("designers can't use an object they weren't given", wrong(designer, named, (400, 403, 404)), {})
     eq("and it didn't change", adm("GET", "/suite/api/studio/objects/" + hidden)[1], before)
 
+def odd_requests(admin):
+    """Requests no page would send get a clear refusal, never a server error."""
+    section("Odd requests")
+    query = "?" + "&".join(f"{k}=%00-1x" for k in ("app", "object", "q", "from", "to", "page", "start", "limit", "days", "status", "screen", "id", "format", "preview", "model"))
+    bodies = ([], "text", 5, {}, {"name": 5, "kind": [], "version": "x", "uuid": {}, "fields": "x", "value": {"a": [None]}, "id": -1, "change": 1, "lists": []})
+    calls = [(area, m, p) for area, f in (("studio", "studio.rs"), ("studio", "design.rs"), ("admin", "admin.rs"), ("", "http.rs")) for m, p in routes(f) if p[0] not in ("logout", "comparisons", "inspections", "deployments")]
+    broken = []
+    for area, m, p in calls:
+        for missing in ("nope", "-1", "99999999999999999999", "%00", "%F0%9F%8E%88"):
+            path = f"/suite/api/{area}/{'/'.join(x or missing for x in p)}".replace("api//", "api/")
+            for body in ([None] if m in ("GET", "DELETE") else bodies):
+                c, b, _ = admin.raw(m, path + (query if m == "GET" and missing != "nope" else ""), body)
+                if c >= 500: broken.append((c, m, path, body, b[:200])); break
+            if None not in p and m != "GET": break
+    check(f"{len(calls)} routes refuse odd requests without a server error", not broken, broken)
+
 def main():
     section("Setting up a cluster")
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
@@ -4810,6 +4826,11 @@ def main():
     # Nor may a store reach one by a detour: restoring an old version, or a data type that grows to match a record type
     pay = S + "objects/" + r["uuid"]; first = adm("GET", pay)[1]["version"]
     c, r = adm("PUT", pay, {"version": first, "lists": {"entities": []}}); check("the administrator takes the table away again", c == 200, r)
+    c, r = adm("PUT", pay, {"version": adm("GET", pay)[1]["version"], "roles": {"data_store_editor": {"users": ["dee"]}, "data_store_administrator": {"users": ["admin"]}}}); assert c == 200, r
+    first = adm("GET", pay)[1]["version"]
+    c, r = adm("PUT", pay, {"version": first, "lists": {"entities": [{"name": "pay", "type": spy["uuid"]}]}}); assert c == 200, r
+    first = adm("GET", pay)[1]["version"]
+    c, r = adm("PUT", pay, {"version": first, "lists": {"entities": []}}); assert c == 200, r
     c, r = dee("POST", pay + "/restore", {"version": first})
     check("a designer can't bring it back by restoring", c == 403 and "pay_secret already exists" in json.dumps(r), (c, r))
     assert sql("create table appdata.payvault(id bigint primary key, amount bigint); insert into appdata.payvault values (1, 70000)")
@@ -5628,7 +5649,7 @@ def main():
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": rules}}); check("an administrator sets rules", c == 200, r)
     check("they're kept with the record type", "<?papillon-row-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
     roles_were = adm("GET", S + "objects/" + rt)[1]["data"]["roles"]
-    c, r = adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "roles": {**roles_were, "record_type_viewer": {"users": ["dee"]}}}); assert c == 200, r
+    c, r = adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "roles": {"record_type_administrator": {"users": ["admin"]}, "record_type_viewer": {"users": ["dee"]}}}); assert c == 200, r
     c, r = dee("POST", f"{S}objects/{rt}/duplicate", {"name": "EQ Copy"})
     check("a designer who can only see it can't copy it to take the rules off", c == 403 and "only its administrators can duplicate it" in json.dumps(r), (c, r))
     c, r = adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "roles": roles_were}); assert c == 200, r
@@ -6720,6 +6741,7 @@ def main():
     check("check names both tables and supplies a transaction", any('appdata."flt_crate"' in m and 'INSERT INTO appdata."fltcrate"' in m and 'ROLLBACK' in m for m in warnings),warnings)
     eq("legacy rows untouched",sql_one("select label from appdata.flt_crate"),"Old")
     eq("no implicit copy",sql_one("select count(*) from appdata.fltcrate"),"0")
+    odd_requests(admin)
     section("Stopping, backup and restore")
     b.cli("configure", "--unattended", "--set", "server.drain-seconds=4"); b.cli("restart")
     p = sp.Popen([BIN, "stop"], env=b.env, stdout=sp.DEVNULL); r = until(lambda: Client(b).raw("GET", "/health/ready")[0] == 503, 4); check("a stopping node first tells the load balancer", r); eq("and still answers requests", ana("GET", "/suite/api/home", node=b)[0], 200); p.wait(30)
