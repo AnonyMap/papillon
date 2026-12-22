@@ -120,6 +120,12 @@ fn save_profiles(c: &mut crate::db::Conn, j: &J, by: &str) -> Result<()> {
     Ok(())
 }
 
+/// A new message for the same step can arrive while an old one is released.
+fn overtaken(e: postgres::Error) -> Result<u64> {
+    if e.code() == Some(&postgres::error::SqlState::UNIQUE_VIOLATION) { return deny(409, "Another message just arrived for the same step. Try again") }
+    Err(e.into())
+}
+
 type Time = chrono::DateTime<chrono::Utc>;
 pub fn calendar_key(name: &str) -> Result<String> {
     let name = name.trim();
@@ -446,7 +452,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             // A step takes one message. Of several parked for the same one, the first is enough
             t.execute("delete from pp_job j where kind='message' and run_at='infinity' and exists(select 1 from pp_job o where o.kind='message' and o.id<>j.id
                 and o.payload->>'process'=j.payload->>'process' and o.payload->>'token'=j.payload->>'token' and (o.run_at<>'infinity' or o.id<j.id))", &[])?;
-            let n = t.execute("update pp_job set run_at=now(), attempts=0 where run_at='infinity'", &[])?;
+            let n = t.execute("update pp_job set run_at=now(), attempts=0 where run_at='infinity'", &[]).or_else(overtaken)?;
             t.commit()?;
             js(json!({ "retried": n })) }
         ("POST", ["outbox", "send"]) => {
@@ -461,7 +467,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         }
         ("POST", ["jobs", id, "retry"]) => {
             let n = c.execute("update pp_job j set run_at=now(), attempts=0 where id=$1 and not (kind='message' and run_at='infinity' and exists(select 1 from pp_job o where o.kind='message' and o.id<>j.id
-                and o.payload->>'process'=j.payload->>'process' and o.payload->>'token'=j.payload->>'token' and o.run_at<>'infinity'))", &[&id.parse::<i64>()?])?;
+                and o.payload->>'process'=j.payload->>'process' and o.payload->>'token'=j.payload->>'token' and o.run_at<>'infinity'))", &[&id.parse::<i64>()?]).or_else(overtaken)?;
             if n == 0 { return deny(409, "This job is gone, or another message is already on its way to the same step") }
             ok()
         }

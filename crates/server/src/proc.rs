@@ -125,6 +125,8 @@ fn match_message(h: &PHost, model: &str, key: &str, body: &Value, sent: Option<&
           and t->>'state'='message' and t->>'correlation'=$4 and ($5::text is null or p.started_at <= $5::text::timestamptz)
         order by p.id,t->>'id' limit 1001", &[&model, &h.user.admin(), &h.user.username, &key, &sent])?;
     if candidates.len() > 1000 { bail!("More than 1,000 listeners match this message key") }
+    // A step that sends as its designer doesn't lend those rights to whoever edits the receiving model
+    let taker = || h.scoped(h.reg.clone(), h.runner.clone().unwrap_or_else(|| h.user.clone()));
     let mut count = 0;
     for r in candidates {
         let pid: i64 = r.get(0);
@@ -132,7 +134,7 @@ fn match_message(h: &PHost, model: &str, key: &str, body: &Value, sent: Option<&
         let t: papillon_process::engine::Token = serde_json::from_value(r.get(6))?;
         let n = m.nodes.iter().find(|n| n.id == t.node).context("Missing listener")?;
         if !n.message_filter.trim().is_empty() {
-            let scoped = with_types(h, &r.get(5))?;
+            let scoped = with_types(&taker(), &r.get(5))?;
             scoped.pid.set(pid);
             let e = Engine { model: &m, host: &scoped, pid, initiator: r.get(2), started: r.get::<_, chrono::DateTime<chrono::Utc>>(3).naive_utc() };
             let env = e.env(&fields(&r.get(4)), Some(&t));
@@ -151,14 +153,11 @@ fn match_message(h: &PHost, model: &str, key: &str, body: &Value, sent: Option<&
     let o = h.current.get(model).context("Missing receiving model")?;
     let m = o.model()?;
     let mut failed = None;
-    // A step that sends as its designer doesn't lend those rights to whoever edits the receiving model
-    let runner = h.runner.clone().map(|u| h.scoped(h.reg.clone(), u));
-    let starter = runner.as_ref().unwrap_or(h);
     for n in m.nodes.iter().filter(|n| n.kind == "core.0" && n.message_start) {
         if !n.message_filter.trim().is_empty() {
             let env = papillon_expr::Env::root();
             for (k, v) in &inputs { env.set("ac", k, v.clone()) }
-            match Ctx::new(h).run(&n.message_filter, &env) {
+            match Ctx::new(&taker()).run(&n.message_filter, &env) {
                 Ok(v) if v.truthy() => {}
                 Ok(_) => continue,
                 Err(e) => { h.app.log.warn(&format!("{}: message start filter failed: {e}", o.name)); continue }
@@ -169,7 +168,7 @@ fn match_message(h: &PHost, model: &str, key: &str, body: &Value, sent: Option<&
         if bump(h, "papillon.message_depth", 1)? > 10 { bail!("Messages are starting processes more than 10 deep. A process may be messaging itself") }
         let outer = h.pid.get();
         // A start that can't take the message mustn't keep it from the others
-        match h.step(|| start_at(starter, &o, &Fields::new(), None, Entry::Message(n.id, inputs.clone())).map_err(|e| papillon_expr::ExprError::new(format!("{e:#}")))) {
+        match h.step(|| start_at(&taker(), &o, &Fields::new(), None, Entry::Message(n.id, inputs.clone())).map_err(|e| papillon_expr::ExprError::new(format!("{e:#}")))) {
             Ok(_) => count += 1,
             Err(e) => { h.pid.set(outer); h.app.log.error(&format!("{}: a message couldn't start it: {e}", o.name)); failed = Some(e) }
         }
@@ -708,7 +707,9 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
                 let mut t = SmtpTransport::starttls_relay(app.cfg.get("smtp.host"))?.port(app.cfg.int("smtp.port") as u16).timeout(Some(std::time::Duration::from_secs(30)));
                 if !app.cfg.get("smtp.user").is_empty() { t = t.credentials(Credentials::new(app.cfg.get("smtp.user").into(), app.cfg.get("smtp.password").into())) }
                 let server = t.build();
-                let only: Vec<String> = r.get(7);
+                let mut only: Vec<String> = r.get(7);
+                // Queued by a version that kept the list with the job
+                if only.is_empty() { only = p["only"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(Into::into)).collect() }
                 let left = deliver(&message, &only, &|envelope, bytes| server.send_raw(envelope, bytes).map(|_| ()).map_err(|e| {
                     let answer = (e.status().is_some() && !sign_in(&e)).then(|| e.is_permanent());
                     (answer, e.into())
@@ -718,7 +719,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
                     c.execute("update pp_outbox set error=concat_ws(', ', error, $2::text) where id=$1", &[&id, &format!("Refused: {}", left.refused.join(", "))])?;
                 }
                 if !left.later.is_empty() {
-                    c.execute("insert into pp_job(kind,payload,run_at) values('email-full',$1,now()+interval '10 minutes')", &[&serde_json::json!({"id":id})])?;
+                    c.execute("insert into pp_job(kind,payload,run_at) values('email-full',$1,now()+interval '10 minutes')", &[&serde_json::json!({"id":id,"only":left.later})])?;
                     c.execute("update pp_outbox set remaining=$2 where id=$1", &[&id, &left.later])?;
                     return Ok(())
                 }

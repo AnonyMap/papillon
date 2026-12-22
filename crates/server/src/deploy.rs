@@ -194,6 +194,11 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         } }
         if reg.named(&o.kind, &o.name).is_some_and(|x| x.uuid != o.uuid && x.kind == o.kind && !free(&x)) && matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "group" | "recordType") { errors.push(json!({ "errorMessage": format!("A different {} named {} already exists here", o.kind, o.name), "objectName": o.name, "objectUuid": o.uuid })); bad.insert(o.uuid.clone()); }
     }
+    let mut addresses = HashSet::new();
+    for o in p.objects.iter().filter(|o| o.kind == "site") {
+        let Some(at) = o.data["urlStub"].as_str() else { continue };
+        if !addresses.insert(at.to_lowercase()) { errors.push(json!({ "errorMessage": format!("Another site in this package has the address {at} too"), "objectName": o.name, "objectUuid": o.uuid })); bad.insert(o.uuid.clone()); }
+    }
     // A name or address is only free if the object that gives it up is imported too
     loop {
         let stays = |x: &store::Obj, o: &Object| x.uuid != o.uuid && x.kind == o.kind && bad.contains(&x.uuid);
@@ -285,6 +290,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         }
     }
     if go {
+        if let Err(e) = clashes(c, &p, &reg, &bad) { let _ = c.batch_execute("rollback"); return Err(e) }
         if let Err(e) = tables(c, &p, &mut log, &mut warnings, user) { let _ = c.batch_execute("rollback"); return Err(e) }
         if let Err(e) = store::audit(&mut **c, user, "import", "", &format!("{ok} imported, {skipped} skipped, {} failed", total - ok - skipped)) {
             c.batch_execute("rollback")?;
@@ -302,6 +308,25 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     let mut summary = if go { json!({ "objects": count, "adminConsoleSettings": zero, "problems": problems }) } else { json!({ "objectsExpected": count, "adminConsoleSettingsExpected": zero, "problems": problems }) };
     summary["databaseScripts"] = json!(scripts);
     Ok(Outcome { summary, log: log.join("\n"), failed })
+}
+/// Objects may trade names and addresses within a package. If the one that had to give its up failed, or somebody took it
+/// meanwhile, two would share it and one couldn't be reached, so nothing is imported.
+fn clashes(c: &mut Conn, p: &Package, was: &store::Registry, bad: &HashSet<String>) -> Result<()> {
+    let callable = ["rule", "interface", "constant", "decision", "integration"];
+    for o in p.objects.iter().filter(|o| !bad.contains(&o.uuid)) {
+        let old = was.get(&o.uuid);
+        let twin = if o.kind == "site" {
+            let Some(at) = o.data["urlStub"].as_str() else { continue };
+            if old.is_some_and(|x| x.data["urlStub"] == o.data["urlStub"]) { continue }
+            c.query_opt("select name from pp_object where kind='site' and not deleted and uuid<>$1 and lower(data->>'urlStub')=lower($2) limit 1", &[&o.uuid, &at])?
+        } else {
+            let kinds: Vec<&str> = if callable.contains(&o.kind.as_str()) { callable.to_vec() } else if matches!(o.kind.as_str(), "group" | "recordType") { vec![&o.kind] } else { continue };
+            if old.is_some_and(|x| x.name.eq_ignore_ascii_case(&o.name)) { continue }
+            c.query_opt("select name from pp_object where kind=any($1) and not deleted and uuid<>$2 and lower(name)=lower($3) limit 1", &[&kinds, &o.uuid, &o.name])?
+        };
+        if let Some(t) = twin { bail!("Nothing was imported: {} would have the same {} as {}, which this import couldn't change", o.name, if o.kind == "site" { "address" } else { "name" }, t.get::<_, String>(0)) }
+    }
+    Ok(())
 }
 fn read_tests(bytes: &[u8]) -> Result<BTreeMap<String, J>> {
     if bytes.len() > 32 << 20 { bail!("The saved rule tests in this package are too large") }

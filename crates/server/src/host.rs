@@ -2364,7 +2364,9 @@ impl PHost<'_> {
         let Some(id) = self.c.borrow_mut().query_opt("select target from pp_plugin where name=$1 and kind='step'", &[&kind]).map_err(records::db)?.map(|r| r.get::<_, String>(0)) else { return none() };
         let o = self.reg.get(&id).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new(format!("The stand-in for the {kind} step no longer exists")))?;
         let outer = self.pid.get();
-        let r = crate::proc::start(self, &o, a, None).map_err(x);
+        // Whoever edits the stand-in doesn't get the rights of the designer this step runs as
+        let own = self.runner.clone().map(|u| self.scoped(self.reg.clone(), u));
+        let r = crate::proc::start(own.as_ref().unwrap_or(self), &o, a, None).map_err(x);
         self.pid.set(outer);
         match r?.finished { Some(f) => Ok(f), None => err(format!("{}, the stand-in for the {kind} step, has to finish without waiting for a person or a timer", o.name)) }
     }

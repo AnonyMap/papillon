@@ -546,6 +546,13 @@ fn restore(file: &Path, yes: bool) -> Result<()> {
 /// version added with a reference to an older one. So its script runs through psql, with what depends on a table going too.
 fn replace_database(c: &Config, dump: &Path) -> Result<()> {
     use std::io::{BufRead, Write};
+    // The script for large objects has a transaction of its own, which would end ours. pg_restore does those itself. Papillon makes none
+    let list = pg_tool(c, "pg_restore")?.arg("-l").arg(dump).output()?;
+    if !list.status.success() { bail!("pg_restore couldn't read the backup") }
+    if String::from_utf8_lossy(&list.stdout).lines().any(|l| !l.starts_with(';') && l.contains(" BLOB")) {
+        if !pg_tool(c, "pg_restore")?.args(["--clean", "--if-exists", "--no-owner", "--single-transaction", "-d", c.get("db.name")]).arg(dump).status()?.success() { bail!("pg_restore failed. It ran in one transaction, so the database is unchanged") }
+        return Ok(())
+    }
     let mut to = pg_tool(c, "psql")?.args(["-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", c.get("db.name"), "-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
     let mut from = pg_tool(c, "pg_restore")?.args(["--clean", "--if-exists", "--no-owner", "-f", "-"]).arg(dump).stdout(Stdio::piped()).spawn()?;
     let copied = (|| -> Result<()> {
@@ -556,7 +563,8 @@ fn replace_database(c: &Config, dump: &Path) -> Result<()> {
         // The script starts with everything it drops, before any data
         let (mut line, mut dropping) = (vec![], true);
         while { line.clear(); script.read_until(b'\n', &mut line)? > 0 } {
-            if dropping && line.starts_with(b"CREATE ") { dropping = false }
+            // A view that others depend on is emptied there, not dropped
+            if dropping && line.starts_with(b"CREATE ") && !line.starts_with(b"CREATE OR REPLACE VIEW ") { dropping = false }
             if dropping { line = with_cascade(line) }
             out.write_all(&line)?;
         }
