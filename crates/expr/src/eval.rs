@@ -1318,7 +1318,7 @@ impl<'h> Ctx<'h> {
             QueryResult { columns: vec![], rows: d.items(), total: t.int().unwrap_or(0), start: data.field("startIndex").and_then(|v| v.int()).unwrap_or(1), batch: page_size, ids: data.field("identifiers").map(|v| v.items()).unwrap_or_default(), sort: Value::Null }
         } else {
             let mut rows = data.items();
-            if let Some(s) = sort { if let Some(k) = s.field("field").map(|v| v.to_text()) { let asc = s.field("ascending").is_none_or(|v| v.truthy()); rows.sort_by(|a, b| { let o = compare(&soft_field(a, &k), &soft_field(b, &k)).unwrap_or(Ordering::Equal); if asc { o } else { o.reverse() } }); } }
+            if let Some(s) = sort { if let Some(k) = s.field("field").map(|v| v.to_text()) { let asc = s.field("ascending").is_none_or(|v| v.truthy()); rows.sort_by(|a, b| { let o = crate::value::order(&soft_field(a, &k), &soft_field(b, &k)); if asc { o } else { o.reverse() } }); } }
             let total = rows.len() as i64;
             let rows = rows.into_iter().skip(start as usize - 1).take(page_size as usize).collect();
             QueryResult { columns: vec![], rows, total, start, batch: page_size, ids: vec![], sort: Value::Null }

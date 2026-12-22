@@ -473,7 +473,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             }
             cur
         }
-        "a!sortlist" => { let (k, asc) = (t(1), g(2).is_null() || g(2).truthy()); let mut l = g(0).items(); l.sort_by(|x, y| { let o = if k.is_empty() { compare(x, y) } else { compare(&soft_field(x, &k), &soft_field(y, &k)) }.unwrap_or(Ordering::Equal); if asc { o } else { o.reverse() } }); Value::list(l) }
+        "a!sortlist" => { let (k, asc) = (t(1), g(2).is_null() || g(2).truthy()); let mut l = g(0).items(); l.sort_by(|x, y| { let o = if k.is_empty() { crate::value::order(x, y) } else { crate::value::order(&soft_field(x, &k), &soft_field(y, &k)) }; if asc { o } else { o.reverse() } }); Value::list(l) }
         "a!returnfirst" => g(0).items().into_iter().next().unwrap_or(Value::Null),
         "a!applycomponents" => { let mut o = vec![]; for x in g(1).items() { o.push(ctx.apply(&g(0), vec![x], env)?) } Value::list(o) }
 
@@ -643,7 +643,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "calisworkday" | "calisworktime" | "caladddays" | "caladdhours" | "calworkdays" | "calworkhours" =>
             ctx.host.calendar(g(if n.starts_with("calis") { 1 } else { 2 }).to_text().trim())?.eval(n, &g(0), &g(1))?,
         "networkdays" => { let (x, y) = (need_date(0)?, need_date(1)?); let h: Vec<_> = g(2).items().iter().filter_map(|v| v.date()).collect(); let (lo, hi, s) = if x <= y { (x, y, 1) } else { (y, x, -1) }; Value::Int(s * lo.iter_days().take_while(|d| *d <= hi).take(1_000_000).filter(|d| !matches!(weekday(*d), 1 | 7) && !h.contains(d)).count() as i64) }
-        "workday" => { let mut d = need_date(0)?; let h: Vec<_> = g(2).items().iter().filter_map(|v| v.date()).collect(); let mut k = int(1, 0).clamp(-100_000, 100_000); while k != 0 { d += chrono::Duration::days(k.signum()); if !matches!(weekday(d), 1 | 7) && !h.contains(&d) { k -= k.signum() } } Value::Date(d) }
+        "workday" => { let mut d = need_date(0)?; let h: Vec<_> = g(2).items().iter().filter_map(|v| v.date()).collect(); let mut k = int(1, 0).clamp(-100_000, 100_000); while k != 0 { d = days_after(d, k.signum())?; if !matches!(weekday(d), 1 | 7) && !h.contains(&d) { k -= k.signum() } } Value::Date(d) }
         "days360" => { let (x, y) = (need_date(0)?, need_date(1)?); Value::Int((y.year() - x.year()) as i64 * 360 + (y.month() as i64 - x.month() as i64) * 30 + y.day().min(30) as i64 - x.day().min(30) as i64) }
         "yearfrac" => Value::Dec((need_date(1)? - need_date(0)?).num_days().abs() as f64 / 365.0),
         "lastndays" => { let x = crate::zone::wall(ctx.host.now(), zone()?)?.date(); let d = need_date(1).unwrap_or(x); Value::Bool(d <= x && (x - d).num_days() <= int(0, 0)) }
@@ -716,7 +716,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "avedev" => { let v = nums(); if v.is_empty() { Value::Null } else { let k = v.len() as f64; let m = v.iter().sum::<f64>() / k; Value::Dec(v.iter().map(|x| (x - m).abs()).sum::<f64>() / k) } } "radians" => m1(&f64::to_radians)?, "degrees" => m1(&f64::to_degrees)?,
         "pi" => Value::Dec(std::f64::consts::PI), "e" => Value::Dec(std::f64::consts::E),
         "fact" => Value::Dec((1..=int(0, 0).min(170)).map(|x| x as f64).product()),
-        "combin" => { let (p, q) = (int(0, 0), int(1, 0)); Value::Dec((0..q).fold(1.0, |r, i| r * (p - i) as f64 / (i + 1) as f64).round()) }
+        "combin" => { let (p, q) = (int(0, 0), int(1, 0)); if q < 0 || q > p { return Ok(Value::Dec(0.0)) } let q = q.min(p - q); if q > 1_000_000 { return Err(ExprError::new("combin() takes at most 1,000,000 chosen items")) } ctx.charge(q as u64)?; Value::Dec((0..q).fold(1.0, |r, i| r * (p - i) as f64 / (i + 1) as f64).round()) }
         "rand" => { let one = || { use std::hash::{BuildHasher, Hasher}; let h = std::collections::hash_map::RandomState::new().build_hasher().finish(); Value::Dec((h >> 11) as f64 / (1u64 << 53) as f64) }; if a.is_empty() { one() } else { Value::list((0..int(0, 1).clamp(0, 100_000)).map(|_| one()).collect()) } }
         "bin2dec" => radix(2, 10)?, "bin2hex" => radix(2, 16)?, "bin2oct" => radix(2, 8)?, "dec2bin" => radix(10, 2)?, "dec2hex" => radix(10, 16)?, "dec2oct" => radix(10, 8)?,
         "hex2bin" => radix(16, 2)?, "hex2dec" => radix(16, 10)?, "hex2oct" => radix(16, 8)?, "oct2bin" => radix(8, 2)?, "oct2dec" => radix(8, 10)?, "oct2hex" => radix(8, 16)?,
@@ -735,7 +735,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             let (s, b) = (p.field("startIndex").and_then(|v| v.int()).unwrap_or(1).max(1), p.field("batchSize").and_then(|v| v.int()).unwrap_or(-1));
             let total = l.len() as i64;
             let mut l = l;
-            if let Some(k) = p.field("sort").map(|s| s.items()).and_then(|s| s.into_iter().next()) { let (k, asc) = (k.field("field").map(|v| v.to_text()).unwrap_or_default(), k.field("ascending").is_some_and(|v| v.truthy())); l.sort_by(|x, y| { let o = compare(&soft_field(x, &k), &soft_field(y, &k)).unwrap_or(Ordering::Equal); if asc { o } else { o.reverse() } }) }
+            if let Some(k) = p.field("sort").map(|s| s.items()).and_then(|s| s.into_iter().next()) { let (k, asc) = (k.field("field").map(|v| v.to_text()).unwrap_or_default(), k.field("ascending").is_some_and(|v| v.truthy())); l.sort_by(|x, y| { let o = crate::value::order(&soft_field(x, &k), &soft_field(y, &k)); if asc { o } else { o.reverse() } }) }
             let rows: Vec<_> = l.into_iter().skip(s as usize - 1).take(if b < 0 { usize::MAX } else { b as usize }).collect();
             crate::eval::subset(crate::QueryResult { columns: vec![], rows, total, start: s, batch: b, ids: vec![], sort: p.field("sort").cloned().unwrap_or(Value::Null) })
         }

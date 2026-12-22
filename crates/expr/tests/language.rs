@@ -750,3 +750,17 @@ fn xml_values() {
     fails(r#"toxml(rept("&", 2000000))"#, "10,000,000");
     fails(r#"toxml(char(1))"#, "XML");
 }
+
+#[test]
+fn limits_and_mixed_sorting() {
+    // Years chrono can read but date maths can't carry
+    fails(r#"todate("+262142-12-31")"#, "Cannot read");
+    fails("workday(date(9999,12,31) + 95000000, 5)", "too far away");
+    is("combin(5, 2)", "10");
+    is("combin(1, 9000000000000000000)", "0");
+    is("combin(9000000000000000000, 2) > 0", "Yes");
+    fails("combin(9000000000000000000, 4000000000000000000)", "1,000,000");
+    is(r#"joinarray(a!sortList({10, "5", 9, null, "b", "A", 2.5}), ",")"#, ",2.5,9,10,5,A,b");
+    // Long mixed lists made the standard sort give up when the order went in circles
+    is(r#"length(a!sortList(a!forEach(enumerate(400), if(mod(fv!item, 3) = 0, tostring(mod(fv!item * 37, 101)), mod(fv!item * 53, 97)))))"#, "400");
+}

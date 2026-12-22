@@ -4729,6 +4729,23 @@ def main():
     eq("large snapshot still usable", many.send("Number",20000,node=b)[0],200)
     eq("snapshot preserves the last row",find(many.ui,labelled("At"))["value"],"Plate 20000")
     eq("and restores the default", adm("DELETE", "/suite/api/admin/settings/query.max-kb")[0], 200)
+    # A data type or data store named after someone else's table must not open that table
+    assert sql("create table appdata.pay_secret(id bigint primary key, amount bigint); insert into appdata.pay_secret values (1, 90000)")
+    c, spy = dee("POST", S + "objects", {"kind": "datatype", "name": "pay_secret", "app": mine["uuid"], "fields": [{"name": "id", "type": "Integer", "key": True}, {"name": "amount", "type": "Integer"}]}); assert c == 200, spy
+    c, r = dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT Spy", "app": mine["uuid"], "entities": [{"name": "pay", "type": spy["uuid"]}]})
+    check("a designer can't make a data store over another application's table", c == 403 and "pay_secret already exists" in json.dumps(r), (c, r))
+    o = dee("GET", S + "objects/" + ds)[1]
+    c, r = dee("PUT", S + "objects/" + ds, {"version": o["version"], "lists": {"entities": o["data"]["entities"] + [{"name": "pay", "type": spy["uuid"]}]}})
+    check("nor add it to one they have", c == 403 and "pay_secret already exists" in json.dumps(r), (c, r))
+    eq("nor map a record type to it through the data type", dee("POST", S + "objects", {"kind": "recordType", "name": "pay_secret", "app": mine["uuid"], "fields": [{"name": "id", "type": "Integer", "key": True}, {"name": "amount", "type": "Integer"}]})[0], 403)
+    eq("the table is untouched", sql_one("select count(*) from information_schema.columns where table_schema='appdata' and table_name='pay_secret'"), "2")
+    c, r = adm("POST", S + "objects", {"kind": "dataStore", "name": "FLT Pay", "app": mine["uuid"], "entities": [{"name": "pay", "type": spy["uuid"]}]}); check("an administrator can", c == 200, r)
+    # Changing one field of a row leaves the table's other required columns alone
+    assert sql("alter table appdata.flt_car alter column plate set not null")
+    one_field = Screen(dee, kind="preview", expression=f'a!buttonWidget(label: "Save", saveInto: a!writeToDataStoreEntity(dataStoreEntity: cons!FLT_DSE_cars, valueToStore: a!map(id: 1, seats: 9)))')
+    c, r = one_field.send("Save")
+    eq("a partial update works beside a required column", (c, sql_one("select plate||' '||seats from appdata.flt_car where id=1")), (200, "AB 123 9"))
+    assert sql("alter table appdata.flt_car alter column plate drop not null; update appdata.flt_car set seats=5 where id=1")
     eq("two data stores can't share a name", dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]})[0], 400)
 
     c, caller = dee("POST", S + "objects", dict(kind="interface", name="FLT_Saved", app=mine["uuid"],
@@ -5520,6 +5537,11 @@ def main():
     eq("a rule must say whom it's for", adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": [{"expr": cheap}]}})[0], 400)
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": rules}}); check("an administrator sets rules", c == 200, r)
     check("they're kept with the record type", "<?papillon-row-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
+    roles_were = adm("GET", S + "objects/" + rt)[1]["data"]["roles"]
+    c, r = adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "roles": {**roles_were, "readers": {"users": ["dee"]}}}); assert c == 200, r
+    c, r = dee("POST", f"{S}objects/{rt}/duplicate", {"name": "EQ Copy"})
+    check("a designer who can only see it can't copy it to take the rules off", c == 403 and "only its administrators can duplicate it" in json.dumps(r), (c, r))
+    c, r = adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "roles": roles_were}); assert c == 200, r
     check("hidden records give no history", detail(ana).status != 200 and "history" not in detail(ana).r)
     eq("a hidden row gives no interface events", events_screen(dee, event_id).ui["events"], [])
     eq("a portal never shows record history: its visitors are anonymous", visitor_list(), [])

@@ -704,7 +704,7 @@ impl<'a> PHost<'a> {
                 let v = filter["value"].as_str().unwrap_or("");
                 let test = Value::from_json(filter);
                 chunk.retain(|(_, f)| match f.get(col) {
-                    Some(Value::Int(_) | Value::Dec(_)) if !matches!(filter["operator"].as_str(), Some("is null" | "not null" | "includes" | "starts with")) => {
+                    Some(Value::Int(_) | Value::Dec(_) | Value::Interval(_)) if !matches!(filter["operator"].as_str(), Some("is null" | "not null" | "includes" | "starts with")) => {
                         let Ok(n) = serde_json::from_str::<J>(v) else { return false };
                         if !n.is_number() { return false }
                         let mut typed = filter.clone();
@@ -737,7 +737,7 @@ impl<'a> PHost<'a> {
                 } else if let Some(column) = selection.iter().flatten().find(|c| c.alias.eq_ignore_ascii_case(&fld)) {
                     column.field.clone()
                 } else { fld };
-                data.sort_by(|x, y| { let o = papillon_expr::value::compare(x.1.get(&fld).unwrap_or(&Value::Null), y.1.get(&fld).unwrap_or(&Value::Null)).unwrap_or(std::cmp::Ordering::Equal); if up { o } else { o.reverse() } });
+                data.sort_by(|x, y| { let o = papillon_expr::value::order(x.1.get(&fld).unwrap_or(&Value::Null), y.1.get(&fld).unwrap_or(&Value::Null)); if up { o } else { o.reverse() } });
             }
             data.truncate(prefix);
             if rows.len() < 512 || scanned >= 50_000 { break }
@@ -2078,7 +2078,7 @@ fn report_groups(data: Vec<(i64, Fields)>, columns: &[ReportColumn]) -> R<Vec<(i
                 "AVG" | "SUM" => {
                     let (mut sum, mut n) = (0.0, 0);
                     for v in values {
-                        if !matches!(v, Value::Int(_) | Value::Dec(_)) { return err(format!("{} needs a numeric column", c.function)) }
+                        if !matches!(v, Value::Int(_) | Value::Dec(_) | Value::Interval(_)) { return err(format!("{} needs a numeric column", c.function)) }
                         sum += v.num().unwrap();
                         n += 1;
                     }

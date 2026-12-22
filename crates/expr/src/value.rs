@@ -298,12 +298,15 @@ pub fn parse_num(t: &str) -> Option<f64> {
     s.parse().ok()
 }
 pub fn parse_date(t: &str) -> Option<NaiveDate> {
-    ["%Y-%m-%d", "%m/%d/%Y", "%b %d, %Y", "%B %d, %Y"].iter().find_map(|f| NaiveDate::parse_from_str(t.trim().trim_end_matches('Z'), f).ok())
+    ["%Y-%m-%d", "%m/%d/%Y", "%b %d, %Y", "%B %d, %Y"].iter().find_map(|f| NaiveDate::parse_from_str(t.trim().trim_end_matches('Z'), f).ok()).filter(|d| in_range(*d))
 }
+/// Dates people write have years 1 to 9999. chrono also reads "+262142-12-31", which later date maths can't carry.
+fn in_range(d: NaiveDate) -> bool { (1..=9999).contains(&d.year()) }
 pub fn parse_time(t: &str) -> Option<NaiveTime> {
     ["%H:%M:%S%.f", "%H:%M", "%I:%M %p"].iter().find_map(|f| NaiveTime::parse_from_str(t.trim(), f).ok())
 }
-pub fn parse_dt(t: &str) -> Option<NaiveDateTime> {
+pub fn parse_dt(t: &str) -> Option<NaiveDateTime> { read_dt(t).filter(|d| in_range(d.date())) }
+fn read_dt(t: &str) -> Option<NaiveDateTime> {
     let t = t.trim();
     if let Ok(d) = DateTime::parse_from_rfc3339(t) { return Some(d.naive_utc()); }
     let t = t.trim_end_matches(" GMT").trim_end_matches('Z');
@@ -326,6 +329,29 @@ pub fn compare(a: &Value, b: &Value) -> Option<Ordering> {
         (Map(_) | Typed(..) | List(_), _) | (_, Map(_) | Typed(..) | List(_)) => (a == b).then_some(Ordering::Equal),
         _ => a.num().zip(b.num()).and_then(|(x, y)| x.partial_cmp(&y)),
     }
+}
+
+/// An order for sorting, where any two values have one: nothing first, then numbers, dates and text.
+/// `compare` alone goes in circles in mixed lists (9 < 10, 10 < "5" and "5" < 9), which sorting can't take.
+pub fn order(a: &Value, b: &Value) -> Ordering {
+    use Value::*;
+    let kind = |v: &Value| match v {
+        Null => 0, Text(t) if t.is_empty() => 0,
+        Bool(_) | Int(_) | Dec(_) | Interval(_) => 1,
+        Date(_) | DateTime(_) => 2, Time(_) => 3, Text(_) | Obj(_) => 4, _ => 5,
+    };
+    let text = |v: &Value| match v { Obj(o) => o.id.to_lowercase(), v => v.to_text().to_lowercase() };
+    kind(a).cmp(&kind(b)).then_with(|| match (a, b) {
+        (Int(x), Int(y)) => x.cmp(y),
+        _ => match kind(a) {
+            // Adding zero makes -0 and 0 equal. NaN sorts last
+            1 => { let n = |v: &Value| v.num().unwrap_or(0.0) + 0.0; n(a).total_cmp(&n(b)) }
+            2 => a.datetime().cmp(&b.datetime()),
+            3 => match (a, b) { (Time(x), Time(y)) => x.cmp(y), _ => Ordering::Equal },
+            4 => text(a).cmp(&text(b)),
+            _ => Ordering::Equal,
+        }
+    })
 }
 
 /// How deeply lists, maps and typed values may nest. Encoding, comparing and dropping a value recurse

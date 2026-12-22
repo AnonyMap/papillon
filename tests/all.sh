@@ -3,6 +3,8 @@
 #   tests/all.sh            everything
 #   tests/all.sh quick      without the browser
 #   tests/all.sh site       only the sample for GitHub Pages: build it, then use it in a browser
+# "Everything" is these four parts in turn. In copies of the checkout they can also run side by side:
+#   tests/all.sh unit | e2e | sso | browser
 # COURSE_TERMINOLOGY=industry runs the Kestrel walkthrough with industry labels.
 # PAPILLON_CORPUS=folder also reads every Appian export found in that folder.
 # DEMO_NAME=x PORT=n run the browser tests on their own demo, beside another checkout's.
@@ -27,6 +29,10 @@ if [ "${1:-}" = site ]; then
   python3 tools/serve_site.py target/pages /papillon "${PORT:-18095}" & trap "kill $!" EXIT
   $E run --rm --network host --security-opt label=disable -v "$PWD/tests:/t:ro" -v "$PWD/target/screenshots:/out" localhost/papillon-browser-test python3 /t/site.py "http://127.0.0.1:${PORT:-18095}/papillon" /out; exit
 fi
+part=${1:-all}
+case $part in all|quick|unit|e2e|sso|browser) ;; *) echo "Unknown part: $part. Use quick, unit, e2e, sso, browser or site, or nothing for everything" >&2; exit 2;; esac
+runs() { [[ " $* " == *" $part "* ]]; }
+if runs all quick unit; then
 if command -v ansible >/dev/null && command -v ansible-playbook >/dev/null && command -v ansible-lint >/dev/null \
    && ansible-galaxy collection list 2>/dev/null | grep -q kubernetes.core && ansible-galaxy collection list 2>/dev/null | grep -q community.postgresql; then
   echo "== Ansible production lint"; tests/ansible.sh lint
@@ -45,15 +51,22 @@ if command -v helm >/dev/null && command -v kubeconform >/dev/null; then
 else
   echo "Skipping chart checks (install helm and kubeconform)"
 fi
-echo "== End to end"; cargo build --quiet
+fi
+if runs all quick e2e sso; then cargo build --quiet; fi
+if runs all quick e2e; then
+echo "== End to end"
 if command -v openssl >/dev/null; then python3 tests/https-ca.py; fi
 echo "== Accounts and audit"; python3 crates/server/tests/security.py
 echo "== AI services"; python3 tests/ai.py | grep -v "^ok "
-if [ "${1:-}" != quick ]; then browser_image; export PAPILLON_TEST_INTAKE=1; fi
+if [ "$part" != quick ]; then browser_image; export PAPILLON_TEST_INTAKE=1; fi
 python3 tests/e2e.py
-[ "${1:-}" = quick ] && exit
+fi
+if runs all sso; then
 echo "== Single sign-on, with Keycloak and OpenLDAP"; python3 tests/sso.py
+fi
+if ! runs all browser; then echo "Passed: $part"; exit; fi
 echo "== Browser"
+if [ "$part" = browser ]; then browser_image; fi
 export DEMO_NAME=${DEMO_NAME:-papillon-test} PORT=${PORT:-18095}; export PAPILLON_IMAGE=localhost/$DEMO_NAME; trap './demo.sh stop >/dev/null' EXIT; ./demo.sh stop >/dev/null; quiet ./demo.sh advanced
 keys=$($E exec "$DEMO_NAME-a" papillon key list)
 if [[ -n "$keys" ]]; then echo "The fresh demo retained an API key after setup"; exit 1; fi

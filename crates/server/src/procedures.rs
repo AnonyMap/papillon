@@ -69,7 +69,9 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     for input in arg("inputs").items() {
         let key = input.field("name").map(Value::to_text).unwrap_or_default();
         let value = input.field("value").ok_or_else(|| ExprError::new("Missing procedure value"))?;
-        if key.is_empty() || inputs.insert(key.to_lowercase(), value.clone()).is_some() {
+        // An elapsed time goes in as days, like everywhere else outside expressions
+        let value = match value { Value::Interval(_) => Value::Dec(value.num().unwrap_or(0.0)), v => v.clone() };
+        if key.is_empty() || inputs.insert(key.to_lowercase(), value).is_some() {
             return Err(ExprError::new("Each procedure input needs a unique name"))
         }
     }
