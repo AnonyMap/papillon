@@ -158,6 +158,17 @@ def charts(g, url):
     expect(ui.get_by_role("heading", name="Two")).to_be_visible()
     tree.get_by_role("button", name="Root").click()
     expect(tree.get_by_text("Leaf")).to_have_count(0)
+    people = preview(g, """a!localVariables(local!path, local!who, {
+       a!userBrowserFieldColumns(label: "People", rootGroup: a!groupsByName("EQ Users")[1], pathValue: local!path, pathSaveInto: local!path,
+         selectionValue: local!who, selectionSaveInto: local!who, height: "SHORT"),
+       a!headingField(text: if(isnull(local!who), "Nobody", "Chosen: " & local!who))})""")
+    someone = people.locator(".browse button").first
+    expect(someone).to_have_attribute("aria-pressed", "false")
+    someone.click()
+    expect(people.get_by_role("heading", name="Chosen: ")).to_be_visible()
+    expect(people.locator(".browse button.on")).to_have_count(1)
+    people.locator(".browse button.on").click()
+    expect(people.get_by_role("heading", name="Nobody")).to_be_visible()
     chart = preview(g, """a!scatterChartField(data: 'recordType!EQ Request',
       primaryGrouping: a!grouping(field: 'recordType!EQ Request.fields.title'),
       xAxisMeasure: a!measure(function: "SUM", field: 'recordType!EQ Request.fields.quantity'),

@@ -90,6 +90,8 @@ impl Store {
     fn response(r: Result<ureq::Response, ureq::Error>) -> Result<ureq::Response> {
         match r {
             Ok(r) if (200..300).contains(&r.status()) => Ok(r),
+            // The store won't take this file however often it's asked. Any other refusal, such as a wrong key, is about the store
+            Err(ureq::Error::Status(413, _)) => anyhow::bail!("Document storage says this file is too large"),
             Ok(r) | Err(ureq::Error::Status(_, r)) => Err(Unavailable(format!("S3 returned HTTP {}", r.status())).into()),
             Err(_) => Err(Unavailable("Could not reach document storage".into()).into()),
         }

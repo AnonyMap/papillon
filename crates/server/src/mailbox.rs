@@ -151,8 +151,7 @@ fn receive(app: &App, row: &postgres::Row, stream: impl Read + Write) -> Result<
         if raw.len() as u64 > max { skip(app, row, validity, uid.into(), "it is over the size limit")?; continue }
         if !listed(raw, row.get(11), row.get(12)) { skip(app, row, validity, uid.into(), "its sender isn't on the mailbox's list")?; continue }
         if let Err(e) = deliver(app, row, validity, uid.into(), raw) {
-            // Database, storage and mailbox trouble is worth retrying; anything about the message itself isn't
-            if e.chain().any(|x| x.is::<postgres::Error>() || x.is::<r2d2::Error>() || x.is::<crate::s3::Unavailable>() || x.to_string() == "Mailbox changed") {
+            if passing(&e) {
                 return Err(e).with_context(|| format!("Cannot start process for UID {uid}. Check the model parameters, user and message."))
             }
             skip(app, row, validity, uid.into(), "the process couldn't start with it")?;
@@ -199,6 +198,20 @@ fn listed_senders() {
     assert!(senders(&json!("localhost")).is_err());
 }
 
+/// Database, storage and mailbox trouble is worth retrying; anything about the message itself isn't.
+fn passing(e: &anyhow::Error) -> bool {
+    e.chain().any(|x| x.downcast_ref::<postgres::Error>().is_some_and(|e| e.code().is_none_or(|c| !about_the_data(c.code())))
+        || x.is::<r2d2::Error>() || x.is::<crate::s3::Unavailable>() || x.to_string() == "Mailbox changed")
+}
+/// Whether PostgreSQL refused the values themselves: bad data (class 22) or a broken constraint (23). Sending them again can't help.
+fn about_the_data(state: &str) -> bool { state.starts_with("22") || state.starts_with("23") }
+#[test]
+fn only_passing_trouble_holds_a_mailbox() {
+    assert!(about_the_data("22P05") && about_the_data("23505"));
+    assert!(!about_the_data("40P01") && !about_the_data("57P01") && !about_the_data("53300"));
+    assert!(passing(&anyhow::anyhow!("Mailbox changed")));
+    assert!(!passing(&anyhow::anyhow!("Too many attachments")));
+}
 fn skip(app: &App, row: &postgres::Row, validity: i64, uid: i64, why: &str) -> Result<()> {
     let id: &str = row.get(0);
     ensure!(app.pool.get()?.execute("update pp_mailbox set validity=$3,last_uid=$4 where id=$1 and revision=$2 and last_uid<$4",

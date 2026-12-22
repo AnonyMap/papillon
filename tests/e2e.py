@@ -2105,6 +2105,36 @@ def main():
         eq(kind + " refuses another uploader's document", form.send("Attach", [own[0]["id"], foreign])[0], 400)
         eq(kind + " retains existing document", attachment(f'todocument("{foreign}")').send("Attach", [foreign])[0], 200)
         eq(kind + " can clear", form.send("Attach", [])[0], 200)
+    # Browsers list folders and groups a column at a time, with only what the person may see
+    assert sql("insert into pp_folder(id,name,parent,created_by) values ('b-root','Shelf',null,'dee'),('b-new','New','b-root','dee'),('b-old','Archive','b-root','dee'),('b-private','Elsewhere',null,'ben'),('b-secret','Secret','b-private','ben')")
+    memo = dee.upload("memo.txt", b"1"); assert sql(f"update pp_document set folder='b-old' where id='{memo}'")
+    def browser(kind, root, extra="", who=dee, start="null"):
+        folders = kind.startswith(("document", "folder"))
+        return Screen(who, kind="preview", expression=f"""a!localVariables(local!at: {start}, local!pick: null, {{
+            a!{kind}BrowserFieldColumns(label: "Look", {"rootFolder" if folders else "rootGroup"}: {root}, {"navigationValue" if folders else "pathValue"}: local!at,
+                {"navigationSaveInto" if folders else "pathSaveInto"}: local!at, selectionValue: local!pick, selectionSaveInto: local!pick{extra}),
+            a!textField(label: "Picked", value: if(isnull(local!pick), "nothing", tostring(local!pick)), readOnly: true)}})""")
+    columns = lambda s: [[n["label"] for n in l] for l in find(s.ui, labelled("Look"))["levels"]]
+    chosen = lambda s: find(s.ui, labelled("Picked"))["value"]
+    s = browser("document", 'tofolder("b-root")'); eq("a document browser lists folders by name", columns(s), [["Archive", "New"]])
+    eq("opening one shows what's in it", (s.send("Look", {"level": 0, "index": 0})[0], columns(s), chosen(s)), (200, [["Archive", "New"], ["memo"]], "nothing"))
+    eq("clicking a document selects it", (s.send("Look", {"level": 1, "index": 0})[0], chosen(s) != "nothing", find(s.ui, labelled("Look"))["levels"][1][0]["selected"]), (200, True, True))
+    eq("a click outside the columns is refused", s.send("Look", {"level": 7, "index": 0})[0], 400)
+    eq("it opens where navigationValue says", columns(browser("document", 'tofolder("b-root")', start='tofolder("b-old")')), [["Archive", "New"], ["memo"]])
+    eq("but not outside the root folder", columns(browser("document", 'tofolder("b-root")', start='tofolder("b-private")')), [["Archive", "New"]])
+    eq("someone without access sees nothing in it", columns(browser("document", 'tofolder("b-private")')), [[]])
+    s = browser("folder", 'tofolder("b-root")'); s.send("Look", {"level": 0, "index": 0}); eq("a folder browser opens and selects, without documents", (columns(s), chosen(s) != "nothing"), ([["Archive", "New"], []], True))
+    s = browser("documentAndFolder", 'tofolder("b-root")', ", readOnly: true"); eq("read-only still browses", (s.send("Look", {"level": 0, "index": 0})[0], columns(s), chosen(s)), (200, [["Archive", "New"], ["memo"]], "nothing"))
+    eq("but selects nothing", s.send("Look", {"level": 1, "index": 0})[0], 400)
+    users = f'togroup("{groups["EQ Users"]}")'
+    s = browser("user", users); at = [n["label"] for n in find(s.ui, labelled("Look"))["levels"][0]].index("Ana T")
+    eq("a user browser selects a member", (s.send("Look", {"level": 0, "index": at})[0], chosen(s)), (200, "ana"))
+    eq("and a second click clears it", (s.send("Look", {"level": 0, "index": at})[0], chosen(s)), (200, "nothing"))
+    check("a group browser can hide people", "Ana T" in str(columns(browser("group", users))) and "Ana T" not in str(columns(browser("group", users, ", hideUsers: true"))))
+    s = browser("group", users); at = columns(s)[0].index("Ana T"); eq("and never selects one", s.send("Look", {"level": 0, "index": at})[0], 400)
+    check("a path must follow the memberships", "isn't a member" in json.dumps(browser("userAndGroup", users, start='{touser("dee")}').r))
+    eq("no root shows only the label", find(browser("user", "null").ui, labelled("Look"))["levels"], [])
+    assert sql(f"update pp_document set folder=null where id='{memo}'; delete from pp_folder where id like 'b-%'")
     # a!submitUploadedFiles() files uploads without a submit button, and a document as target gets a new version
     assert sql("insert into pp_folder(id,name,parent,created_by) values ('f-submitted','Submitted',null,'admin')")
     place = lambda d: sql_one(f"select coalesce(folder,'none') from pp_document where id='{d}'")
@@ -4794,6 +4824,12 @@ def main():
     c, r = dee("PUT", path, {"version": dee("GET", path)[1]["version"], "lists": {"entities": []}}); assert c == 200, r
     c, r = dee("PUT", path, {"version": dee("GET", path)[1]["version"], "lists": {"entities": entity}})
     check("whoever's store made a table can add it back", c == 200, r)
+    # A store can't be pointed at a free name to wait for someone else's table there
+    c, wait = dee("POST", S + "objects", {"kind": "datatype", "name": "flt_later", "app": mine["uuid"], "fields": [{"name": "id", "type": "Integer", "key": True}]}); assert c == 200, wait
+    c, r = dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT Later", "app": mine["uuid"], "entities": [{"name": "later", "type": wait["uuid"]}]})
+    check("creating a data store makes its tables", c == 200 and sql_one("select to_regclass('appdata.flt_later')") != "", r)
+    c, r = dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT Nothing", "app": mine["uuid"], "entities": [{"name": "none", "type": "{urn:com:appian:types:FLT}Missing"}]})
+    check("and needs its data types to be there", c == 400 and "isn't here" in json.dumps(r), (c, r))
     # Changing one field of a row leaves the table's other required columns alone
     assert sql("alter table appdata.flt_car alter column plate set not null")
     one_field = Screen(dee, kind="preview", expression=f'a!buttonWidget(label: "Save", saveInto: a!writeToDataStoreEntity(dataStoreEntity: cons!FLT_DSE_cars, valueToStore: a!map(id: 1, seats: 9)))')

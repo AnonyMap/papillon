@@ -217,6 +217,10 @@ pub trait Host {
     fn organization(&self, user: &str, _all: bool) -> Result<(Vec<Value>, Vec<Value>)> {
         Ok((vec![Value::obj("user", user)], vec![]))
     }
+    /// What a folder or group holds that this person may see, with names, in display order. The flag says there was more.
+    fn browse(&self, _parent: &Value, _kinds: &[&str]) -> Result<(Vec<(Value, String)>, bool)> { Ok((vec![], false)) }
+    /// The folders from just below `root` down to `folder`, or None when it isn't inside.
+    fn folder_path(&self, _root: &Value, _folder: &Value) -> Result<Option<Vec<Value>>> { Ok(None) }
     fn user(&self) -> String { "system".into() }
     fn zone(&self) -> &str { "GMT" }
     fn now(&self) -> chrono::NaiveDateTime { chrono::Utc::now().naive_utc() }
@@ -260,6 +264,7 @@ pub const COMPONENTS: &[&str] = &[
     "gridLayout", "gridLayoutColumnConfig", "gridLayoutHeaderCell", "gridRowLayout", "gridField", "gridColumn", "gridTextColumn", "gridImageColumn", "gridSelection", "recordGridField", "listViewItem", "eventHistoryListField", "recordGridLayoutColumns", "gridLayoutColumn", "recordGrid_linkField", "recordGrid_textField",
     "areaChartField", "barChartField", "columnChartField", "lineChartField", "pieChartField", "scatterChartField", "chartSeries", "chartReferenceLine", "colorSchemeCustom", "barChartConfig", "columnChartConfig", "lineChartConfig", "pieChartConfig", "areaChartConfig",
     "pickerFieldCustom", "pickerFieldDocuments", "pickerFieldDocumentsAndFolders", "pickerFieldFolders", "pickerFieldGroups", "pickerFieldRecords", "pickerFieldUsers", "pickerFieldUsersAndGroups",
+    "documentBrowserFieldColumns", "folderBrowserFieldColumns", "documentAndFolderBrowserFieldColumns", "userBrowserFieldColumns", "groupBrowserFieldColumns", "userAndGroupBrowserFieldColumns",
     "eventHistoryList", "eventHistoryListField", "orgChartField", "hierarchyBrowserFieldColumns", "hierarchyBrowserFieldTree", "hierarchyBrowserFieldTreeNode", "hierarchyBrowserFieldColumnsNode", "validationMessage", "userFilterList", "recordFilterList", "recordFilterListOption", "recordFilterDateRange",
 ];
 
@@ -295,6 +300,18 @@ pub const BUILDERS: &[(&str, &[&str])] = &[
 ];
 
 /// Positional parameter order for components usually called without names.
+/// The browsers that list folders or groups themselves: whether of people, and the kinds of thing each can select.
+pub fn browses(component: &str) -> Option<(bool, &'static [&'static str])> {
+    Some(match component {
+        "documentBrowserFieldColumns" => (false, &["document"]),
+        "folderBrowserFieldColumns" => (false, &["folder"]),
+        "documentAndFolderBrowserFieldColumns" => (false, &["document", "folder"]),
+        "userBrowserFieldColumns" => (true, &["user"]),
+        "groupBrowserFieldColumns" => (true, &["group"]),
+        "userAndGroupBrowserFieldColumns" => (true, &["user", "group"]),
+        _ => return None,
+    })
+}
 fn positional(name: &str) -> &'static [&'static str] {
     match name {
         "recordfilterdaterange" => &["name", "field", "defaultFrom", "defaultTo", "isVisible"],
@@ -305,6 +322,10 @@ fn positional(name: &str) -> &'static [&'static str] {
         "hierarchybrowserfieldtree" => &["label", "labelPosition", "instructions", "helpTooltip", "pathValue", "pathSaveInto", "nodeConfigs", "nextLevelValues"],
         "hierarchybrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "firstColumnValues", "nodeConfigs", "pathValue", "pathSaveInto", "nextColumnValues", "selectionValue", "selectionSaveInto"],
         "eventhistorylist" | "eventhistorylistfield" => &["recordType", "identifier", "label", "labelPosition", "instructions", "showWhen", "recordIdentifier", "operations", "actors", "pagingInfo", "changedFields", "eventData"],
+        "documentbrowserfieldcolumns" | "documentandfolderbrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "rootFolder", "navigationValue", "navigationSaveInto", "selectionValue", "selectionSaveInto", "showWhen", "readOnly", "height", "accessibilityText"],
+        "folderbrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "rootFolder", "navigationValue", "navigationSaveInto", "selectionValue", "selectionSaveInto", "readOnly", "showWhen", "height", "accessibilityText"],
+        "userbrowserfieldcolumns" | "userandgroupbrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "rootGroup", "pathValue", "pathSaveInto", "selectionValue", "selectionSaveInto", "readOnly", "height", "accessibilityText", "showWhen"],
+        "groupbrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "rootGroup", "pathValue", "pathSaveInto", "selectionValue", "selectionSaveInto", "readOnly", "height", "hideUsers", "accessibilityText", "showWhen"],
         "orgchartfield" => &["label", "labelPosition", "instructions", "value", "saveInto", "showAllAncestors", "helpTooltip", "accessibilityText", "showWhen", "showTotalCounts"],
         "piechartfield" => &["label", "instructions", "series", "showDataLabels", "showTooltips", "showAsPercentage", "labelPosition", "helpTooltip", "accessibilityText", "showWhen", "colorScheme", "style", "seriesLabelStyle", "height", "data", "config"],
         "scatterchartfield" => &["data", "label", "instructions", "xAxisTitle", "yAxisTitle", "xAxisMin", "xAxisMax", "yAxisMin", "yAxisMax", "referenceLines", "showDataLabels", "showLegend", "showTooltips"],
@@ -350,7 +371,7 @@ fn positional(name: &str) -> &'static [&'static str] {
         _ => &["label"],
     }
 }
-const LAZY_ARGS: &[&str] = &["saveinto", "pathsaveinto", "selectionsaveinto", "onsuccess", "onerror", "recaptchasaveinto", "pagingsaveinto", "selectionvaluesaveinto"];
+const LAZY_ARGS: &[&str] = &["saveinto", "pathsaveinto", "navigationsaveinto", "selectionsaveinto", "onsuccess", "onerror", "recaptchasaveinto", "pagingsaveinto", "selectionvaluesaveinto"];
 
 /// Smart service functions that Appian has published under numbered names.
 const VERSIONED: &[&str] = &["startProcess", "writeRecords", "deleteRecords", "writeToDataStoreEntity", "writeToMultipleDataStoreEntities", "deleteFromDataStoreEntities", "queryEntity", "queryRecordType", "queryRecordByIdentifier"];
@@ -509,7 +530,7 @@ impl<'h> Ctx<'h> {
             _ => {
                 let n = i.int().ok_or_else(|| ExprError::new("An index must be a number or a field name"))?;
                 match v {
-                    Value::List(l) => l.get((n - 1).max(-1) as usize).filter(|_| n > 0).cloned().ok_or_else(|| ExprError::new(format!("There is no item {n}: the list has {}", l.len()))),
+                    Value::List(l) => usize::try_from(n).ok().and_then(|n| l.get(n.checked_sub(1)?)).cloned().ok_or_else(|| ExprError::new(format!("There is no item {n}: the list has {}", l.len()))),
                     Value::Null => Ok(Value::Null),
                     x if n == 1 => Ok(x.clone()),
                     _ => Err(ExprError::new(format!("There is no item {n}: this is a single value"))),
@@ -1075,6 +1096,7 @@ impl<'h> Ctx<'h> {
             f.insert("choiceLabels".into(), Value::list(labels));
             f.insert("choiceValues".into(), Value::list(values));
         }
+        if let Some((people, picks)) = browses(c) { self.browse(&mut f, people, picks)?; }
         if browser { self.hierarchy(&mut f, c.ends_with("Tree"), e.id, env)?; }
         if c == "fileUploadField" {
             // Validations see the files in the field as fv!files. File names are worked out as files arrive
@@ -1118,6 +1140,53 @@ impl<'h> Ctx<'h> {
         f.insert("#id".into(), Value::text(format!("{}:{}", env.0.path, e.id)));
         f.insert("#span".into(), Value::list(vec![Value::Int(e.span.0 as i64), Value::Int(e.span.1 as i64)]));
         Ok(Value::map(f))
+    }
+
+    /// Lists the open folders or groups a column at a time, with only what this person may see.
+    fn browse(&self, f: &mut Fields, people: bool, picks: &[&str]) -> Result<()> {
+        let items = |k: &str| f.get(k).map(Value::items).unwrap_or_default().into_iter().filter(|v| !v.is_empty()).collect::<Vec<_>>();
+        let id = |v: &Value| match v { Value::Obj(o) => o.id.to_string(), v => v.to_text() };
+        let same = |a: &Value, b: &Value| id(a).eq_ignore_ascii_case(&id(b));
+        let shown = |k: &str| f.get(k).is_some_and(Value::truthy);
+        let saves = |k: &str| matches!(f.get(k), Some(Value::Func(_)));
+        let Some(root) = items(if people { "rootGroup" } else { "rootFolder" }).into_iter().next() else {
+            f.insert("levels".into(), Value::list(vec![]));
+            return Ok(())
+        };
+        let path = if people { items("pathValue") } else {
+            match items("navigationValue").first() { Some(n) if !same(n, &root) => self.host.folder_path(&root, n)?.unwrap_or_default(), _ => vec![] }
+        };
+        let kinds: &[&str] = match (people, picks) { (true, _) if shown("hideUsers") => &["group"], (true, _) => &["group", "user"], (_, ["folder"]) => &["folder"], _ => &["folder", "document"] };
+        let selected = items("selectionValue");
+        let (moves, selects) = (saves(if people { "pathSaveInto" } else { "navigationSaveInto" }), saves("selectionSaveInto") && !shown("readOnly"));
+        let (mut levels, mut choices, mut parent) = (vec![], vec![], Some(root));
+        for depth in 0..=path.len() {
+            let Some(here) = parent.take() else { break };
+            let (found, more) = self.host.browse(&here, kinds)?;
+            let mut nodes = vec![];
+            for (v, label) in &found {
+                let kind = match v { Value::Obj(o) => o.kind.to_string(), _ => String::new() };
+                let (open, pick) = (path.get(depth).is_some_and(|p| same(p, v)), picks.contains(&kind.as_str()));
+                // The same person can be in several columns, so only the one on the path counts
+                let chosen = pick && (open || !people) && selected.iter().any(|s| same(s, v));
+                if open && kind != "user" { parent = Some(v.clone()) }
+                nodes.push(Value::map([
+                    ("label", Value::text(label)), ("kind", Value::text(&kind)), ("current", Value::Bool(open)), ("selected", Value::Bool(chosen)),
+                    ("opens", Value::Bool(moves && (matches!(kind.as_str(), "folder" | "group") || people && pick))), ("picks", Value::Bool(selects && pick)),
+                ].into_iter().map(|(k, v)| (k.to_string(), v)).collect()));
+            }
+            if let Some(p) = path.get(depth).filter(|p| people && !found.iter().any(|(v, _)| same(v, p))) {
+                // Past the end of a long list it may well be a member, so only a full list can say it isn't
+                if !more { return Err(ExprError::new(format!("{} isn't a member of the group before it in pathValue", id(p)))) }
+            }
+            if more { nodes.push(Value::map([("label".to_string(), Value::text(format!("Only the first {} are shown", found.len())))].into_iter().collect())) }
+            levels.push(Value::list(nodes));
+            choices.push(Value::list(found.into_iter().map(|(v, _)| v).collect()));
+        }
+        f.insert("path".into(), Value::list(path));
+        f.insert("levels".into(), Value::list(levels));
+        f.insert("#choices".into(), Value::list(choices));
+        Ok(())
     }
 
     /// Evaluate only the open levels. Keep the original choices server-side for saves.

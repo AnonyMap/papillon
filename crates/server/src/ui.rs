@@ -833,6 +833,25 @@ fn problems(v: &Value, group: &str, components: &J, out: &mut Vec<J>) {
         _ => {}
     }
 }
+/// What a click in a folder or group browser saves, in order: where it leads, then what it selects.
+fn picked(c: &Value, people: bool, v: &J) -> Result<Vec<(&'static str, Value)>> {
+    let depth = v["level"].as_u64().context("Choose a column")? as usize;
+    let i = v["index"].as_u64().context("Choose something in this browser")? as usize;
+    let at = |key: &str| c.field(key)?.items().get(depth)?.items().get(i).cloned();
+    let (choice, node) = at("#choices").zip(at("levels")).context("Choose something in this browser")?;
+    let mut out = vec![];
+    if on(&node, "opens") {
+        if people {
+            let mut path = c.field("path").map(Value::items).unwrap_or_default();
+            path.truncate(depth);
+            path.push(choice.clone());
+            out.push(("pathSaveInto", Value::list(path)));
+        } else { out.push(("navigationSaveInto", choice.clone())) }
+    }
+    if on(&node, "picks") { out.push(("selectionSaveInto", if people && on(&node, "selected") { Value::Null } else { choice })) }
+    if out.is_empty() { bail!("That can't be selected") }
+    Ok(out)
+}
 /// Reads a browser value as the component's type, refusing choices that weren't offered.
 fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> {
     let k = kind(c);
@@ -856,6 +875,7 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
         return ["ancestors", "reports"].iter().filter_map(|key| c.field(key)).flat_map(Value::items)
             .find(|p| matches!(p, Value::Obj(o) if v.as_str() == Some(&o.id))).context("Choose someone on this chart")
     }
+    if papillon_expr::eval::browses(&k).is_some() { bail!("Choose something in this browser") }
     if k.starts_with("hierarchyBrowserField") {
         let depth = v["level"].as_u64().context("Choose a level")? as usize;
         let i = v["index"].as_u64().context("Choose a node")? as usize;
@@ -882,6 +902,8 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
         }
     }
     if k == "styledTextEditorField" {
+        // Far more than any page of text needs. Pictures are left out, so they don't count towards sizeLimit
+        if v.as_str().is_some_and(|s| s.len() > 4 << 20) { bail!("This text is too long") }
         let html = crate::styled::clean(v.as_str().unwrap_or(""));
         if let Some(most) = c.field("sizeLimit").and_then(Value::int).filter(|n| *n > 0) {
             if html.chars().count() as i64 > most { bail!("This text is too long. With its formatting it may have {most} characters") }
@@ -1144,7 +1166,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         return Ok(result)
     }
     let c = find(&tree, s(ev, "id")).context("That control is no longer on the screen")?;
-    if on(&c, "disabled") || on(&c, "readOnly") { bail!("This control can't be changed") }
+    // A read-only browser can still be looked through; picked() leaves its selection alone
+    if on(&c, "disabled") || on(&c, "readOnly") && papillon_expr::eval::browses(&kind(&c)).is_none() { bail!("This control can't be changed") }
     if let Some(q) = ev["suggest"].as_str() {
         if !kind(&c).starts_with("pickerField") { bail!("This control has no suggestions") }
         let (choices, more) = h.rendering(|| crate::pick::suggest(h, &ctx, &scr.env, &c, q, &ev["page"]))?;
@@ -1220,7 +1243,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             else if !submit { untouched = unchanged(h, rt, &key, original)? }
         }
         if submit && once && spent { return crate::http::deny(409, SENT) }
-        let v = incoming(h, &ctx, &scr.env, &c, &ev["value"])?;
+        let browsed = papillon_expr::eval::browses(&kind(&c)).map(|(people, _)| picked(&c, people, &ev["value"])).transpose()?;
+        let v = if browsed.is_some() { Value::Null } else { incoming(h, &ctx, &scr.env, &c, &ev["value"])? };
         let target;
         let which = match kind(&c).as_str() {
             "pluginField" => {
@@ -1234,7 +1258,11 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         };
         // a!submitUploadedFiles() files what the screen's uploads hold, as the person saw them when they clicked
         h.uploads.replace(Some(uploads(&tree)));
-        let saves = c.field(which).map(|f| match f { Value::Func(f) => match &**f { Closure::Lazy(e, en) => ctx.exec_saves(e, en, &v), _ => Ok(()) }, _ => Ok(()) });
+        let save = |which: &str, v: &Value| c.field(which).map(|f| match f { Value::Func(f) => match &**f { Closure::Lazy(e, en) => ctx.exec_saves(e, en, v), _ => Ok(()) }, _ => Ok(()) });
+        let saves = match &browsed {
+            Some(l) => l.iter().map(|(which, v)| save(which, v)).collect::<Option<Result<(), _>>>(),
+            None => save(which, &v),
+        };
         h.uploads.replace(None);
         if let Some(r) = saves { r? }
         else if !submit && kind(&c) != "buttonWidget" && kind(&c) != "dynamicLink" { bail!("This control doesn't save anything") }

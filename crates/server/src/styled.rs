@@ -84,8 +84,8 @@ pub fn clean(html: &str) -> String {
         rest = &after[n + end..];
         if DROPPED.contains(&name.as_str()) {
             if !closing {
-                let lower = rest.to_ascii_lowercase();
-                rest = lower.find(&format!("</{name}")).map_or("", |n| &rest[n..]);
+                // Looks no further than the closing tag, so many small ones don't each read the whole text
+                rest = rest.as_bytes().windows(n + 2).position(|w| w.starts_with(b"</") && w[2..].eq_ignore_ascii_case(name.as_bytes())).map_or("", |n| &rest[n..]);
             }
             continue
         }
@@ -117,6 +117,13 @@ pub fn clean(html: &str) -> String {
 pub fn blank(html: &str) -> bool {
     let mut inside = false;
     !entity(&html.chars().filter(|c| { let show = !inside && *c != '<'; if *c == '<' { inside = true } else if *c == '>' { inside = false } show }).collect::<String>()).chars().any(|c| !c.is_whitespace())
+}
+
+#[test]
+fn many_dropped_tags_stay_quick() {
+    let start = std::time::Instant::now();
+    assert_eq!(clean(&"<svg></SVG>".repeat(200_000)), "");
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
 #[test]

@@ -419,6 +419,14 @@ Hierarchy browsers evaluate node configurations and child values with
 `fv!nodeValue`. Bind `pathValue` and `pathSaveInto` to the same variable to
 navigate. The columns browser also supports single selection.
 
+The document, folder, and document and folder browsers list a folder's contents, and the user, group, and user and
+group browsers a group's direct members, a column at a time. Folders and groups come first, then names in order. People
+see only the folders and documents they can already open. When a click changes both, the path or navigation folder saves
+before the selection. A second click on a selected person or group clears it, and `readOnly` still lets people look
+around. As in Appian, they don't work in portals, and a `pathValue` that skips a membership is an error. Papillon lists
+the first 500 entries of a folder or group and says when there are more. A `navigationValue` outside the root folder is
+ignored. Appian's documentation doesn't say what it does with one.
+
 ### Site navigation
 
 Use Add Page Group to organise pages. Each group can contain ten pages or groups.

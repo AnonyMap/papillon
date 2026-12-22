@@ -283,6 +283,15 @@ label.check { display: flex; gap: 8px; align-items: center; margin: 8px 0; } fie
 .qb-fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:2px 12px;max-height:180px;overflow:auto}
 .qb-code{background:var(--soft);border:1px solid var(--line);padding:8px;border-radius:var(--r);font-size:12px;white-space:pre;overflow:auto;max-height:220px}
 .qb .row input.short{width:90px;flex:none}
+.browse { display: flex; overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--card); }
+.browse ul { flex: 1 0 200px; max-width: 320px; margin: 0; padding: 4px; list-style: none; overflow-y: auto; }
+.browse ul + ul { border-left: 1px solid var(--line); }
+.browse li > * { display: flex; gap: 8px; align-items: center; width: 100%; padding: 7px 8px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: start; }
+.browse li > * > span { flex: 1; overflow-wrap: anywhere; }
+.browse li.muted { padding: 7px 8px; }
+.browse li > button { cursor: pointer; }
+.browse li > button:hover { background: var(--line); }
+.browse li > .on { background: var(--accent); color: var(--accent-ink); }
 .hierarchy { display: flex; flex-direction: column; overflow: auto; }
 .branch { display: flex; justify-content: safe center; gap: 8px; flex-wrap: wrap; position: relative; }
 .hierarchy:not(.across) .branch + .branch { padding-top: 18px; }

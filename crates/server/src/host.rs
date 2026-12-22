@@ -1070,6 +1070,13 @@ impl Host for PHost<'_> {
             .iter().map(|r| Value::obj("user", &r.get::<_, String>(0))).collect();
         Ok((path, reports))
     }
+    fn browse(&self, parent: &Value, kinds: &[&str]) -> R<(Vec<(Value, String)>, bool)> {
+        if self.in_portal.get() { return err("Folder and group browsers can't be used in a portal") }
+        crate::plugins::browse(self, &oid(parent), kinds).map_err(|e| ExprError::new(e.to_string()))
+    }
+    fn folder_path(&self, root: &Value, folder: &Value) -> R<Option<Vec<Value>>> {
+        crate::plugins::folder_path(self, &oid(root), &oid(folder)).map_err(|e| ExprError::new(e.to_string()))
+    }
     fn user(&self) -> String { self.user.username.clone() }
     fn query(&self, kind: &str, a: &Fields) -> R<QueryResult> {
         let query = || self.step(|| {
@@ -1343,7 +1350,7 @@ impl Host for PHost<'_> {
                         "name" | "" => Value::text(format!("{} Folder", o.name)), "id" => Value::text(&f), _ => Value::Null
                     }))
                 }
-                if let Some(o) = self.reg.get(&f).filter(|o| o.kind == "folder") { return Some(Ok(match prop.as_str() { "name" | "" => Value::text(&o.name), "id" => Value::text(&o.uuid), _ => Value::Null })) }
+                if let Some(o) = self.reg.get(&f).filter(|o| o.kind == "folder") { return Some(Ok(match prop.as_str() { "name" | "" => Value::text(&o.name), "id" => Value::text(&o.uuid), "parentfolder" => o.parent.as_deref().map_or(Value::Null, |p| Value::obj("folder", p)), _ => Value::Null })) }
                 self.c.borrow_mut().query_opt("select name,parent,created_by,created_at from pp_folder where id=$1", &[&f]).map_err(records::db).map(|r| r.map_or(Value::Null, |r| match prop.as_str() {
                     "name" | "" => Value::text(r.get::<_, String>(0)), "id" => Value::text(&f), "parentfolder" => r.get::<_, Option<String>>(1).map_or(Value::Null, |p| Value::obj("folder", &p)),
                     "creator" => Value::obj("user", r.get::<_, String>(2)), _ => Value::Null }))
@@ -1477,7 +1484,7 @@ impl Host for PHost<'_> {
             "readexcelsheet" | "readexcelsheetpaging" => crate::excel::read(self, a, name.ends_with("paging")).map_err(x),
             "document" => {
                 let d = id(&g(0));
-                if let Some(o) = self.reg.get(&d).filter(|o| o.kind == "document") { let (n, e) = (o.name.clone(), o.data["file"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("").to_string()); return Some(Ok(match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(e), "id" => Value::text(&o.uuid), "description" => Value::text(&o.description), _ => Value::text(n) })) }
+                if let Some(o) = self.reg.get(&d).filter(|o| o.kind == "document") { let (n, e) = (o.name.clone(), o.data["file"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("").to_string()); return Some(Ok(match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(e), "id" => Value::text(&o.uuid), "folder" | "folderid" => o.parent.as_deref().map_or(Value::Null, |p| Value::obj("folder", p)), "description" => Value::text(&o.description), _ => Value::text(n) })) }
                 if g(1).to_text().eq_ignore_ascii_case("description") {
                     return Some(crate::http::can_download(self, &d).map_err(x).and_then(|allowed| {
                         if !allowed { return Ok(Value::Null) }
@@ -1485,7 +1492,7 @@ impl Host for PHost<'_> {
                             .map(|row| row.map_or(Value::Null, |r| Value::text(r.get::<_, String>(0))))
                     }))
                 }
-                self.c.borrow_mut().query_opt("select name,ext,size from pp_document where id=$1 and (portal_screen is null or portal_screen=$3 or portal_screen=(select portal_screen from pp_process where id=$2))", &[&d, &self.pid.get(), &*self.portal_screen.borrow()]).map_err(records::db).map(|r| r.map_or(Value::Null, |r| match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(r.get::<_, String>(1)), "size" => Value::Int(r.get(2)), _ => Value::text(r.get::<_, String>(0)) }))
+                self.c.borrow_mut().query_opt("select name,ext,size,folder from pp_document where id=$1 and (portal_screen is null or portal_screen=$3 or portal_screen=(select portal_screen from pp_process where id=$2))", &[&d, &self.pid.get(), &*self.portal_screen.borrow()]).map_err(records::db).map(|r| r.map_or(Value::Null, |r| match g(1).to_text().to_lowercase().as_str() { "extension" => Value::text(r.get::<_, String>(1)), "size" => Value::Int(r.get(2)), "folder" | "folderid" => r.get::<_, Option<String>>(3).map_or(Value::Null, |p| Value::obj("folder", &p)), _ => Value::text(r.get::<_, String>(0)) }))
             }
             _ => return None,
         })

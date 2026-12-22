@@ -625,9 +625,13 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "urldecode" => Value::text(url_decode(&t(0))),
 
         "now" => Value::DateTime(ctx.host.now()), "today" => Value::Date(crate::zone::wall(ctx.host.now(), zone()?)?.date()),
-        "date" | "userdate" => NaiveDate::from_ymd_opt(int(0, 0) as i32, 1, 1).and_then(|d| add_months(d, int(1, 1) - 1)).map_or(Ok(Value::Null), |d| days_after(d, int(2, 1).saturating_sub(1)).map(Value::Date))?,
+        "date" | "userdate" => i32::try_from(int(0, 0)).ok().and_then(|y| NaiveDate::from_ymd_opt(y, 1, 1)).and_then(|d| add_months(d, int(1, 1).saturating_sub(1))).map_or(Ok(Value::Null), |d| days_after(d, int(2, 1).saturating_sub(1)).map(Value::Date))?,
         "datetime" | "userdatetime" => NaiveDate::from_ymd_opt(int(0, 0) as i32, int(1, 1) as u32, int(2, 1) as u32).and_then(|d| d.and_hms_opt(int(3, 0) as u32, int(4, 0) as u32, int(5, 0) as u32)).map_or(Value::Null, Value::DateTime),
-        "time" => ms_time(((int(0, 0) * 60 + int(1, 0)) * 60 + int(2, 0)) * 1000 + int(3, 0)),
+        "time" => {
+            // Each part wraps around the day by itself, so huge numbers can't overflow the sum
+            let day = |n: i64, unit: i64| n.rem_euclid(86_400_000 / unit) * unit;
+            ms_time(day(int(0, 0), 3_600_000) + day(int(1, 0), 60_000) + day(int(2, 0), 1000) + day(int(3, 0), 1))
+        }
         "day" => map1(&g(0), &|v| Ok(match v {
             Value::Interval(ms) => Value::Int(ms / crate::interval::DAY),
             _ => v.datetime().map_or(Value::Null, |d| Value::Int(d.day() as i64)),

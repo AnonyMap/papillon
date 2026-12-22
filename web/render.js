@@ -589,6 +589,18 @@ function hierarchy(v, cx) {
     })))));
 }
 
+/** The document, folder, user and group browsers: a column for each open folder or group. */
+const BROWSE = { folder: 'folder', document: 'file', group: 'users', user: 'user' };
+function browser(v, cx) {
+  const height = { SHORT: '12rem', TALL: '30rem' }[v.height] || '20rem';
+  return wrap(v, cx, list(v.levels).length > 0 && h('div', { class: 'browse', style: { height }, role: 'group', 'aria-label': text(v.label) || null }, v.levels.map((nodes, level) =>
+    h('ul', {}, nodes.length ? nodes.map((n, index) => {
+      const on = n.selected || n.current, inside = [n.kind && icon(BROWSE[n.kind]), h('span', {}, text(n.label)), n.selected && icon('check'), n.kind !== 'user' && n.kind !== 'document' && n.kind && icon('chevron-right')];
+      return h('li', {}, n.opens || n.picks ? h('button', { type: 'button', class: on ? 'on' : null, 'aria-pressed': n.picks ? String(!!n.selected) : null, 'aria-expanded': n.opens && n.kind !== 'user' ? String(!!n.current) : null, onclick: () => change(v, cx, { level, index }) }, inside)
+        : h('span', { class: 'entry' + (on ? ' on' : '') }, inside));
+    }) : h('li', { class: 'muted' }, 'Empty')))));
+}
+
 function chart(v, cx) {
   const kind = v['#t'].replace('ChartField', ''), num = x => +plain(x) || 0;
   const series = kind === 'pie' ? visibleItems(v.series) : visibleItems(v.series).map(s => ({ label: text(s.label), data: list(s.data).map(num), color: color(s.color), links: list(s.links) }));
@@ -943,6 +955,8 @@ function form(v, cx, steps, ...body) {
 
 const C = {
   scatterChartField: scatter, orgChartField: hierarchy, hierarchyBrowserFieldTree: hierarchy, hierarchyBrowserFieldColumns: hierarchy,
+  documentBrowserFieldColumns: browser, folderBrowserFieldColumns: browser, documentAndFolderBrowserFieldColumns: browser,
+  userBrowserFieldColumns: browser, groupBrowserFieldColumns: browser, userAndGroupBrowserFieldColumns: browser,
   sidebarTemplate: sidebar, headerTemplateSidebar: sidebar,
   formLayout: (v, cx) => form(v, cx, null, v.instructions && h('p', { class: 'help' }, text(v.instructions)), kids(v.contents, cx), notices(v, cx), render(v.buttons, cx)),
   pluginField, headerContentLayout: headerPage, headerTemplateFull: fullHeader, headerTemplateImage: fullHeader, webContentField: webContent,
