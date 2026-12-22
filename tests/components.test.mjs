@@ -56,3 +56,24 @@ test('grid, field and button settings use the matching property editors', () => 
   for (const setting of [grid.showSelectionCount, PARAMS.textField.showCharacterCount,
     PARAMS.paragraphField.showCharacterCount, PARAMS.buttonWidget.loadingIndicator]) assert.equal(setting, 'bool');
 });
+
+test('grid, chart, choice, tab and KPI properties write the expected arguments', () => {
+  for (const [name, key, value] of [
+    ['gridLayout', 'selectionDisabled', 'true'],
+    ['gridField', 'searchFields', 'local!fields'],
+    ['gridColumn', 'exportWhen', 'false'],
+    ['lineChartConfig', 'showIntervalsWithNoData', 'true'],
+    ['columnChartField', 'stacking', '"PERCENT_TO_TOTAL"'],
+    ['radioButtonField', 'choiceStyle', '"CARDS"'],
+    ['tabLayout', 'selectedTabSaveInto', 'local!active'],
+    ['recordLink', 'targetLocation', 'local!page'],
+    ['kpiField', 'trendColor', 'local!color'],
+  ]) {
+    const editor = PARAMS[name][key];
+    if (Array.isArray(editor)) assert.ok(editor.includes(JSON.parse(value)));
+    else assert.equal(editor, value.startsWith('local!') ? 'expr' : 'bool');
+    const src = 'a!' + name + '()';
+    const result = setArg(src, [0, src.length], key, value);
+    assert.equal(args(result, [0, result.length])[key], value);
+  }
+});

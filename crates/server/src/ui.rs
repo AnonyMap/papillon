@@ -717,6 +717,16 @@ fn view(h: &PHost, v: &Value, interactive: bool) -> Result<J> {
                 };
                 out.insert(k.clone(), field);
             }
+            if kind(v) == "recordLink" {
+                if let Some(page) = m.get("targetLocation").filter(|p| !p.is_empty() && !p.to_text().eq_ignore_ascii_case("SAME_PAGE")) {
+                    // Resolve the page with the same visibility checks as a!urlForRecord.
+                    let arg = |key: &str| m.get(key).cloned().unwrap_or(Value::Null);
+                    let args = [arg("recordType"), page.clone(), arg("identifier"), arg("dashboard")];
+                    let url = papillon_expr::Host::system(h, "a!urlforrecord", &args).and_then(Result::ok)
+                        .and_then(|v| v.items().first().map(Value::to_text));
+                    out.insert("targetPath".into(), json!(url.and_then(|s| s.find("/suite/").map(|i| s[i..].to_string()))));
+                }
+            }
             if kind(v) == "recordActionItem" { action_item(h, m, &mut out)?; }
             if kind(v) == "pickerFieldRecords" {
                 if let Ok(rt) = h.readable_record(m.get("recordType").unwrap_or(&Value::Null)) {
@@ -825,6 +835,10 @@ fn problems(v: &Value, group: &str, components: &J, out: &mut Vec<J>) {
                         None => (),
                     }
                 }
+                if matches!(kind(v).as_str(), "gridField" | "gridLayout") && on(v, "selectable") && on(v, "selectionRequired")
+                    && !on(v, "disabled") && !on(v, "selectionDisabled") && m.get("selectionValue").is_none_or(Value::is_empty) {
+                    say(m.get("selectionRequiredMessage").map(Value::to_text).filter(|s| !s.is_empty()).unwrap_or_else(|| "Select at least one row".into()));
+                }
                 if on(v, "required") && !on(v, "readOnly") && !on(v, "disabled") && m.contains_key("saveInto") && m.get("value").is_none_or(|x| x.is_empty()) { say(m.get("requiredMessage").map(|x| x.to_text()).filter(|x| !x.is_empty()).unwrap_or_else(|| format!("{} is required", m.get("label").map(|l| l.to_text()).filter(|l| !l.is_empty()).unwrap_or("This field".into())))) }
                 for x in m.get("validations").map(|x| x.items()).unwrap_or_default() { let t = x.field("message").cloned().unwrap_or(x).to_text(); if !t.is_empty() { say(t) } }
             }
@@ -870,6 +884,12 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
         }
         if !plain(v) || v.to_string().len()>65536 { bail!("Invalid component value") }
         return Ok(Value::from_json(v))
+    }
+    if k == "tabLayout" {
+        let tabs: Vec<_> = c.field("tabs").map(Value::items).unwrap_or_default().into_iter().filter(|t| !t.is_null()).collect();
+        let ids = tabs.iter().all(|t| t.field("id").is_some_and(|id| !id.is_empty()));
+        return tabs.iter().enumerate().map(|(i, t)| if ids { t.field("id").unwrap().clone() } else { Value::Int(i as i64 + 1) })
+            .find(|key| matches!(key, Value::Text(_) | Value::Int(_)) && key.to_json() == *v).context("Choose a visible tab")
     }
     if k == "orgChartField" {
         return ["ancestors", "reports"].iter().filter_map(|key| c.field(key)).flat_map(Value::items)
@@ -977,16 +997,37 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
         let l: Vec<Value> = ids.iter().map(|id| Value::obj("document", id)).collect();
         return Ok(if l.is_empty() { Value::Null } else if l.len() == 1 { l[0].clone() } else { Value::list(l) })
     }
-    if k == "gridField" { return grid_selection(c, v) }
+    if matches!(k.as_str(), "gridField" | "gridLayout") { return grid_selection(c, v) }
     Ok(c.field("value").cloned().unwrap_or(Value::Null))
 }
 
 fn grid_selection(c: &Value, v: &J) -> Result<Value> {
     // A selection is rows this grid showed, or rows already selected (on other pages), as plain keys
     if !c.field("selectable").is_some_and(Value::truthy) { bail!("This grid's rows can't be selected") }
+    if on(c, "selectionDisabled") { bail!("Grid selection is disabled") }
     let J::Array(keys) = v else { bail!("Send the selected rows as a list") };
     let max = c.field("maxSelections").and_then(Value::int).filter(|m| *m > 0);
     if max.is_some_and(|m| keys.len() as i64 > m) { bail!("Select at most {} rows", max.unwrap_or(0)) }
+    if kind(c) == "gridLayout" {
+        // Editable rows are all on this screen. Keep the key's type and forbid changes
+        // to a locked row in either direction, including a row selected on load.
+        let selected = c.field("selectionValue").map(Value::items).unwrap_or_default();
+        let rows = c.field("rows").map(Value::items).unwrap_or_default();
+        let mut offered = vec![];
+        for (i, row) in rows.iter().filter(|r| !r.is_null()).enumerate() {
+            let key = row.field("id").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Int(i as i64 + 1));
+            if on(row, "selectionDisabled") && keys.contains(&key.to_json()) != selected.contains(&key) {
+                bail!("Row selection is disabled")
+            }
+            offered.push(key.to_json());
+        }
+        for (i, key) in keys.iter().enumerate() {
+            if !matches!(key, J::String(_) | J::Number(_)) || !offered.contains(key) || keys[..i].contains(key) {
+                bail!("Select rows shown in this grid")
+            }
+        }
+        return Ok(Value::from_json(v))
+    }
     let from = c.field("startIndex").and_then(Value::int).unwrap_or(1);
     let ids = c.field("ids").map(Value::items).unwrap_or_default();
     let cells = c.field("rows").and_then(|r| r.field("cells")).map(Value::items).unwrap_or_default();
@@ -1004,6 +1045,25 @@ fn grid_selection(c: &Value, v: &J) -> Result<Value> {
         if !plain || !known.contains(&text) { bail!("Select rows shown in this grid") }
     }
     Ok(Value::from_json(v))
+}
+
+#[test]
+fn editable_selection_and_required_message() {
+    let mut grid = json!({"#t":"gridLayout","#id":"g","selectable":true,"selectionRequired":true,
+        "selectionRequiredMessage":"Pick one", "rows":[{"id":5},{"id":7,"selectionDisabled":true}]});
+    let value = Value::from_json(&grid);
+    let mut errors = vec![];
+    problems(&value, "", &J::Null, &mut errors);
+    assert_eq!(errors, [json!({"id":"g","message":"Pick one"})]);
+    assert!(grid_selection(&value, &json!([5])).is_ok());
+    assert!(grid_selection(&value, &json!([7])).is_err());
+    assert!(grid_selection(&value, &json!(["5"])).is_err());
+    assert!(grid_selection(&value, &json!([5,5])).is_err());
+    grid["selectionValue"] = json!([7]);
+    assert!(grid_selection(&Value::from_json(&grid), &json!([5])).is_err());
+    assert!(grid_selection(&Value::from_json(&grid), &json!([5,7])).is_ok());
+    grid["selectionDisabled"] = json!(true);
+    assert!(grid_selection(&Value::from_json(&grid), &json!([5])).is_err());
 }
 
 #[test]
@@ -1251,7 +1311,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
                 target = format!("#save:{}",s(ev,"parameter"));
                 target.as_str()
             }
-            "gridField" => "selectionSaveInto",
+            "tabLayout" => "selectedTabSaveInto",
+            "gridField" | "gridLayout" => "selectionSaveInto",
             "hierarchyBrowserFieldColumns" if ev["value"]["select"] == true => "selectionSaveInto",
             "hierarchyBrowserFieldColumns" | "hierarchyBrowserFieldTree" => "pathSaveInto",
             _ => "saveInto",

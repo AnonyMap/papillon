@@ -314,6 +314,13 @@ pub fn browses(component: &str) -> Option<(bool, &'static [&'static str])> {
 }
 fn positional(name: &str) -> &'static [&'static str] {
     match name {
+        "kpifield" => &["data", "primaryMeasure", "primaryText", "icon", "helpTooltip", "align", "accessibilityText", "tooltip", "showWhen", "secondaryMeasure", "trend", "trendFormat", "trendIcon", "trendColor", "secondaryText", "iconColor", "primaryTextColor", "primaryMeasureColor", "secondaryTextColor", "iconStyle", "template", "refreshAlways", "refreshInterval", "refreshOnReferencedVarChange", "refreshOnVarChange", "refreshAfter", "size", "primaryTextStyle", "loadDataAsync"],
+        "tablayout" => &["tabs", "showWhen", "marginAbove", "marginBelow", "highlightColor", "contentsPadding", "selectedTab", "selectedTabSaveInto"],
+        "tabitem" => &["label", "icon", "contents", "showWhen", "validations", "validationGroup", "loadBehavior", "id"],
+        "areachartconfig" | "linechartconfig" | "barchartconfig" | "columnchartconfig" => &["primaryGrouping", "secondaryGrouping", "measures", "sort", "dataLimit", "link", "showIntervalsWithNoData"],
+        "gridlayout" => &["label", "instructions", "headerCells", "columnConfigs", "rows", "validations", "validationGroup", "selectable", "selectionDisabled", "selectionRequired", "selectionValue", "selectionSaveInto", "addRowLink", "totalCount", "emptyGridMessage", "helpTooltip", "labelPosition", "showWhen", "shadeAlternateRows", "spacing", "height", "borderStyle", "selectionStyle", "rowHeader"],
+        "gridrowlayout" => &["contents", "id", "selectionDisabled", "showWhen"],
+        "recordlink" => &["label", "recordType", "identifier", "dashboard", "showWhen", "openLinkIn", "targetLocation"],
         "recordfilterdaterange" => &["name", "field", "defaultFrom", "defaultTo", "isVisible"],
         "recordfilterlist" => &["name", "options", "allowMultipleSelections", "isVisible", "defaultOption"],
         "recordfilterlistoption" => &["id", "name", "filter"],
@@ -836,7 +843,12 @@ impl<'h> Ctx<'h> {
                 m.insert("contents".into(), Value::map([("#t".to_string(), Value::text("columnsLayout")), ("columns".to_string(), cols)].into_iter().collect()));
                 Ok(Value::map(m))
             }
-            "a!gridcolumn" | "a!gridtextcolumn" | "a!gridimagecolumn" => self.timed("component", "gridColumn", || self.build("gridColumn", &["label", "sortField", "value"], args, env, &["value", "showwhen", "backgroundcolor", "data"])),
+            "a!gridcolumn" | "a!gridtextcolumn" | "a!gridimagecolumn" => self.timed("component", "gridColumn", || {
+                // Keep the older three-argument shorthand for a positional value.
+                let keys: &[&str] = if args.len() == 3 && args[2].name.is_none() { &["label", "sortField", "value"] }
+                    else { &["label", "sortField", "helpTooltip", "value", "showWhen", "align", "width", "backgroundColor", "accessibilityText", "exportWhen"] };
+                self.build("gridColumn", keys, args, env, &["value", "showwhen", "backgroundcolor", "data"])
+            }),
             "a!executestoredprocedureforquery" | "a!executestoredprocedureonsave" => {
                 let save = n.ends_with("onsave");
                 if save && !self.saving.get() { return Err(ExprError::new("Execute the procedure in saveInto")) }
@@ -1075,6 +1087,8 @@ impl<'h> Ctx<'h> {
             }
         }
         let lazy: &[&str] = if browser { &["showwhen", "nodeconfigs", "nextlevelvalues", "nextcolumnvalues"] } else if c.ends_with("ChartConfig") { &["showwhen", "link"] }
+            else if c == "kpiField" { &["showwhen", "trend", "trendformat", "trendicon", "trendcolor", "tooltip", "secondarytext"] }
+            else if c == "tabLayout" { &["showwhen", "selectedtabsaveinto"] }
             else if c == "gridField" { &["showwhen", "disablerowselectionwhen"] }
             else if c == "fileUploadField" { &["showwhen", "validations", "filenames"] } else { &["showwhen"] };
         let v = self.build(c, keys, args, env, lazy)?;
@@ -1171,6 +1185,7 @@ impl<'h> Ctx<'h> {
             f.insert("ancestors".into(), Value::list(path));
             f.insert("reports".into(), Value::list(reports));
         }
+        if c == "kpiField" { self.kpi(&mut f, env)?; }
         if c == "scatterChartField" && f.contains_key("xAxisMeasure") {
             let mut cfg = f.clone();
             cfg.insert("measures".into(), Value::list(["xAxisMeasure", "yAxisMeasure"].iter().filter_map(|k| f.get(*k).cloned()).collect()));
@@ -1271,6 +1286,75 @@ impl<'h> Ctx<'h> {
         Ok(())
     }
 
+    // A KPI is an ungrouped chart. Keep raw measures for calculations and formatting.
+    fn kpi(&self, f: &mut Fields, env: &Env) -> Result<()> {
+        let data = f.shift_remove("data").unwrap_or(Value::Null);
+        let mut measures = vec![];
+        let format = f.get("primaryMeasure").and_then(|m| m.field("formatValue")).cloned();
+        for key in ["primaryMeasure", "secondaryMeasure"] {
+            if let Some(mut m) = f.get(key).and_then(Value::fields).cloned() {
+                m.insert("alias".into(), Value::text(key));
+                measures.push(Value::map(m));
+            }
+        }
+        let count = !data.is_null() && f.get("primaryMeasure").is_none_or(Value::is_null);
+        if count || !measures.is_empty() {
+            let mut q: Fields = match data {
+                Value::Obj(_) => [("recordType".into(), data)].into_iter().collect(),
+                d => d.fields().cloned().ok_or_else(|| ExprError::new("Choose a record type for the KPI measures"))?,
+            };
+            q.insert("pagingInfo".into(), Value::from_json(&json!({"startIndex":1,"batchSize":1})));
+            if count {
+                q.insert("fetchTotalCount".into(), Value::Bool(true));
+                let result = self.timed("query", "a!queryrecordtype", || self.host.query("queryrecordtype", &q))?;
+                f.insert("primaryMeasure".into(), Value::Int(result.total));
+            }
+            if !measures.is_empty() {
+                q.insert("fields".into(), Value::map([("#t".into(), Value::text("aggregationFields")),
+                    ("measures".into(), Value::list(measures))].into_iter().collect()));
+                let result = self.timed("query", "a!queryrecordtype", || self.host.query("queryrecordtype", &q))?;
+                for key in ["primaryMeasure", "secondaryMeasure"] {
+                    if f.get(key).is_some_and(|v| v.fields().is_some()) {
+                        f.insert(key.into(), result.rows.first().and_then(|r| r.field(key)).cloned().unwrap_or(Value::Null));
+                    }
+                }
+            }
+        }
+        let primary = f.get("primaryMeasure").or(f.get("value")).cloned().unwrap_or(Value::Null);
+        let secondary = f.get("secondaryMeasure").cloned().unwrap_or(Value::Null);
+        let resolve = |v: &Value, value: &Value| -> Result<Value> {
+            if let Value::Func(c) = v {
+                if let Closure::Lazy(x, en) = &**c {
+                    let inner = en.child(&env.0.path);
+                    inner.set("fv", "primaryMeasure", primary.clone());
+                    inner.set("fv", "secondaryMeasure", secondary.clone());
+                    inner.set("fv", "value", value.clone());
+                    return self.eval(x, &inner)
+                }
+            }
+            Ok(v.clone())
+        };
+        if let Some(fmt) = format { f.insert("primaryDisplay".into(), resolve(&fmt, &primary)?); }
+        for key in ["tooltip", "secondaryText"] {
+            if let Some(v) = f.shift_remove(key) { f.insert(key.into(), resolve(&v, &primary)?); }
+        }
+        let trend = f.shift_remove("trend");
+        let styling = ["trendFormat", "trendColor", "trendIcon"].map(|key| (key, f.shift_remove(key)));
+        if let Some((a, b)) = primary.num().zip(secondary.num()) {
+            let trend = trend.map(|v| resolve(&v, &primary)).transpose()?.unwrap_or(Value::Null).to_text().to_uppercase();
+            if trend == "NONE" { return Ok(()) }
+            let percent = trend == "PERCENTAGE" || (matches!(trend.as_str(), "" | "AUTO") && b != 0.);
+            if percent && b == 0. { return Ok(()) }
+            let delta = Value::Dec(if percent { (a - b) / b.abs() * 100. } else { a - b });
+            f.insert("trendValue".into(), delta.clone());
+            f.insert("trendPercent".into(), Value::Bool(percent));
+            for (key, setting) in styling {
+                if let Some(v) = setting { f.insert(key.into(), resolve(&v, &delta)?); }
+            }
+        }
+        Ok(())
+    }
+
     /// Turns a chart's record data and configuration into plain categories and series.
     fn chart(&self, pie: bool, f: &mut Fields, env: &Env) -> Result<()> {
         let (data, cfg) = (f.shift_remove("data").unwrap_or(Value::Null), f.shift_remove("config").unwrap_or(Value::Null));
@@ -1326,10 +1410,26 @@ impl<'h> Ctx<'h> {
             f.insert("data".into(), Value::list(points));
             return Ok(())
         }
-        let distinct = |k: &str| { let mut v: Vec<Value> = vec![]; for r in &rows { let x = r.field(k).cloned().unwrap_or(Value::Null); if !v.iter().any(|y| y.to_text() == x.to_text()) { v.push(x) } } v };
+        let distinct = |k: &str| {
+            let mut seen = BTreeSet::new();
+            rows.iter().map(|r| r.field(k).cloned().unwrap_or(Value::Null))
+                .filter(|v| seen.insert(v.to_text())).collect::<Vec<_>>()
+        };
         let mut cats = distinct("g0");
+        let interval = groups[0].field("interval").map(Value::to_text).unwrap_or_default().to_uppercase();
+        let fill = !pie && cfg.field("showIntervalsWithNoData").is_some_and(Value::truthy) && !interval.is_empty();
+        if fill { fill_intervals(&mut cats, &interval)?; }
         if pie { cats.truncate(cfg.field("dataLimit").and_then(Value::int).unwrap_or(100).clamp(1, 5000) as usize); }
-        let at = |g: &Value, s: Option<&Value>, m: usize| rows.iter().find(|r| r.field("g0").is_some_and(|x| x.to_text() == g.to_text()) && s.is_none_or(|s| r.field("g1").is_some_and(|x| x.to_text() == s.to_text()))).and_then(|r| r.field(&format!("m{m}")).cloned()).filter(|v| !v.is_null()).unwrap_or(Value::Int(0));
+        // Empty calendar intervals can greatly outnumber the rows. Index once for all series and links.
+        let split = !pie && groups.len() > 1;
+        let mut points = HashMap::new();
+        for row in &rows {
+            let group = row.field("g0").map(Value::to_text).unwrap_or_default();
+            let sub = if split { row.field("g1").map(Value::to_text) } else { None };
+            points.entry((group, sub)).or_insert(row);
+        }
+        let at = |g: &Value, s: Option<&Value>, m: usize| points.get(&(g.to_text(), s.map(Value::to_text)))
+            .and_then(|r| r.field(&format!("m{m}")).cloned()).unwrap_or(if fill { Value::Null } else { Value::Int(0) });
         // A link on the config runs for the point someone chooses, which it reads from fv!selection by alias.
         // Every point gets its own link, up to a limit that keeps large charts quick to open
         let link = match cfg.field("link") { Some(Value::Func(c)) => match &**c { Closure::Lazy(x, en) => Some((x.clone(), en.clone())), _ => None }, _ => None }
@@ -1338,6 +1438,7 @@ impl<'h> Ctx<'h> {
             let Some((x, en)) = &link else { return Ok(Value::Null) };
             let mut out = vec![];
             for (g, s, m) in picks {
+                if fill && at(g, s, m.unwrap_or(0)).is_null() { out.push(Value::Null); continue }
                 let mut sel = Fields::new();
                 for (of, v) in groups.iter().zip([Some(g), s]) { if let (Some(a), Some(v)) = (of.field("alias").filter(|a| !a.is_null()), v) { sel.insert(a.to_text(), v.clone()); } }
                 for (i, of) in measures.iter().enumerate().filter(|(i, _)| m.is_none_or(|m| m == *i)) { if let Some(a) = of.field("alias").filter(|a| !a.is_null()) { sel.insert(a.to_text(), at(g, s, i)); } }
@@ -1382,7 +1483,18 @@ impl<'h> Ctx<'h> {
             p.insert("batchSize".into(), Value::Int(page_size));
             if !sorts.is_empty() { p.insert("sort".into(), if sorts.len() == 1 { sorts.remove(0) } else { Value::list(sorts) }); }
             q.insert("pagingInfo".into(), Value::map(p));
-            if let Some(s) = saved("search") { q.insert("searchText".into(), s); }
+            if let Some(s) = saved("search").filter(|s| !s.to_text().trim().is_empty()) {
+                if let Some(fields) = f.get("searchFields").filter(|v| !v.is_empty() && f.get("showSearchBox").is_some_and(Value::truthy)) {
+                    let filters = fields.items().into_iter().map(|field| Value::map([
+                        ("#t".into(), Value::text("queryFilter")), ("field".into(), field),
+                        ("operator".into(), Value::text("includes")), ("value".into(), Value::text(s.to_text().trim()))
+                    ].into_iter().collect())).collect();
+                    let mut all = q.shift_remove("filters").map(|v| v.items()).unwrap_or_default();
+                    all.push(Value::map([("#t".into(), Value::text("queryLogicalExpression")),
+                        ("operator".into(), Value::text("OR")), ("filters".into(), Value::list(filters))].into_iter().collect()));
+                    q.insert("filters".into(), Value::list(all));
+                } else { q.insert("searchText".into(), s); }
+            }
             // User filters: the choices people made narrow the query
             let wanted = f.shift_remove("userFilters").unwrap_or(Value::Null);
             if !wanted.is_empty() {
@@ -1480,7 +1592,9 @@ impl<'h> Ctx<'h> {
         let mut cells: Vec<Vec<Value>> = vec![vec![]; r.rows.len()];
         for col in &cols {
             let Some(cf) = col.fields() else { continue };
-            if let Some(Value::Func(c)) = cf.get("showWhen") { if let Closure::Lazy(x, en) = &**c { if !self.eval(x, en)?.truthy() { continue; } } }
+            if let Some(export) = cf.get("exportWhen").filter(|v| !v.is_null() && self.ui.borrow().recheck_queries) {
+                if !export.truthy() { continue }
+            } else if let Some(Value::Func(c)) = cf.get("showWhen") { if let Closure::Lazy(x, en) = &**c { if !self.eval(x, en)?.truthy() { continue; } } }
             let mut h = cf.clone();
             let val = h.shift_remove("value");
             h.shift_remove("showWhen");
@@ -1711,6 +1825,35 @@ impl<'h> Ctx<'h> {
 }
 
 fn lit(v: Value) -> Arc<Expr> { Arc::new(Expr { kind: ExprKind::Lit(v), span: (0, 0), id: 0 }) }
+// Use the same group keys as the record query, before formatting labels or links.
+fn fill_intervals(cats: &mut Vec<Value>, interval: &str) -> Result<()> {
+    if cats.len() < 2 { return Ok(()) }
+    let month = matches!(interval, "MONTH" | "MONTH_DATE" | "MONTH_TEXT" | "MONTH_SHORT_TEXT");
+    let day = matches!(interval, "DATE" | "DATE_SHORT_TEXT");
+    if !month && !day && !matches!(interval, "YEAR" | "MONTH_OF_YEAR") { return Ok(()) }
+    let null = cats.iter().any(Value::is_null);
+    cats.retain(|v| !v.is_null());
+    cats.sort_by(crate::value::order);
+    if let (Some(first), Some(last)) = (cats.first(), cats.last()) {
+        let mut key = first.clone();
+        let mut filled = vec![];
+        while crate::value::order(&key, last).is_lt() {
+            if filled.len() >= 4999 { return Err(ExprError::new("Choose a shorter chart range or a larger interval")) }
+            filled.push(key.clone());
+            let next = if month {
+                chrono::NaiveDate::parse_from_str(&format!("{}-01", key.to_text()), "%Y-%m-%d").ok()
+                    .and_then(|d| d.checked_add_months(chrono::Months::new(1))).map(|d| Value::text(d.format("%Y-%m").to_string()))
+            } else if day { key.date().and_then(|d| d.succ_opt()).map(Value::Date) }
+            else { key.int().and_then(|n| n.checked_add(1)).map(Value::Int) };
+            key = next.ok_or_else(|| ExprError::new("Invalid chart interval"))?;
+        }
+        filled.push(last.clone());
+        *cats = filled;
+    }
+    if null { cats.push(Value::Null); }
+    Ok(())
+}
+
 fn wrap(cells: Vec<Value>) -> Value {
     // Lists flatten, so each cell travels as its own entry of a map
     Value::map(cells.into_iter().enumerate().map(|(i, c)| (i.to_string(), c)).collect())
@@ -1883,6 +2026,44 @@ mod grid_tests {
             // Echo the predicates as rows so the test can inspect what reached the query.
             let rows = q.get("filters").map(Value::items).unwrap_or_default();
             Ok(QueryResult { total: rows.len() as i64, rows, columns: vec![], ids: vec![], start: 1, batch: 10, sort: Value::Null })
+        }
+    }
+
+    #[test]
+    fn kpi_uses_raw_values_for_trend_expressions() {
+        let ctx = Ctx::new(&NullHost);
+        let kpi = ctx.run(r#"a!kpiField(primaryMeasure:15,secondaryMeasure:12,trend:"PERCENTAGE",
+            trendFormat:fv!value & " points", trendColor:if(fv!primaryMeasure>fv!secondaryMeasure,"POSITIVE","NEGATIVE"))"#, &Env::root()).unwrap();
+        assert_eq!(kpi.field("trendValue").unwrap().num(), Some(25.));
+        assert_eq!(kpi.field("trendFormat").unwrap().to_text(), "25 points");
+        assert_eq!(kpi.field("trendColor").unwrap().to_text(), "POSITIVE");
+        let zero = ctx.run(r#"a!kpiField(primaryMeasure:1,secondaryMeasure:0,trend:"PERCENTAGE")"#, &Env::root()).unwrap();
+        assert!(zero.field("trendValue").is_none());
+        let auto = ctx.run("a!kpiField(primaryMeasure:7,secondaryMeasure:0)", &Env::root()).unwrap();
+        assert_eq!(auto.field("trendValue").unwrap().num(), Some(7.));
+        assert!(!auto.field("trendPercent").unwrap().truthy());
+        let hidden = ctx.run(r#"a!kpiField(primaryMeasure:7,secondaryMeasure:3,trend:"NONE",trendIcon:1/0)"#, &Env::root()).unwrap();
+        assert!(hidden.field("trendValue").is_none() && hidden.field("trendIcon").is_none());
+    }
+
+    #[test]
+    fn chart_fills_calendar_gaps_before_formatting() {
+        let mut cats = vec![Value::text("2026-02"), Value::text("2025-12")];
+        fill_intervals(&mut cats, "MONTH_SHORT_TEXT").unwrap();
+        assert_eq!(cats.iter().map(Value::to_text).collect::<Vec<_>>(), ["2025-12","2026-01","2026-02"]);
+        assert!(fill_intervals(&mut vec![Value::Int(1), Value::Int(9000)], "YEAR").is_err());
+    }
+
+    #[test]
+    fn grid_export_visibility_overrides_display() {
+        let ctx = Ctx::new(&NullHost);
+        let expr = "a!gridField(data:{1},columns:{a!gridColumn(value:1,exportWhen:false),a!gridColumn(value:2,showWhen:false,exportWhen:true),a!gridColumn(value:3,showWhen:false)})";
+        for download in [false, true] {
+            ctx.ui.borrow_mut().recheck_queries = download;
+            let grid = ctx.run(expr, &Env::root()).unwrap();
+            let row = grid.field("rows").unwrap().field("cells").unwrap().items();
+            assert_eq!(grid.field("columns").unwrap().items().len(), 1);
+            assert_eq!(row[0].field("v").unwrap().field("0").unwrap().int(), Some(if download { 2 } else { 1 }));
         }
     }
 

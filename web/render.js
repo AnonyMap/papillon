@@ -225,21 +225,25 @@ function dropdown(v, cx) {
   const e = h('select', { disabled: v.disabled, onchange: () => change(v, cx, choice(v, e.value ? +e.value : null)) }, h('option', { value: '' }, text(v.placeholder || v.placeholderLabel) || 'Choose…'), c.map(x => h('option', { value: x.i, selected: x.on }, x.l)));
   return choiceField(v, cx, e, c);
 }
+function choiceClasses(v) {
+  const cards = v.choiceStyle === 'CARDS', end = v.choicePosition ? v.choicePosition === 'END' : cards;
+  return (cards ? ' choice-cards' : '') + (end ? ' choice-end' : '');
+}
 function boxes(v, cx) {
   const c = choices(v);
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
-  const box = h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'checkbox', checked: x.on, disabled: v.disabled, value: x.i, onchange: () => change(v, cx, [...box.querySelectorAll('input:checked')].map(i => choice(v, +i.value))) }), x.l)));
+  const box = h('div', { class: 'opts' + choiceClasses(v) + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'checkbox', checked: x.on, disabled: v.disabled, value: x.i, onchange: () => change(v, cx, [...box.querySelectorAll('input:checked')].map(i => choice(v, +i.value))) }), x.l)));
   return choiceField(v, cx, box, c, 'group');
 }
 function radio(v, cx) {
   const c = choices(v), name = uid();
   if (v.readOnly) return readonly(v, cx, c.filter(x => x.on).map(x => x.l).join(', '));
-  return wrap(v, cx, h('div', { class: 'opts' + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'radio', name, checked: x.on, disabled: v.disabled, onchange: () => change(v, cx, choice(v, x.i)) }), x.l))), { group: 'radiogroup' });
+  return wrap(v, cx, h('div', { class: 'opts' + choiceClasses(v) + (v.choiceLayout === 'COMPACT' ? ' row' : '') }, c.map(x => h('label', {}, h('input', { type: 'radio', name, checked: x.on, disabled: v.disabled, onchange: () => change(v, cx, choice(v, x.i)) }), x.l))), { group: 'radiogroup' });
 }
 function toggle(v, cx) {
   if (v.readOnly) return readonly(v, cx, text(!!v.value));
   const e = h('input', { type: 'checkbox', class: v['#t'] === 'toggleField' ? 'switch' : '', checked: v.value === true, disabled: v.disabled, onchange: () => change(v, cx, e.checked) });
-  return wrap({ ...v, label: v.label }, cx, h('label', { class: 'one' }, e, text(v.choiceLabel)));
+  return wrap({ ...v, label: v.label }, cx, h('label', { class: 'one' + choiceClasses(v) }, e, text(v.choiceLabel)));
 }
 function upload(v, cx) {
   const cur = list(v.value);
@@ -354,7 +358,10 @@ function anchor(v, cx, ...content) {
       const id = String(v.entry?.id ?? plain(v.entry)), path = '/suite/news?entry=' + id;
       return /^[1-9]\d*$/.test(id) ? nav(path, () => cx.go.to(path)) : h('span', {}, content);
     }
-    case 'recordLink': { const id = plain(v.identifier), p = cx.go.recordPath(v.recordType?.id, id, v.dashboard); return nav(p, () => cx.go.to(p)); }
+    case 'recordLink': {
+      const p = 'targetPath' in v ? v.targetPath : cx.go?.recordPath?.(v.recordType?.id, plain(v.identifier), v.dashboard);
+      return p && (!('targetPath' in v) || typeof p === 'string' && p.startsWith('/suite/')) ? nav(p, () => cx.go.to(p)) : h('span', {}, content);
+    }
     case 'userRecordLink': {
       const user = v.user?.id ?? plain(v.user);
       if (!user || !cx.go?.recordPath) return h('span', {}, content);
@@ -443,7 +450,7 @@ function actions(v, cx) {
   const buttons = items.map(a => {
     const label = text(a.label || a.action?.label) || 'Run action';
     return h('button', { type: 'button', disabled: a.disabled || !a.action, class: menu || v.style === 'LINKS' ? 'linkish' : v.style === 'CARDS' ? 'btn wide' : 'btn',
-      'aria-label': label, title: label, onclick: () => cx.send(a['#id'], {}) },
+      'aria-label': label, title: label, onclick: () => cx.send(a['#id'], {}, false, v.openActionsIn) },
     v.display !== 'LABEL' && icon('bolt'), v.display !== 'ICON' && label);
   });
   const row = h('div', { class: 'btn-row', style: { justifyContent: align(v.align) } }, buttons);
@@ -469,6 +476,9 @@ export function downloads(url, onclick) {
   return [['csv', 'CSV'], ['xlsx', 'Excel']].map(([format, label]) =>
     h('a', { class: 'btn', download: onclick ? 'Grid.' + format : '', onclick, href: url + '&format=' + format }, icon('download'), 'Export ' + label));
 }
+function gridCell(v, i, content, style) {
+  return i + 1 === v.rowHeader ? h('th', { scope: 'row', style }, content) : h('td', { style }, content);
+}
 function grid(v, cx) {
   const cols = list(v.columns), cells = v.rows?.cells || [], id = v['#id'], size = v.batch > 0 ? v.batch : cells.length, from = v.startIndex || 1, total = v.totalCount ?? cells.length;
   const sort = list(v.sort)[0], op = g => cx.send(id, { grid: g });
@@ -484,7 +494,7 @@ function grid(v, cx) {
   };
   const height = { SHORT: '12rem', MEDIUM: '20rem', TALL: '30rem', EXTRA_SHORT: '8rem', EXTRA_TALL: '40rem' }[v.height];
   const count = v.selectable && v.showSelectionCount && h('span', { class: 'muted', role: 'status' }, picked.length + ' selected');
-  const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: picked.some(p => same(p, k)), disabled: !!v.disabledRows?.[n], onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return h('td', { style: { ...al(c), background: bg || null, color: bg ? on(bg) : null } }, render(cell ? x.value : x, cx)); })); });
+  const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: picked.some(p => same(p, k)), disabled: !!v.disabledRows?.[n], onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return gridCell(v, i, render(cell ? x.value : x, cx), { ...al(c), background: bg || null, color: bg ? on(bg) : null }); })); });
   // Enter can fire both change and submit before the grid redraws.
   let lastSearch = v.search || '';
   const searchFor = term => { if (term !== lastSearch) { lastSearch = term; op({ search: term }); } };
@@ -503,16 +513,24 @@ function grid(v, cx) {
     if (!f.multiple) return select([['', `${name}: All`], ...opts.map(o => [o.id, text(o.label)])], sel[0] || '', { 'aria-label': name, class: sel.length ? 'on' : '', onchange: e => choose(f.id, e.target.value ? [e.target.value] : []) });
     return h('details', { class: 'uf' + (sel.length ? ' on' : '') }, h('summary', {}, sel.length ? `${name} (${sel.length})` : name), h('div', { class: 'uf-pop' }, opts.length ? opts.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: sel.includes(o.id), onchange: e => choose(f.id, e.target.checked ? [...(current()[f.id] ?? []), o.id] : (current()[f.id] ?? []).filter(x => x !== o.id)) }), text(o.label))) : h('p', { class: 'muted' }, 'No choices'), sel.length > 0 && h('button', { type: 'button', class: 'linkish', onclick: () => choose(f.id, []) }, 'Clear')));
   }), fl.some(set) && h('button', { type: 'button', class: 'linkish', onclick: () => op({ filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
-  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), v.recordActions && actions({ actions: v.recordActions }, cx), search, refresh, download, count), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
-    h('div', { style: { height }, class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label)); }))),
+  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), v.recordActions && actions({ actions: v.recordActions, openActionsIn: v.openActionsIn }, cx), search, refresh, download, count), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
+    h('div', { style: { height }, class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: v.shadeAlternateRows ? 'table shaded' : 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label), helpTip(c)); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
-    total > size && h('div', { class: 'pager' }, `${from}–${Math.min(from + size - 1, total)} of ${total}`, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right'))));
+    notices(v, cx), total > size && h('div', { class: 'pager' }, `${from}–${Math.min(from + size - 1, total)} of ${total}`, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right'))));
 }
 function gridLayout(v, cx) {
   const heads = list(v.headerCells);
   const cell = (c, i) => c && typeof c === 'object' && c['#t'] ? { label: text(heads[i]?.label), ...c, labelPosition: 'COLLAPSED' } : c;
-  const rows = list(v.rows).map(r => h('tr', {}, list(r?.contents).map((c, i) => h('td', {}, render(cell(c, i), cx)))));
-  const t = h('table', { class: 'table edit' }, h('thead', {}, h('tr', {}, heads.map(x => h('th', { scope: 'col' }, text(x.label))))), h('tbody', {}, rows));
+  const id = v['#id'], selection = () => cx.picks?.get(id) ?? list(v.selectionValue);
+  const rows = visibleItems(v.rows).map((r, n) => {
+    const key = r.id ?? n + 1;
+    const pick = v.selectable && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row ' + (n + 1),
+      checked: selection().some(k => same(k, key)), disabled: v.disabled || v.selectionDisabled || r.selectionDisabled,
+      onchange: e => cx.send(id, { value: e.target.checked ? [...selection(), key] : selection().filter(k => !same(k, key)) }, true) }));
+    return h('tr', {}, pick, list(r.contents).map((c, i) => gridCell(v, i, render(cell(c, i), cx))));
+  });
+  const t = h('table', { class: 'table edit' + (v.shadeAlternateRows !== false ? ' shaded' : '') }, h('thead', {}, h('tr', {},
+    v.selectable && h('th', { scope: 'col' }, h('span', { class: 'sr' }, 'Select')), heads.map(x => h('th', { scope: 'col' }, text(x.label))))), h('tbody', {}, rows));
   return wrap(v, cx, h('div', {}, h('div', { class: 'scroll' }, t), v.addRowLink && h('p', {}, anchor(v.addRowLink, cx, icon('plus'), ' ', text(v.addRowLink.label)))), { group: 'group' });
 }
 function scatter(v, cx) {
@@ -601,13 +619,41 @@ function browser(v, cx) {
     }) : h('li', { class: 'muted' }, 'Empty')))));
 }
 
+function kpiNumber(raw, format, percent = false) {
+  const amount = plain(raw);
+  if (typeof amount !== 'number') return text(raw);
+  const currency = { DOLLAR: 'USD', EURO: 'EUR', POUND: 'GBP', YEN: 'JPY', SWISS_FRANC: 'CHF' }[format];
+  if (currency) return amount.toLocaleString(undefined, { style: 'currency', currency });
+  if (format && !['AUTO', 'DECIMAL', 'INTEGER'].includes(format)) return format;
+  return amount.toLocaleString(undefined, { minimumFractionDigits: format === 'DECIMAL' ? 2 : 0, maximumFractionDigits: format === 'INTEGER' ? 0 : 2 }) + (percent ? '%' : '');
+}
+function kpi(v, cx) {
+  const amount = plain(v.trendValue), style = v.primaryTextStyle;
+  const label = v.primaryText && h('span', { style: { color: color(v.primaryTextColor), fontStyle: style === 'EMPHASIS' ? 'italic' : null, fontWeight: style === 'STRONG' ? 700 : 400 } }, text(v.primaryText));
+  const badge = v.icon && h('span', { class: v.iconStyle === 'STAMP' ? 'kpi-stamp' : '', style: { color: color(v.iconColor) } }, icon(text(v.icon)));
+  const value = h('span', { class: 'kpi', style: { color: color(v.primaryMeasureColor) } }, !label && badge, kpiNumber(v.primaryMeasure ?? v.value, text(v.primaryDisplay)));
+  let change;
+  if (amount != null) {
+    const shown = kpiNumber(amount, text(v.trendFormat), v.trendPercent);
+    const direction = v.trendColor === 'REVERSE' ? -amount : amount;
+    const tint = color(v.trendColor) || color(direction > 0 ? 'POSITIVE' : direction < 0 ? 'NEGATIVE' : 'SECONDARY');
+    const glyph = !v.trendIcon || v.trendIcon === 'AUTO' ? amount > 0 ? 'arrow-up' : amount < 0 ? 'arrow-down' : 'minus' : v.trendIcon;
+    change = h('strong', { class: 'kpi-change', style: { color: tint } }, glyph !== 'NONE' && icon(glyph), shown);
+  }
+  const caption = v.secondaryText && h('span', { style: { color: color(v.secondaryTextColor) } }, text(v.secondaryText));
+  const line = (...items) => items.some(Boolean) && h('div', { class: 'kpi-line' }, items);
+  const body = v.template === 'STACKED' ? [line(label && badge, label), value, line(change, caption)]
+    : v.template === 'ADJACENT' ? line(label && badge, value, h('div', {}, label, line(change, caption)))
+    : [line(label && badge, label), line(value, change, caption)];
+  return wrap(v, cx, h('div', { class: 'kpi-block', title: text(v.tooltip), style: { alignItems: align(v.align), fontSize: { SMALL: '.8rem', LARGE: '1.25rem' }[v.size] } }, body, v.accessibilityText && h('span', { class: 'sr' }, text(v.accessibilityText))));
+}
 function chart(v, cx) {
   const kind = v['#t'].replace('ChartField', ''), num = x => +plain(x) || 0;
-  const series = kind === 'pie' ? visibleItems(v.series) : visibleItems(v.series).map(s => ({ label: text(s.label), data: list(s.data).map(num), color: color(s.color), links: list(s.links) }));
+  const series = kind === 'pie' ? visibleItems(v.series) : visibleItems(v.series).map(s => ({ label: text(s.label), data: list(s.data).map(x => x == null || x === '' ? null : num(x)), color: color(s.color), links: list(s.links) }));
   // A point with a link works like any other link, with the mouse or the keyboard
   const linked = series.some(s => list(s.links).some(Boolean));
   const point = (l, name, mark) => { if (!l) return mark; const go = () => anchor(l, cx, name).click(); return h('g', { class: 'point', role: 'link', tabindex: 0, 'aria-label': name, onclick: go, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); go(); } } }, mark); };
-  const each = (s, i, mark) => point(list(s.links)[i], `${s.label}, ${cats[i] ?? i + 1}: ${s.data[i].toLocaleString()}`, mark);
+  const percent = kind !== 'line' && v.stacking === 'PERCENT_TO_TOTAL';
   if (!series.some(s => list(s.data).length)) return wrap(v, cx, h('p', { class: 'muted' }, 'No data to display'));
   const custom = list(v.colorScheme?.colors).map(color).filter(Boolean);
   const rainforest = kind === 'pie' && (!v.colorScheme || text(v.colorScheme).toUpperCase() === 'RAINFOREST');
@@ -615,6 +661,7 @@ function chart(v, cx) {
   const cats = list(v.categories).map(text), hue = (c, i) => c || palette[i % palette.length];
   const W = 560, H = 240, L = 46, B = 34;
   let g = [], key = series.map((s, i) => [text(s.label), hue(s.color && color(s.color) || s.color, i)]);
+  const labels = v.seriesLabelStyle || 'LEGEND';
   if (kind === 'pie') {
     const vals = series.map(s => Math.max(0, num(list(s.data)[0]))), sum = vals.reduce((a, b) => a + b, 0);
     const donut = text(v.style).toUpperCase() === 'DONUT';
@@ -637,21 +684,97 @@ function chart(v, cx) {
       }
       a = b;
       const radius = donut ? 76 : 62;
-      const label = v.showDataLabels && h('text', { x: 120 + radius * Math.cos(mid), y: 120 + radius * Math.sin(mid), 'text-anchor': 'middle', 'dominant-baseline': 'middle', style: { fill: on(fill), pointerEvents: 'none' } }, display(x));
+      const caption = [labels === 'ON_CHART' && text(series[i].label), v.showDataLabels && display(x)].filter(Boolean).join(' ');
+      const label = caption && h('text', { x: 120 + radius * Math.cos(mid), y: 120 + radius * Math.sin(mid), 'text-anchor': 'middle', 'dominant-baseline': 'middle', style: { fill: on(fill), pointerEvents: 'none' } }, caption);
       return point(list(series[i].links)[0], name, [mark, label]);
     });
   } else {
-    const max = Math.max(0, ...series.flatMap(s => s.data)) || 1, step = (p => [1, 2, 5, 10].map(m => m * p).find(s => max / s <= 5))(10 ** Math.floor(Math.log10(max))) || max / 4, top = Math.ceil(max / step) * step, fmt = x => Intl.NumberFormat(undefined, { notation: 'compact' }).format(x), n = Math.max(cats.length, ...series.map(s => s.data.length), 1);
-    const ticks = []; for (let t = 0; t <= top + step / 2; t += step) ticks.push(t);
-    if (kind === 'bar') { const l = 130, y = i => 8 + i * (H - B - 8) / n, bh = (H - B - 8) / n / (series.length + .6); g = [ticks.map(t => { const x = l + t / top * (W - l - 12); return [h('line', { x1: x, x2: x, y1: 8, y2: H - B, class: 'axis' }), h('text', { x, y: H - 8, 'text-anchor': 'middle' }, fmt(t))]; }), cats.map((c, i) => h('text', { x: l - 8, y: y(i) + (H - B - 8) / n / 2 + 4, 'text-anchor': 'end' }, c.length > 18 ? c.slice(0, 17) + '…' : c)), series.map((s, j) => s.data.map((d, i) => each(s, i, h('rect', { x: l, y: y(i) + bh * (j + .3), width: Math.max(0, d / top * (W - l - 12)), height: Math.max(2, bh - 2), fill: hue(s.color, j), rx: 2 }))))]; }
-    else { const y = d => 8 + (1 - d / top) * (H - B - 8), bw = (W - L - 8) / n, x = i => L + i * bw; g = [ticks.map(t => [h('line', { x1: L, x2: W - 8, y1: y(t), y2: y(t), class: 'axis' }), h('text', { x: L - 6, y: y(t) + 4, 'text-anchor': 'end' }, fmt(t))]), cats.map((c, i) => h('text', { x: x(i) + bw / 2, y: H - 8, 'text-anchor': 'middle' }, c.length * 7 > bw ? c.slice(0, Math.max(1, Math.floor(bw / 7) - 1)) + '…' : c)), series.map((s, j) => kind === 'column' ? s.data.map((d, i) => { const w = Math.min(46, bw * .72 / series.length); return each(s, i, h('rect', { x: x(i) + bw / 2 + (j - series.length / 2) * w + 1, y: y(d), width: w - 2, height: Math.max(0, H - B - y(d)), fill: hue(s.color, j), rx: 2 })); }) : [kind === 'area' && h('path', { d: `M${s.data.map((d, i) => `${x(i) + bw / 2} ${y(d)}`).join('L')}L${x(s.data.length - 1) + bw / 2} ${H - B}L${x(0) + bw / 2} ${H - B}Z`, fill: hue(s.color, j), opacity: .18 }), h('polyline', { points: s.data.map((d, i) => `${x(i) + bw / 2},${y(d)}`).join(' '), fill: 'none', stroke: hue(s.color, j), 'stroke-width': 2.5 }), s.data.map((d, i) => each(s, i, h('circle', { cx: x(i) + bw / 2, cy: y(d), r: 3.5, fill: hue(s.color, j) })))])]; }
+    const stacked = percent || kind !== 'line' && (v.stacking ?? (kind === 'area' ? 'NORMAL' : 'NONE')) === 'NORMAL', bar = kind === 'bar';
+    const n = Math.max(1, cats.length, ...series.map(s => s.data.length)), slots = stacked ? 1 : series.length;
+    const totals = Array(n).fill(0), positive = Array(n).fill(0), negative = Array(n).fill(0);
+    if (percent) for (const s of series) s.data.forEach((d, i) => { totals[i] += Math.abs(d); });
+    let min = 0, max = 0;
+    for (const s of series) {
+      s.points = s.data.map((d, i) => {
+        if (d == null) return null;
+        const value = percent ? 100 * (d / (totals[i] || 1)) : d;
+        const stack = d < 0 ? negative : positive, base = stacked ? stack[i] : 0, end = base + value;
+        stack[i] = end;
+        min = Math.min(min, end); max = Math.max(max, end);
+        return { i, base, end, value };
+      });
+    }
+    const target = max / 5 - min / 5 || .2, unit = 10 ** Math.floor(Math.log10(target));
+    const step = Math.max(v.allowDecimalAxisLabels ? 0 : 1, [1, 2, 5, 10].map(m => m * unit).find(m => m >= target) || 1);
+    const lo = Math.floor(min / step + 1e-10), hi = Math.ceil(max / step - 1e-10) || (lo ? 0 : 1);
+    const left = bar ? 130 : L, span = bar ? W - left - 16 : H - B - 8, band = (bar ? H - B - 8 : W - left - 8) / n;
+    const at = d => (bar ? left : H - B) + (bar ? 1 : -1) * span * (d / step - lo) / (hi - lo);
+    const center = i => (bar ? 8 : left) + (i + .5) * band;
+    const fmt = x => x.toLocaleString(undefined, { maximumSignificantDigits: 5 }) + (percent ? '%' : '');
+    const tick = x => Math.abs(x) >= 10000 ? x.toLocaleString(undefined, { notation: 'compact' }) : fmt(x);
+    if (v.yAxisStyle !== 'NONE') for (let t = lo; t <= hi; t++) {
+      const a = at(t * step);
+      if (v.yAxisStyle !== 'MINIMAL' || !t) g.push(h('line', { class: 'axis', ...(bar ? { x1: a, x2: a, y1: 8, y2: H - B } : { x1: left, x2: W - 8, y1: a, y2: a }) }));
+      g.push(h('text', bar ? { x: a, y: H - 8, 'text-anchor': 'middle' } : { x: left - 6, y: a + 4, 'text-anchor': 'end' }, tick(t * step)));
+    }
+    if (v.xAxisStyle !== 'NONE') cats.forEach((c, i) => {
+      const len = bar ? 18 : Math.max(2, Math.floor(band / 7));
+      g.push(h('text', bar ? { x: left - 8, y: center(i) + 4, 'text-anchor': 'end' } : { x: center(i), y: H - 8, 'text-anchor': 'middle' }, c.length > len ? c.slice(0, len - 1) + '…' : c));
+    });
+    series.forEach((s, j) => {
+      const fill = hue(s.color, j), width = Math.min(46, band * .72 / slots);
+      if (kind === 'line' || kind === 'area') {
+        const runs = [[]];
+        for (const p of s.points) {
+          if (p) runs.at(-1).push(p);
+          else if (!v.connectNulls && runs.at(-1).length) runs.push([]);
+        }
+        for (const run of runs.filter(r => r.length > 1)) {
+          const edge = run.map(p => `${center(p.i)},${at(p.end)}`);
+          if (kind === 'area') g.push(h('path', { d: 'M' + edge.concat([...run].reverse().map(p => `${center(p.i)},${at(p.base)}`)).join('L') + 'Z', fill, opacity: .28 }));
+          g.push(h('polyline', { points: edge.join(' '), fill: 'none', stroke: fill, 'stroke-width': 2.5 }));
+        }
+      }
+      for (const p of s.points.filter(Boolean)) {
+        const { i, base, end, value } = p, offset = center(i) + ((stacked ? 0 : j) - slots / 2) * width;
+        const start = Math.min(at(base), at(end)), size = Math.abs(at(base) - at(end));
+        const mark = bar ? h('rect', { x: start, y: offset, width: size, height: width, fill })
+          : kind === 'column' ? h('rect', { x: offset, y: start, width, height: size, fill })
+          : h('circle', { cx: center(i), cy: at(end), r: 3.5, fill });
+        const name = `${s.label}, ${cats[i] ?? i + 1}: ${fmt(value)}`;
+        if (v.showTooltips !== false) {
+          const title = document.createElementNS(mark.namespaceURI, 'title');
+          title.textContent = name; mark.append(title);
+        }
+        g.push(point(s.links[i], name, mark));
+      }
+    });
   }
-  const says = kind === 'pie' ? key.map(k => k[0]).join('; ') : series.map(s => `${s.label}: ${cats.map((c, i) => `${c} ${s.data[i] ?? 0}`).join(', ')}`).join('; ');
-  return wrap(v, cx, h('figure', { class: 'chart' }, h('svg', { viewBox: kind === 'pie' ? '0 0 240 240' : `0 0 ${W} ${H}`, class: kind, role: linked ? 'group' : 'img', 'aria-label': says }, g.flat(9).filter(Boolean)), (key.length > 1 || kind === 'pie') && h('figcaption', {}, key.map(([l, c]) => h('span', {}, h('i', { style: { background: c } }), l)))));
+  const says = kind === 'pie' ? key.map(k => k[0]).join('; ') : series.map(s => `${s.label}: ${cats.map((c, i) => `${c} ${s.points[i] ? (percent ? s.points[i].value.toFixed(2) + '%' : s.data[i]) : 'no data'}`).join(', ')}`).join('; ');
+  return wrap(v, cx, h('figure', { class: 'chart' }, h('svg', { viewBox: kind === 'pie' ? '0 0 240 240' : `0 0 ${W} ${H}`, class: kind, role: linked ? 'group' : 'img', 'aria-label': says }, g.flat(9).filter(Boolean)), (kind === 'pie' ? labels === 'LEGEND' : v.showLegend !== false && key.length > 1) && h('figcaption', {}, key.map(([l, c]) => h('span', {}, h('i', { style: { background: c } }), l)))));
 }
 function tabs(v, cx) {
-  const t = visibleItems(v.tabs), key = v['#id'], cur = Math.min(cx.tabs.get(key) ?? 0, t.length - 1), name = uid();
-  return h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, t.map((x, i) => h('button', { type: 'button', role: 'tab', id: name + i, 'aria-selected': String(i === cur), tabindex: i === cur ? 0 : -1, onclick: () => { cx.tabs.set(key, i); cx.redraw(); }, onkeydown: e => { const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (d) { cx.tabs.set(key, (i + d + t.length) % t.length); cx.redraw(); document.querySelector(`[role=tab][aria-selected=true]`)?.focus(); } } }, x.icon && icon(text(x.icon)), text(x.label)))), h('div', { role: 'tabpanel', 'aria-labelledby': name + cur }, kids(t[cur]?.contents, cx)));
+  const t = visibleItems(v.tabs), key = v['#id'], name = uid();
+  const ids = t.every(x => x.id != null && x.id !== ''), value = i => ids ? t[i].id : i + 1;
+  // An unbound selection survives redraws until the expression supplies a different value.
+  const local = cx.tabs.get(key);
+  const selected = local && same(local.initial, v.selectedTab) ? local.value : v.selectedTab;
+  if (local && !same(local.initial, v.selectedTab)) cx.tabs.delete(key);
+  const cur = Math.max(0, t.findIndex((_, i) => same(value(i), selected)));
+  const select = (i, focus) => {
+    if (i === cur) return;
+    const next = value(i);
+    if (v.selectedTab == null || !v.selectedTabSaveInto) cx.tabs.set(key, { initial: v.selectedTab, value: next });
+    const saved = v.selectedTabSaveInto ? cx.send(key, { value: next }) : cx.redraw();
+    if (focus) Promise.resolve(saved).then(() => focus.querySelectorAll('[role=tab][aria-selected=true]').forEach(b => { if (b.dataset.tab === key) b.focus(); }));
+  };
+  return h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, t.map((x, i) => h('button', {
+    type: 'button', role: 'tab', id: name + i, data: { tab: key }, 'aria-selected': String(i === cur), tabindex: i === cur ? 0 : -1,
+    onclick: () => select(i), onkeydown: e => {
+      const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (d) { e.preventDefault(); select((i + d + t.length) % t.length, e.currentTarget.ownerDocument); }
+    }
+  }, x.icon && icon(text(x.icon)), text(x.label)))), h('div', { role: 'tabpanel', 'aria-labelledby': name + cur }, kids(t[cur]?.contents, cx)));
 }
 // The components of one wizard step, for checking it before moving on
 const walk = (x, f) => { if (Array.isArray(x)) x.forEach(y => walk(y, f)); else if (x && typeof x === 'object') { if (x['#id']) f(x); for (const [k, y] of Object.entries(x)) if (k !== 'validations' && typeof y === 'object') walk(y, f); } };
@@ -989,7 +1112,7 @@ const C = {
   richTextDisplayField: (v, cx) => wrap(v, cx, h('div', { class: 'rich', style: { textAlign: { CENTER: 'center', RIGHT: 'right', END: 'right' }[v.align], whiteSpace: v.preventWrapping ? 'nowrap' : null } }, rich(v.value, cx))), richTextItem: (v, cx) => h('span', {}, rich(v, cx)), richTextIcon: (v, cx) => h('span', {}, rich(v, cx)), richTextHeader: (v, cx) => h('span', {}, rich(v, cx)), richTextBulletedList: (v, cx) => h('div', {}, rich(v, cx)),
   headingField: v => h({ EXTRA_LARGE: 'h1', LARGE_PLUS: 'h1', LARGE: 'h1', MEDIUM_PLUS: 'h2', MEDIUM: 'h2' }[v.size || 'MEDIUM'] || 'h3', { style: { color: color(v.color), textAlign: { START: 'start', CENTER: 'center', END: 'end' }[v.align] }, class: v.size && 't-' + v.size.toLowerCase() }, text(v.text)), horizontalLine: v => h('hr', { style: { borderColor: color(v.color), borderTopWidth: { THIN: '1px', MEDIUM: '2px', THICK: '4px' }[v.weight], borderTopStyle: { SOLID: 'solid', DOT: 'dotted', DASH: 'dashed' }[v.style] } }),
   tagField: (v, cx) => { const l = h('span', { class: 'tags' }, visibleItems(v.tags).map(tag)); return v.label ? wrap(v, cx, l) : l; }, tagItem: tag, stampField: stamp,
-  progressBarField: progress, gaugeField: gauge, kpiField: (v, cx) => wrap(v, cx, h('div', { class: 'kpi' }, v.icon && icon(text(v.icon)), text(v.primaryMeasure ?? v.value))), milestoneField: (v, cx) => wrap(v, cx, h('ol', { class: 'steps' }, list(v.steps).map((s, i) => { const a = +plain(v.active); return h('li', { class: i + 1 < a || a === -1 ? 'done' : '', 'aria-current': i + 1 === a ? 'step' : null }, text(s)); }))),
+  progressBarField: progress, gaugeField: gauge, kpiField: kpi, milestoneField: (v, cx) => wrap(v, cx, h('ol', { class: 'steps' }, list(v.steps).map((s, i) => { const a = +plain(v.active); return h('li', { class: i + 1 < a || a === -1 ? 'done' : '', 'aria-current': i + 1 === a ? 'step' : null }, text(s)); }))),
   messageBanner: (v, cx) => h('div', { class: 'banner ' + String(v.backgroundColor || 'INFO').toLowerCase(), role: 'note' }, h('strong', {}, text(v.primaryText)), v.secondaryText && h('div', {}, rich(v.secondaryText, cx))),
   imageField: images, documentViewerField: viewer, webVideo: v => video(v),
   videoField: (v, cx) => wrap(v, cx, h('div', { class: 'imgs', style: { justifyContent: align(v.align) } }, visibleItems(v.videos || v.video).map(x => video(x, v.size)))),
@@ -1012,6 +1135,7 @@ export function runScreen(el, opened, o) {
   el.classList.add('screen');
   let ui = opened.ui, revision = opened.revision, finished = false, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
   let observer, sizeTimer, lastWidth, refreshTimer, submitting = false;
+  const host = el.ownerDocument.defaultView, actionPages = new Set();
   function schedule(ms) {
     clearTimeout(refreshTimer);
     if (ms > 0 && !finished) refreshTimer = setTimeout(() => {
@@ -1029,10 +1153,14 @@ export function runScreen(el, opened, o) {
     });
     observer.observe(el);
   }
-  const cx = { get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), picks: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false) => {
+  const cx = { get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), picks: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false, openIn) => {
     if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
     // A queued second click would otherwise inherit the first submit's new revision.
     if (body.submit && submitting) return;
+    const tab = openIn === 'NEW_TAB' && host.open('about:blank', '_blank');
+    if (openIn === 'NEW_TAB' && !tab) return toast('Allow pop-ups to open this action', true);
+    if (tab) tab.opener = null;
+    let started = false;
     if (body.submit) submitting = true;
     if (picking) cx.picks.set(id, body.value);
     if (body.grid?.filters) cx.filters.set(id, body.grid.filters);
@@ -1053,7 +1181,32 @@ export function runScreen(el, opened, o) {
         if (r.responsive) watchWidth();
         if (r.refreshMs !== undefined) schedule(r.refreshMs);
         if (r.start) {
-          const box = h('div', { class: 'screen' }), d = dialog(r.start.title, box, [], 'big');
+          const box = h('div', { class: 'screen' });
+          if (tab || openIn === 'SAME_TAB') {
+            if (tab?.closed) return;
+            const title = h('h1', {}, r.start.title);
+            const close = () => {
+              if (!actionPages.delete(close)) return;
+              child.stop(); page.remove();
+              if (tab) tab.close(); else el.hidden = false;
+            };
+            const page = h('div', { class: 'grid-action' }, h('div', { class: 'head' }, title,
+              h('button', { type: 'button', class: 'btn', onclick: close }, 'Close')), box);
+            if (tab) {
+              tab.document.title = r.start.title;
+              for (const sheet of el.ownerDocument.querySelectorAll('link[rel=stylesheet]')) tab.document.head.append(h('link', { rel: 'stylesheet', href: sheet.href }));
+              tab.document.body.append(page);
+            } else { el.hidden = true; el.after(page); }
+            const child = runScreen(box, r.start, { go: o.go, chain: t => { title.textContent = t; }, done: () => {
+              close();
+              cx.send(id, { refresh: true, recordAction: r.recordAction });
+            } });
+            actionPages.add(close);
+            if (tab) tab.addEventListener('pagehide', close, { once: true });
+            started = true;
+            return;
+          }
+          const d = dialog(r.start.title, box, [], 'big');
           const child = runScreen(box, r.start, { go: o.go, chain: t => { d.el.querySelector('h2').textContent = t; }, done: () => { d.close(); toast('Started'); cx.send(id, { refresh: true, recordAction: r.recordAction }); } });
           d.el.addEventListener('close', () => child.stop());
           return;
@@ -1074,6 +1227,7 @@ export function runScreen(el, opened, o) {
         if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.error'))?.focus?.());
       } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }
     }).finally(() => {
+      if (tab && !started) tab.close();
       if (body.submit) submitting = false;
       el.classList.toggle('busy', --busy > 0);
     });
@@ -1089,10 +1243,10 @@ export function runScreen(el, opened, o) {
   cx.history = (id, historyPage) => query(id, { historyPage });
   // Redrawing between mouse down and mouse up would swallow the click
   const down = () => { held = true; }, up = () => setTimeout(() => { held = false; if (later) { later = null; draw(); } }, 0);
-  el.addEventListener('pointerdown', down); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  el.addEventListener('pointerdown', down); host.addEventListener('pointerup', up); host.addEventListener('pointercancel', up);
   const soon = () => { if (held) later = true; else draw(); };
   function draw() {
-    const a = document.activeElement, keep = el.contains(a) && a.dataset.f ? { f: a.dataset.f, v: a.value, i: [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === a.dataset.f).indexOf(a), s: (() => { try { return [a.selectionStart, a.selectionEnd]; } catch { return null; } })(), text: a.matches('input:not([type=checkbox]):not([type=radio]):not([type=file]),textarea') } : null;
+    const a = el.ownerDocument.activeElement, keep = el.contains(a) && a.dataset.f ? { f: a.dataset.f, v: a.value, i: [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === a.dataset.f).indexOf(a), s: (() => { try { return [a.selectionStart, a.selectionEnd]; } catch { return null; } })(), text: a.matches('input:not([type=checkbox]):not([type=radio]):not([type=file]),textarea') } : null;
     const back = keepEditor(el);
     fill(el, ...[render(ui, cx)].flat(9).filter(Boolean));
     back();
@@ -1111,5 +1265,5 @@ export function runScreen(el, opened, o) {
   draw();
   schedule(opened.refreshMs);
   if (opened.responsive) watchWidth();
-  return { history: cx.history, refresh: () => cx.send('', { refresh: true }), redraw: draw, stop: () => { finished = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); }, get ui() { return ui; } };
+  return { history: cx.history, refresh: () => cx.send('', { refresh: true }), redraw: draw, stop: () => { finished = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer); host.removeEventListener('pointerup', up); host.removeEventListener('pointercancel', up); for (const close of actionPages) close(); }, get ui() { return ui; } };
 }
