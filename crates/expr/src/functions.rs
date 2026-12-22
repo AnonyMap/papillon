@@ -73,7 +73,7 @@ const NAMES: &[&str] = &[
     "a!doesuserhaveaccess", "a!groupsbytype",
     "a!customfieldsum", "a!customfieldsubtract", "a!customfieldmultiply", "a!customfielddivide", "a!customfieldconcat", "a!customfieldcondition", "a!customfielddatediff", "a!customfielddefaultvalue", "a!customfieldmatch", "a!customfieldlogicalexpression",
     "a!translationtext", "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "urldecode", "cleanwithtrim", "percentile", "quartile", "a!urlforsite", "a!urlforrecord", "a!urlforportal",
-    "a!doesuserexist", "a!isuseractive", "a!doesdocumentexist", "a!groupmembers", "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
+    "user", "group", "a!isusermemberofgroup", "a!doesuserexist", "a!isuseractive", "a!doesdocumentexist", "a!groupmembers", "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
     // the Regular Expression Functions plug-in, with Java's pattern syntax
     "regexmatch", "regexfirstmatch", "regexallmatches", "regexreplaceall", "regexreplacefirst", "regexsplit",
 ];
@@ -217,11 +217,50 @@ fn format_zone(v: &Value, f: &str, label: &str) -> String {
         }
         return o;
     }
-    let Some(x) = (if let Value::Text(_) = v { None } else { v.num() }) else { return v.to_text() };
-    if !x.is_finite() { return v.to_text() }
-    // positive;negative;zero. The part chosen says how the sign looks
-    let signed = f.contains(';');
-    let f = f.split(';').nth(if x < 0.0 { 1 } else if x == 0.0 && f.split(';').count() > 2 { 2 } else { 0 }).unwrap_or(f);
+    let x = match v {
+        Value::Text(t) if f.contains(['0','#']) => t.trim().parse::<f64>().ok(),
+        Value::Text(_) => None,
+        _ => v.num(),
+    };
+    let Some(x) = x.filter(|n| n.is_finite()) else { return v.to_text() };
+    let Some((pattern, color)) = number_section(f, x) else { return v.to_text() };
+    let text = format_number(if f.contains(';') { x.abs() } else { x }, pattern);
+    if let Some(rgb) = color { format!(r##"<font color="#{rgb}">{text}</font>"##) } else { text }
+}
+
+// Test explicit criteria first, even when the first section is unconditional.
+// A plain pattern has sections for positive, negative and zero, in that order.
+fn number_section(f: &str, x: f64) -> Option<(&str, Option<&'static str>)> {
+    let mut plain = [None; 3];
+    let mut conditional = false;
+    for (i, mut section) in f.split(';').take(3).enumerate() {
+        let (mut color, mut matches) = (None, None);
+        while let Some((tag, rest)) = section.strip_prefix('[').and_then(|s| s.split_once(']')) {
+            if let Some((op, n)) = ["<=",">=","<>","<",">","="].iter().find_map(|&op| {
+                Some((op, tag.strip_prefix(op)?.trim().parse::<f64>().ok()?))
+            }) {
+                conditional = true;
+                matches = Some(match op { "<=" => x <= n, ">=" => x >= n, "<>" => x != n, "<" => x < n, ">" => x > n, _ => x == n });
+            } else {
+                color = Some(match tag.to_ascii_lowercase().as_str() {
+                    "red" => "FF0000", "blue" => "0000FF", "green" => "00FF00", "yellow" => "FFFF00",
+                    "cyan" => "00FFFF", "magenta" => "FF00FF", "black" => "000000", "white" => "FFFFFF",
+                    _ => break,
+                });
+            }
+            section = rest;
+        }
+        match matches {
+            Some(true) => return Some((section, color)),
+            Some(false) => (),
+            None => plain[i] = Some((section, color)),
+        }
+    }
+    let index = if x < 0. { 1 } else if x == 0. { 2 } else { 0 };
+    if conditional { plain.into_iter().flatten().next() } else { plain[index].or(plain[0]) }
+}
+
+fn format_number(x: f64, f: &str) -> String {
     let is = |c: char| matches!(c, '#' | '0' | ',' | '.');
     let Some(s) = f.find(is) else { return f.to_string() };
     let e = f.rfind(is).unwrap() + 1;
@@ -229,16 +268,55 @@ fn format_zone(v: &Value, f: &str, label: &str) -> String {
     let x = if post.starts_with('%') { x * 100.0 } else { x };
     let (ip, dp) = pat.split_once('.').unwrap_or((pat, ""));
     // Appian drops the digits a pattern has no room for. Rounding first at the tenth hides binary noise such as 0.30000000000000004
-    let mut t = format!("{:.10}", if signed { x.abs() } else { x });
+    if !x.is_finite() { return x.to_string() }
+    let mut t = format!("{x:.10}");
     let cut = t.len() - 10 + dp.len().min(10); t.truncate(if dp.is_empty() { cut - 1 } else { cut });
     for _ in 10..dp.len() { t.push('0') }
     if t.starts_with('-') && !t.contains(|c: char| c.is_ascii_digit() && c != '0') { t.remove(0); }
-    if t.contains('.') { let keep = dp.trim_end_matches('#').len(); while t.len() - t.find('.').unwrap() - 1 > keep && t.ends_with('0') { t.pop(); } if t.ends_with('.') { t.pop(); } }
     let zeros = ip.chars().filter(|c| *c == '0').count();
     let il = t.trim_start_matches('-').split('.').next().unwrap().len();
     if il < zeros { let neg = t.starts_with('-'); t = format!("{}{}{}", if neg { "-" } else { "" }, "0".repeat(zeros - il), t.trim_start_matches('-')); }
     if ip.contains(',') { t = group_thousands(&t) }
     format!("{pre}{t}{post}").replace('\'', "")
+}
+
+// Type numbers for the built-in values we can also cast. Record and custom
+// type numbers depend on the installation. Keep their identities for set checks.
+const TYPES: &[(i64, &str)] = &[
+    (1,"Number (Integer)"), (2,"Number (Decimal)"), (3,"Text"), (4,"User"), (5,"Group"),
+    (7,"Date"), (8,"Time"), (9,"Date and Time"), (26,"Boolean"), (97,"Variant"), (252,"Map"),
+];
+
+fn item_type(v: &Value) -> Option<&str> {
+    match v {
+        Value::Null => None,
+        Value::Obj(o) => Some(match o.kind.as_str() { "user" => "User", "group" => "Group", kind => kind }),
+        Value::Typed(id, _) => Some(id),
+        Value::List(l) => l.iter().filter_map(item_type).reduce(|a, b| match (a, b) {
+            (a,b) if a == b => a,
+            ("Number (Integer)", "Number (Decimal)") | ("Number (Decimal)", "Number (Integer)") => "Number (Decimal)",
+            _ => "Variant",
+        }),
+        _ => Some(v.type_name()),
+    }
+}
+
+fn type_number(v: &Value) -> Option<i64> {
+    let name = item_type(v).unwrap_or("Variant");
+    let &(id, _) = TYPES.iter().find(|(_, ty)| *ty == name)?;
+    if matches!(v, Value::List(_)) { list_number(id) } else { Some(id) }
+}
+
+fn list_number(id: i64) -> Option<i64> {
+    TYPES.iter().any(|(i, _)| *i == id && id < 100).then(|| id + 100)
+}
+
+fn number_type(id: i64) -> Result<(&'static str, bool)> {
+    for &(i, name) in TYPES {
+        if id == i { return Ok((name, false)) }
+        if i < 100 && id == i + 100 { return Ok((name, true)) }
+    }
+    Err(ExprError::new(format!("Unsupported type number {id}")))
 }
 
 fn has(l: &[Value], v: &Value) -> bool { l.iter().any(|x| same(x, v)) }
@@ -291,13 +369,51 @@ fn custom_condition(field: &Value, op: &str, value: &Value) -> Result<Value> {
     Ok(Value::Bool(yes))
 }
 
-pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> Result<Value> {
-    let n = match n {
-        "leftb" => "a!leftb", "midb" => "a!midb", "rightb" => "a!rightb",
-        "replaceb" => "a!replaceb", "swissfranc" => "a!swissfranc", _ => n,
-    };
-    // Named arguments for functions documented with names
-    let order: &[&str] = match n {
+fn inputs(n: &str) -> &'static [&'static str] {
+    match n {
+        "cast" => &["typeNumber", "value"],
+        "typeof" => &["value"],
+        "typename" | "a!listtype" => &["typeNumber"],
+        "remove" => &["array", "index"],
+        "length" | "reverse" => &["array"],
+        "count" | "not" | "toboolean" | "todate" | "todatetime" | "todecimal" | "tointeger" | "touniformstring" | "togroup" => &["value"],
+        "contains" => &["array", "value"],
+        "ldrop" | "rdrop" => &["array", "number"],
+        "union" | "intersection" | "difference" | "symmetricdifference" => &["array1", "array2"],
+        "enumerate" | "char" | "abs" | "ceiling" | "floor" | "sqrt" => &["number"],
+        "repeat" => &["times", "input"],
+        "updatearray" => &["array", "index", "value"],
+        "reduce" => &["function", "initial", "list"],
+        "filter" | "reject" | "any" | "all" | "none" => &["predicate", "list"],
+        "merge" => &["list1", "list2"],
+        "error" => &["message"],
+        "concat" | "exact" => &["text1", "text2"],
+        "replace" => &["oldText", "startNumber", "length", "newText"],
+        "left" | "right" | "padleft" | "padright" => &["text", "length"],
+        "mid" => &["text", "startNumber", "length"],
+        "len" | "lower" | "upper" | "proper" | "trim" | "initials" => &["text"],
+        "split" => &["text", "separator"],
+        "extract" => &["text", "startDelimiter", "endDelimiter"],
+        "like" => &["text", "pattern"],
+        "fixed" | "dollar" => &["number", "decimals", "noCommas"],
+        "date" => &["year", "month", "day"],
+        "datetime" => &["year", "month", "day", "hour", "minute", "second"],
+        "day" | "month" | "year" => &["date"],
+        "hour" | "minute" => &["time"],
+        "daysinmonth" => &["month", "year"],
+        "touser" => &["username"],
+        "round" | "rounddown" | "roundup" => &["number", "decimals"],
+        "mod" => &["dividend", "divisor"],
+        "sum" | "average" | "max" | "min" | "product" => &["number1", "number2"],
+        "power" => &["base", "exponent"],
+        "group" => &["groupId", "property"],
+        "a!urlforsite" => &["sitePage", "urlParameters"],
+        "a!urlforportal" => &["portalPage", "urlParameters", "locale"],
+        "a!urlforrecord" => &["recordType", "targetLocation", "identifier", "view"],
+        "a!doesgroupexist" => &["groupId"],
+        "a!urlfortask" => &["taskIds"],
+        "a!groupsforuser" => &["username", "isGroupAdministrator", "groupTypes"],
+        "a!groupsbyname" => &["groupName"],
         "numprocessesforprocessmodelforstatus" | "numtasksforprocessmodelforstatus" => &["processModelId", "status", "includeSubProcessData"],
         "numontimeprocessesforprocessmodel" | "numoverdueprocessesforprocessmodel" | "numontimetasksforprocessmodel" | "numoverduetasksforprocessmodel" => &["processModelId", "includeSubProcessData"],
         "averagetasklagtimeforprocessmodel" | "averagetaskworktimeforprocessmodel" | "averagetaskcompletiontimeforprocessmodel" => &["Id", "includeSubProcessData"],
@@ -334,7 +450,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "urlwithparameters" => &["path", "parameterNames", "parameterValues"],
 
         "a!isbetween" => &["value", "upperLimit", "lowerLimit"],
-        "a!adddatetime" | "a!subtractdatetime" => &["startDateTime", "years", "months", "days", "hours", "minutes", "seconds"],
+        "a!adddatetime" => &["startDateTime", "years", "months", "days", "hours", "minutes", "seconds", "useProcessCalendar", "processCalendarName"],
+        "a!subtractdatetime" => &["startDateTime", "years", "months", "days", "hours", "minutes", "seconds"],
         "a!formatphonenumber" => &["phoneNumber", "countryCode", "outputFormat"],
         "a!isphonenumber" => &["phoneNumber", "countryCode"],
         "a!jsonpath" => &["value", "expression"],
@@ -379,7 +496,9 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!translationtext" => &["translationSet", "key"],
         "a!torecordidentifier" => &["recordType", "identifier"],
         "a!defaultvalue" => &["value", "default"],
-        "a!isnullorempty" | "a!isnotnullorempty" | "a!tojson" | "a!fromjson" | "a!flatten" | "tostring" | "isnull" => &["value", "removeNullOrEmptyFields"],
+        "a!isnullorempty" | "a!isnotnullorempty" | "a!fromjson" | "a!flatten" | "tostring" | "isnull" => &["value"],
+        "a!tojson" => &["value", "removeNullOrEmptyFields"],
+        "a!isusermemberofgroup" => &["username", "groups", "matchAllGroups"],
         "a!update" => &["data", "index", "value"],
         "index" | "property" => &["data", "index", "default"],
         "intervalds" => &["hours", "minutes", "seconds"],
@@ -389,7 +508,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "find" | "search" => &["findText", "withinText", "startNum"],
         "a!round" | "a!roundup" | "a!rounddown" => &["number", "num_digits"],
         "a!fixed" => &["number", "decimals", "no_commas"],
-        "a!rand" => &["count"],
+        "rand" | "a!rand" => &["count"],
         "a!todecimal" => &["value", "decimalType"],
         "a!currency" => &["isoCode", "value", "decimalPlaces", "showSeparators", "format", "indicatorAlignment"],
         "insert" => &["array", "value", "index"],
@@ -420,13 +539,37 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!automationid" => &["automationTypes"],
         "a!keys" | "runtimetypeof" => &["value"],
         _ => &[],
-    };
+    }
+}
+
+// The short help uses some older spellings. Keep both on the same argument.
+fn input_index(n: &str, key: &str) -> Option<usize> {
+    inputs(n).iter().position(|o| o.eq_ignore_ascii_case(key)).or_else(|| match (n, key.to_ascii_lowercase().as_str()) {
+        ("a!flatten", "array") | ("a!sortlist", "list") | ("a!keys", "map") | ("a!fromjson", "jsontext")
+        | ("striphtml", "html") | ("edate" | "eomonth" | "workday", "date")
+        | ("find" | "search", "searchtext") | ("substitute", "withintext") => Some(0),
+        ("a!sortlist", "sort") | ("substitute", "searchtext") | ("displayvalue", "inputarray") => Some(1),
+        ("find" | "search", "startnumber") | ("substitute", "replacetext") | ("a!currency", "decimals") | ("displayvalue", "replacearray") => Some(2),
+        _ => None,
+    })
+}
+
+fn canonical_name(n: &str) -> &str {
+    match n {
+        "leftb" => "a!leftb", "midb" => "a!midb", "rightb" => "a!rightb",
+        "replaceb" => "a!replaceb", "swissfranc" => "a!swissfranc", _ => n,
+    }
+}
+
+pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> Result<Value> {
+    let n = canonical_name(n);
+    let order = inputs(n);
     if matches!(n, "a!userrecordfilterlist" | "a!latesthealthcheck" | "a!isbetween" | "a!adddatetime" | "a!subtractdatetime" | "usertimezone" | "a!formatphonenumber" | "a!isphonenumber") {
         if let Some(k) = named.keys().find(|k| !order.iter().any(|o| o.eq_ignore_ascii_case(k))) { return Err(ExprError::new(format!("{n}() doesn't support {k}"))) }
         if a.len() > order.len() { return Err(ExprError::new(format!("{n}() takes at most {} inputs", order.len()))) }
     }
     for (k, v) in &named {
-        if let Some(i) = order.iter().position(|o| o.eq_ignore_ascii_case(k)) { while a.len() <= i { a.push(Value::Null) } a[i] = v.clone(); }
+        if let Some(i) = input_index(n, k) { while a.len() <= i { a.push(Value::Null) } a[i] = v.clone(); }
     }
     if n.starts_with("a!customfield") {
         for v in &mut a { *v = custom_input(ctx, env, v)? }
@@ -602,14 +745,22 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             ["NONE", "RPA", "AI", "INTEGRATION", "OTHER"].iter().position(|t| *t == name)
                 .map(|i| Value::Int(i as i64 + 1)).ok_or_else(|| ExprError::new("Choose NONE, RPA, AI, INTEGRATION or OTHER"))
         }).collect::<Result<_>>()?),
-        "runtimetypeof" => Value::Int(match g(0) {
-            Value::Int(_) => 1, Value::Dec(_) => 2, Value::Text(_) => 3,
-            Value::Obj(o) if o.kind == "user" => 4,
-            Value::Obj(o) if o.kind == "group" => 5,
-            Value::Bool(_) => 26, Value::Date(_) => 7, Value::Time(_) => 8, Value::DateTime(_) => 9,
-            _ => return Err(ExprError::new("No runtime type number for this value")),
-        }),
-        "typeof" | "typename" | "a!listtype" => if let Value::Int(_) = g(0) { if n == "typename" { g(0) } else { Value::text("Number (Integer)") } } else { Value::text(g(0).type_name()) },
+        "runtimetypeof" => Value::Int(type_number(&g(0)).ok_or_else(|| ExprError::new("No runtime type number for this value"))?),
+        "typeof" => {
+            let one = |v: &Value| type_number(v).map_or_else(|| Value::text(v.type_name()), Value::Int);
+            if a.len() <= 1 { one(&g(0)) } else { Value::list(a.iter().map(one).collect()) }
+        }
+        "typename" | "a!listtype" => {
+            let one = |v: &Value| {
+                let Value::Int(id) = v else { return Ok(Value::text(v.type_name())) };
+                if n == "a!listtype" {
+                    return list_number(*id).map(Value::Int).ok_or_else(|| ExprError::new(format!("Unsupported list type number {id}")))
+                }
+                let (name, list) = number_type(*id)?;
+                Ok(if list { Value::text(format!("List of {name}")) } else { Value::text(name) })
+            };
+            if a.len() <= 1 { map1(&g(0), &one)? } else { Value::list(a.iter().map(one).collect::<Result<_>>()?) }
+        }
         "error" => return Err(ExprError::new(t(0))),
         "infinity" => Value::Dec(f64::INFINITY), "nan" => Value::Null, "isinfinite" => map1(&Value::list(a.iter().flat_map(Value::items).collect()), &|v| Ok(Value::Bool(num(v)?.is_infinite()))).map(single)?,
 
@@ -672,10 +823,22 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         }
         "wherecontains" => { let w = g(0).items(); Value::list(g(1).items().iter().enumerate().filter(|(_, v)| has(&w, v)).map(|(i, _)| Value::Int(i as i64 + 1)).collect()) }
         "contains" => { let l = g(0).items(); Value::Bool(g(1).items().iter().all(|v| has(&l, v))) }
-        "union" => dedupe(a.iter().flat_map(|v| v.items()).collect()),
-        "intersection" => { let b = g(1).items(); dedupe(g(0).items().into_iter().filter(|v| has(&b, v)).collect()) }
-        "difference" => { let b = g(1).items(); dedupe(g(0).items().into_iter().filter(|v| !has(&b, v)).collect()) }
-        "symmetricdifference" => { let (x, y) = (g(0).items(), g(1).items()); dedupe(x.iter().filter(|v| !has(&y, v)).chain(y.iter().filter(|v| !has(&x, v))).cloned().collect()) }
+        "union" | "intersection" | "difference" | "symmetricdifference" => {
+            let mut types = a.iter().filter_map(item_type);
+            if let Some(first) = types.next() {
+                if types.any(|ty| ty != first) { return Err(ExprError::new(format!("{n}() needs arrays of the same type"))) }
+            }
+            let x = g(0).items();
+            match n {
+                "union" => dedupe(a.iter().flat_map(Value::items).collect()),
+                "intersection" => {
+                    let rest: Vec<_> = a.iter().skip(1).map(Value::items).collect();
+                    dedupe(x.into_iter().filter(|v| rest.iter().all(|l| has(l, v))).collect())
+                }
+                "difference" => { let y = g(1).items(); dedupe(x.into_iter().filter(|v| !has(&y, v)).collect()) }
+                _ => { let y = g(1).items(); dedupe(x.iter().filter(|v| !has(&y, v)).chain(y.iter().filter(|v| !has(&x, v))).cloned().collect()) }
+            }
+        }
         "enumerate" => Value::list((0..int(0, 0).clamp(0, 1_000_000)).map(Value::Int).collect()),
         "repeat" => { let (k, l) = (int(0, 0).clamp(0, 100_000), g(1).items()); if l.len().saturating_mul(k as usize) > 1_000_000 { return Err(ExprError::new("This list would have more than 1,000,000 items")) } Value::list((0..k).flat_map(|_| l.iter().cloned()).collect()) }
         "updatearray" | "a!update" | "updatedictionary" => {
@@ -695,6 +858,10 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
                 cur = crate::eval::set_path(&cur, &path, &v)?;
             }
             cur
+        }
+        "a!sortlist" if matches!(g(1), Value::Map(_) | Value::List(_)) => {
+            let page = Value::map([("sort".into(), g(1))].into());
+            call(ctx, "todatasubset", vec![g(0), page], Fields::new(), env)?.field("data").cloned().unwrap_or(Value::Null)
         }
         "a!sortlist" => { let (k, asc) = (t(1), g(2).is_null() || g(2).truthy()); let mut l = g(0).items(); l.sort_by(|x, y| { let o = if k.is_empty() { crate::value::order(x, y) } else { crate::value::order(&soft_field(x, &k), &soft_field(y, &k)) }; if asc { o } else { o.reverse() } }); Value::list(l) }
         "a!returnfirst" => g(0).items().into_iter().next().unwrap_or(Value::Null),
@@ -930,10 +1097,27 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "topaginginfo" => ctx.apply(&Value::Func(std::sync::Arc::new(Closure::Builtin("a!paginginfo".into()))), a, env)?,
         "text" | "datetext" => map1(&g(0), &|v| Ok(Value::text(if v.is_null() { String::new() } else { display(v, (a.len() >= 2).then(|| t(1)))? })))?,
         "value" | "todecimal" | "a!todecimal" => cast("Decimal")?,
-        "tointeger" => cast("Integer")?, "tostring" | "varchar" => Value::text(display(&g(0), None)?), "touniformstring" => map1(&g(0), &|v| Ok(Value::text(v.to_text())))?,
+        "tointeger" => cast("Integer")?,
+        "tostring" | "varchar" => match g(0) {
+            Value::List(l) => Value::text(l.iter().map(|v| display(v, None)).collect::<Result<Vec<_>>>()?.join("; ")),
+            v => Value::text(display(&v, None)?),
+        },
+        "touniformstring" => map1(&g(0), &|v| Ok(Value::text(v.to_text())))?,
         "toboolean" => cast("Boolean")?, "todate" | "datevalue" | "userdatevalue" => cast("Date")?, "todatetime" => cast("DateTime")?, "totime" | "timevalue" | "usertimevalue" => cast("Time")?,
         "touser" => cast("User")?, "togroup" => cast("Group")?, "todocument" => cast("Document")?, "tofolder" | "toknowledgecenter" | "tocommunity" => cast("Folder")?, "toemailaddress" | "toemailrecipient" => cast("Text")?,
-        "cast" => match g(0) { Value::Obj(o) if o.kind == "type" && Value::encrypted_type(&o.id) => map1(&g(1), &|v| v.cast(&o.id))?, Value::Obj(o) if o.kind == "recordType" || o.kind == "type" => { let id: std::sync::Arc<str> = std::sync::Arc::from(o.id.as_str()); map1(&g(1), &|v| Ok(v.fields().map_or(Value::Null, |f| Value::Typed(id.clone(), std::sync::Arc::new(f.clone())))))? } ty => if let Value::List(_) = g(1) { map1(&g(1), &|v| v.cast(&ty.to_text()))? } else { g(1).cast(&ty.to_text())? } },
+        "cast" => match g(0) {
+            Value::Int(id) => {
+                let (ty, list) = number_type(id)?;
+                if ty == "Map" && !g(1).is_null() && g(1).fields().is_none() { return Err(ExprError::new("Expected a map")) }
+                if list { g(1).cast(&format!("{ty}?list"))? } else { g(1).cast(ty)? }
+            }
+            Value::Obj(o) if o.kind == "type" && Value::encrypted_type(&o.id) => map1(&g(1), &|v| v.cast(&o.id))?,
+            Value::Obj(o) if o.kind == "recordType" || o.kind == "type" => {
+                let id: std::sync::Arc<str> = std::sync::Arc::from(o.id.as_str());
+                map1(&g(1), &|v| Ok(v.fields().map_or(Value::Null, |f| Value::Typed(id.clone(), std::sync::Arc::new(f.clone())))))?
+            }
+            ty => map1(&g(1), &|v| v.cast(&ty.to_text()))?,
+        },
         "displayvalue" if matches!(g(0), Value::List(ref l) if l.is_empty()) => g(3),
         "displayvalue" => {
             let keys = g(1).items();
@@ -975,7 +1159,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             Value::text(if t(2).eq_ignore_ascii_case("base64") { base64::engine::general_purpose::STANDARD.encode(mac) } else { mac.iter().map(|b| format!("{b:02x}")).collect() })
         }
         "toxml" | "a!toxml" => crate::xml::write(&g(0), g(1).truthy(), &t(2), &t(3))?,
-        "tojson" | "a!tojson" => { let mut j = g(0).to_plain_json(); if named.get("removeNullOrEmptyFields").is_some_and(|v| v.truthy()) { prune(&mut j) } Value::text(j.to_string()) }
+        "tojson" | "a!tojson" => { let mut j = g(0).to_plain_json(); if n == "a!tojson" && g(1).truthy() { prune(&mut j) } Value::text(j.to_string()) }
         "fromjson" | "a!fromjson" => Value::from_json(&serde_json::from_str(&t(0)).map_err(|e| ExprError::new(format!("This isn't valid JSON: {e}")))?),
         "urlencode" => Value::text(url_encode(&t(0))),
         "urldecode" => Value::text(url_decode(&t(0))),
@@ -1085,6 +1269,21 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!adddatetime" | "a!subtractdatetime" => {
             let k = |i| if n == "a!adddatetime" { int(i, 0) } else { int(i, 0).saturating_neg() };
             let d = g(0).datetime().ok_or_else(|| ExprError::new("A start date and time is required"))?;
+            if g(7).truthy() {
+                if k(1) != 0 || k(2) != 0 { return Err(ExprError::new("useProcessCalendar doesn't support years or months here")) }
+                if (3..=6).any(|i| k(i) < 0) { return Err(ExprError::new("useProcessCalendar needs nonnegative increments")) }
+                let calendar = ctx.host.calendar(&t(8))?;
+                // Work in the calendar's zone. Start outside working hours at
+                // the next opening, then add whole working days before hours.
+                let start = calendar.eval("caladddays", &Value::DateTime(d), &Value::Int(k(3)))?;
+                let seconds = (k(4) as f64 * 60.0 + k(5) as f64) * 60.0 + k(6) as f64;
+                let result = calendar.eval("caladdhours", &start, &Value::Dec(seconds / 3600.0))?;
+                if result.datetime().is_some_and(|end| end.year() > 9999 || Some(end) > d.checked_add_months(chrono::Months::new(1200))) {
+                    return Err(ExprError::new("useProcessCalendar can add at most 100 years"))
+                }
+                return Ok(result)
+            }
+            if !g(8).is_empty() { return Err(ExprError::new("Set useProcessCalendar to true to use processCalendarName")) }
             let day = add_months(d.date(), k(1).saturating_mul(12).saturating_add(k(2))).ok_or_else(|| ExprError::new("That date is out of range"))?;
             let seconds = ((k(3) as f64 * 24.0 + k(4) as f64) * 60.0 + k(5) as f64) * 60.0 + k(6) as f64;
             Value::DateTime(ms_after(day.and_time(d.time()), seconds * 1000.0)?)
@@ -1220,17 +1419,10 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             ("recordType".into(), g(0)), ("identifier".into(), id.clone())
         ].into_iter().collect())))?,
         _ => {
-            // Platform functions take their arguments in order, so put named ones in their places
-            let order: &[&str] = match n {
-                "a!urlforsite" => &["sitePage", "urlParameters"],
-                "a!urlforportal" => &["portalPage", "urlParameters", "locale"],
-                "a!urlforrecord" => &["recordType", "targetLocation", "identifier", "view"],
-                "a!doesgroupexist" => &["groupId"], "a!urlfortask" => &["taskIds"], "a!isusermemberofgroup" => &["username", "groups", "matchAllGroups"], "a!groupsforuser" => &["username", "isGroupAdministrator", "groupTypes"], "a!groupsbyname" => &["groupName"], _ => &[] };
-            let placed: Vec<Value> = if a.is_empty() && !named.is_empty() { order.iter().map(|k| named.iter().find(|(x, _)| x.eq_ignore_ascii_case(k)).map_or(Value::Null, |(_, v)| v.clone())).collect() } else { a.clone() };
-            if let Some(r) = ctx.host.system(n, &placed) { return r }
+            if let Some(r) = ctx.host.system(n, &a) { return r }
             if let Some(s) = n.strip_prefix("a!") {
                 if !ctx.saving.get() { return Err(ExprError::new(if s.starts_with("query") { format!("a!{s}() isn't supported yet") } else { format!("a!{s}() isn't supported here. Functions that change data only run when something is saved") })) }
-                if !a.is_empty() && matches!(s, "editgroup" | "deletegroup" | "addadminstogroup" | "removegroupadmins" | "exportprocessreporttoexcel" | "exportprocessreporttocsv" | "writetomultipledatastoreentities"
+                if !a.is_empty() && matches!(s, "startprocess" | "createknowledgecenter" | "editgroup" | "deletegroup" | "addadminstogroup" | "removegroupadmins" | "exportprocessreporttoexcel" | "exportprocessreporttocsv" | "writetomultipledatastoreentities"
                     | "exportdatastoreentitytoexcel" | "exportdatastoreentitytocsv" | "accepttask" | "reassigntask" | "deletefromdatastoreentities") {
                     return Err(ExprError::new(format!("Use named inputs for {n}()")))
                 }
@@ -1356,6 +1548,51 @@ mod helpers {
     use crate::{Ctx, Env, NullHost, Value};
     fn run(s: &str) -> Value { Ctx::new(&NullHost).run(s, &Env::root()).unwrap() }
 
+    #[test]
+    fn documented_arguments_bind() {
+        // The server test exercises dispatch, including saves. Also check the
+        // actual bindings: passing null to an ignored parameter can look fine.
+        let docs = include_str!("../../../web/docs.js").split_once("const T = `").unwrap().1.split('`').next().unwrap();
+        let mut missing = vec![];
+        for line in docs.trim().lines() {
+            let mut fields = line.split('|');
+            let name = fields.next().unwrap().to_ascii_lowercase();
+            let group = fields.next().unwrap();
+            let params = fields.next().unwrap();
+            if params == "-" || group == "Saving" { continue }
+            let n = super::canonical_name(&name);
+            let short = n.strip_prefix("a!").unwrap_or(n);
+            let special: &[&str] = match n {
+                "a!map" => &["name: value"],
+                "if" => &["condition","valueIfTrue","valueIfFalse"],
+                "and" | "or" => &["value1","value2"],
+                "choose" => &["key","choice1","choice2"],
+                "a!foreach" => &["items","expression"],
+                "a!localvariables" => &["local!name","expression"],
+                "a!refreshvariable" => &["value","refreshAlways","refreshInterval","refreshOnVarChange","refreshAfter"],
+                "a!customfielddefaultvalue" => &["value","default"],
+                "a!match" | "a!customfieldmatch" => &["value","equals","then","whenTrue","default"],
+                "a!queryrecordtype" => &["recordType","fields","filters","pagingInfo","fetchTotalCount","relatedRecordData"],
+                "a!eventhistorylist" => &["recordType","identifier","label","labelPosition","instructions","showWhen"],
+                _ => crate::eval::builder(short).map_or(&[][..], |(_, keys)| keys),
+            };
+            for key in params.split(", ") {
+                if super::input_index(n, key).is_none() && !special.contains(&key) { missing.push((name.clone(), key)) }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
+        assert_eq!(run("date(day:4,month:3,year:2030)"), run("date(2030,3,4)"));
+        assert_eq!(run(r#"substitute(replaceText:"y",searchText:"x",withinText:"ax")"#), Value::text("ay"));
+        assert_eq!(run(r#"a!sortList(sort:a!sortInfo("k",false),list:{a!map(k:1),a!map(k:4)})[1].k"#), Value::Int(4));
+    }
+    #[test]
+    fn json_field_removal_preserves_array_positions_and_empty_objects() {
+        let data = r#"a!map(missing:null, blank:"", none:{}, rows:{null,a!map(a:"")}, zero:0, off:false)"#;
+        for arg in ["true","REMOVENULLOREMPTYFIELDS:true"] {
+            assert_eq!(run(&format!("a!toJson({data},{arg})")), Value::text(r#"{"rows":[null,{}],"zero":0,"off":false}"#));
+        }
+        assert!(run(&format!("a!toJson({data})")).to_text().contains(r#""blank":"""#));
+    }
     #[test]
     fn sort_before_paging() {
         let page = run(r#"todatasubset(arrayToPage:{

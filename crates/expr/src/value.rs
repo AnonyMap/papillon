@@ -311,10 +311,14 @@ pub fn parse_dt(t: &str) -> Option<NaiveDateTime> { read_dt(t).filter(|d| in_ran
 fn read_dt(t: &str) -> Option<NaiveDateTime> {
     let t = t.trim();
     if let Ok(d) = DateTime::parse_from_rfc3339(t) { return Some(d.naive_utc()); }
-    let t = t.trim_end_matches(" GMT").trim_end_matches('Z');
-    ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S%.f", "%m/%d/%Y %H:%M", "%m/%d/%Y %I:%M %p", "%m/%d/%Y %H:%M:%S", "%m/%d/%Y %I:%M:%S %p"].iter().find_map(|f| NaiveDateTime::parse_from_str(t, f).ok())
+    // A suffix specifies the offset at that instant, even out of season.
+    let (t, minutes) = t.rsplit_once(' ').and_then(|(time, zone)| {
+        crate::zone::suffix(zone).map(|m| (time.trim_end(), m))
+    }).unwrap_or((t.trim_end_matches('Z'), 0));
+    ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M", "%m/%d/%Y %H:%M", "%m/%d/%Y %I:%M %p", "%m/%d/%Y %H:%M:%S", "%m/%d/%Y %I:%M:%S %p"].iter().find_map(|f| NaiveDateTime::parse_from_str(t, f).ok())
         // Applications also build midnight as "00:00 AM"
-        .or_else(|| { let (d, time) = t.strip_suffix("AM").or_else(|| t.strip_suffix("am"))?.trim().split_once(" 00:")?; NaiveDateTime::parse_from_str(&format!("{d} 00:{time}"), if time.contains(':') { "%m/%d/%Y %H:%M:%S" } else { "%m/%d/%Y %H:%M" }).ok() })
+        .or_else(|| { let (d, time) = t.strip_suffix("AM").or_else(|| t.strip_suffix("am"))?.trim().split_once(" 00:")?; NaiveDateTime::parse_from_str(&format!("{d} 00:{time}"), if time.contains(':') { "%m/%d/%Y %H:%M:%S" } else { "%m/%d/%Y %H:%M" }).ok() })?
+        .checked_sub_signed(chrono::Duration::minutes(minutes))
 }
 
 /// Orders two scalars the way `=`, `<` and sorting need. None means not comparable.

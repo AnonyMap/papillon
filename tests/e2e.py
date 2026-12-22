@@ -6193,7 +6193,7 @@ def main():
     late = records("pagingInfo:a!pagingInfo(20,3),fetchTotalCount:true")
     eq("empty late page retains count and offset", [late[k] for k in ("startIndex","totalCount","data","identifiers")],[20,2,[],[]])
     eq("skip count explicitly",records("pagingInfo:a!pagingInfo(1,1),fetchTotalCount:false",".totalCount"),-1)
-    for page in ["0,1","1,-2","1,0"]:
+    for page in ["0,1","1,-2"]:
         eq("invalid record paging "+page,records(f"pagingInfo:a!pagingInfo({page})"),None)
     agg = f"""fields:a!aggregationFields(groupings:a!grouping(field:{related},alias:"owner"),
         measures:{{a!measure(function:"COUNT",field:{field},alias:"n"),
@@ -6273,6 +6273,11 @@ def main():
     negative = """a!queryRecordType(recordType:'recordType!RLS Owner',pagingInfo:a!pagingInfo(1,-1),
         filters:a!queryFilter('recordType!RLS Owner.relationships.items.fields.title',"not includes","other")).identifiers"""
     eq("hidden child cannot veto a parent",q(negative).get("value"),[1])
+
+    exercise_collections(adm, dee, made, sql)
+    exercise_expression_options(adm)
+    exercise_catalog(adm)
+    exercise_record_edges(adm, dee, sql)
 
     section("Provisioning with SCIM")
     SC, PO = "/suite/scim/v2", ["urn:ietf:params:scim:api:messages:2.0:PatchOp"]
@@ -7139,6 +7144,156 @@ def main():
     logs = "".join(f.read_text() for n in (a, b, prod) for f in n.home.rglob("server.log")); check("no panics or passwords in the logs", "panicked" not in logs and "first console pw" not in logs and dk not in logs, [l for l in logs.splitlines() if "panick" in l][:3])
     check("audit log records the deployment", "deployment" in (prod.home / "logs/audit.csv").read_text())
     return a, b, prod
+
+def exercise_collections(adm, dee, made, sql):
+    section("Grouping and measuring separate record relationships")
+    studio = "/suite/api/studio/"
+    key = dict(name="id",type="Integer",key=True)
+    parent = dict(name="parentId",type="Integer")
+    boxes = made("FLT Box","flt_box",[key])
+    tags = made("FLT Tag","flt_tag",[key,parent,dict(name="tag",type="Text")])
+    costs = made("FLT Cost","flt_cost",[key,parent,dict(name="amount",type="Integer")])
+    def update(obj, **lists):
+        path = studio+"objects/"+obj["uuid"]
+        c,r = adm("PUT",path,dict(version=adm("GET",path)[1]["version"],lists=lists))
+        assert c == 200,r
+    def link(name, child):
+        return {"name":name,"type":"ONE_TO_MANY","target":child["uuid"],
+                "from":boxes["data"]["fields"][0]["uuid"],"to":child["data"]["fields"][1]["uuid"]}
+    update(boxes,relationships=[link("tags",tags),link("costs",costs)])
+    assert sql("""insert into appdata.flt_box(id) values (1),(2),(3),(4);
+        insert into appdata.flt_tag(id,parentid,tag) values (1,1,'A'),(2,1,'A'),(3,1,'B'),(4,2,'A'),(5,4,'A');
+        insert into appdata.flt_cost(id,parentid,amount) values (1,1,3),(2,1,6),(3,2,6),(4,3,9),(5,4,15)""")
+    tag = "'recordType!FLT Box.relationships.tags.fields.tag'"
+    amount = "'recordType!FLT Box.relationships.costs.fields.amount'"
+    query = f"""a!queryRecordType(recordType:'recordType!FLT Box',fields:a!aggregationFields(
+        groupings:a!grouping(field:{tag},alias:"tag"),
+        measures:{{a!measure(function:"COUNT",field:{tag},alias:"items"),
+        a!measure(function:"SUM",field:{amount},alias:"total"),
+        a!measure(function:"AVG",field:{amount},alias:"mean"),
+        a!measure(function:"DISTINCT_COUNT",field:{amount},alias:"different"),
+        a!measure(function:"COUNT",field:{amount},alias:"small",filters:a!queryFilter({amount},"<",6))}}),
+        pagingInfo:a!pagingInfo(1,-1)).data"""
+    def run(client, expr=query): return client("POST",studio+"test",dict(expression=expr))
+    empty = dict(tag=None,items=0,total=9,mean=9,different=1,small=0)
+    eq("repeat tags count once per box for independent costs",run(adm)[1].get("value"),[
+        dict(tag="A",items=4,total=30,mean=7.5,different=3,small=1),
+        dict(tag="B",items=1,total=9,mean=4.5,different=2,small=1),empty])
+    tag_id = tag.replace(".tag'",".id'")
+    pair = query.replace(f'groupings:a!grouping(field:{tag},alias:"tag")',
+        f'groupings:{{a!grouping(field:{tag},alias:"tag"),a!grouping(field:{tag_id},alias:"k")}}')
+    eq("every grouping key participates in deduplication",[row["total"] for row in run(adm,pair)[1]["value"]],[9,9,6,15,9,9])
+    for obj,limit in [(boxes,4),(tags,3),(costs,2)]:
+        update(obj,rowSecurity=[dict(everyone=True,expr=f"""a!queryFilter('recordType!{obj["name"]}.fields.id',"<>",{limit})""")])
+    eq("all three row rules restrict totals",run(dee)[1].get("value"),[
+        dict(tag="A",items=3,total=9,mean=4.5,different=2,small=1),empty])
+    group = adm("POST",studio+"objects",dict(kind="group",name="FLT Inspectors"))[1]["uuid"]
+    for obj in [tags,costs]:
+        update(obj,fieldSecurity={obj["data"]["fields"][2]["uuid"]:[group]})
+        eq("hidden field in "+obj["name"]+" blocks aggregation",run(dee)[0],400)
+        update(obj,fieldSecurity={})
+
+def exercise_expression_options(adm):
+    section("Expression settings")
+    studio = "/suite/api/studio/"
+    def value(expr): return adm("POST",studio+"test",dict(expression=expr))[1]
+    groups = [adm("POST",studio+"objects",dict(kind="group",name="FLT "+name))[1]["uuid"] for name in ("Red","Green")]
+    assert adm("POST","/suite/api/admin/groups/"+groups[0]+"/members",dict(id="dee"))[0]==200
+    both = '{"'+groups[0]+'","'+groups[1]+'"}'
+    for flag,result in [("true",False),("false",True)]:
+        eq("matchAllGroups "+flag,value(f'a!isUserMemberOfGroup("dee",{both},matchAllGroups:{flag})').get("value"),result)
+    for expr,key in [('a!grouping(label:"A")',"label"),('a!addDateTime(now(),years:1,useProcessCalendar:true)',"useProcessCalendar"),
+                     ('a!addDateTime(now(),processCalendarName:"Unused")',"processCalendarName")]:
+        check("reject "+expr,key in value(expr).get("error",""))
+    # Friday 16:30 plus two working hours lands on Monday morning.
+    add = 'a!addDateTime(startDateTime:datetime(2028,6,9,16,30),hours:2,useProcessCalendar:true)'
+    eq("calendar skips the weekend",value(f'text({add},"yyyy-MM-dd HH:mm")').get("value"),"2028-06-12 10:30")
+    calendar = "/suite/api/admin/calendar?name=FLT"
+    assert adm("POST",calendar,dict(days=[1,2,3,4,5],start="10:00:00",end="17:00:00",holidays=["2028-06-12"]))[0]==200
+    try:
+        named = add[:-1]+',processCalendarName:"FLT")'
+        eq("named calendar skips holiday",value(f'text({named},"yyyy-MM-dd HH:mm")').get("value"),"2028-06-13 11:30")
+    finally:
+        assert adm("DELETE",calendar)[0]==200
+    tag = "'recordType!FLT Box.relationships.tags.fields.tag'"
+    group = f'a!grouping(field:{tag},alias:"tag",formatValue:"Group "&fv!value)'
+    measure = f'a!measure(function:"COUNT",field:{tag},label:"Tags",alias:"n")'
+    chart = f"""a!lineChartField(data:'recordType!FLT Box',config:a!lineChartConfig(primaryGrouping:{group},measures:{measure}))"""
+    ui = Screen(adm,kind="preview",expression=chart).ui
+    eq("chart formats categories and labels the series",(ui["categories"][0],ui["series"][0]["label"]),("Group A","Tags"))
+    modern = chart.replace(measure,f'a!measure({tag},"COUNT","n","By tag")')
+    eq("field-first measure label",Screen(adm,kind="preview",expression=modern).ui["series"][0]["label"],"By tag")
+    formatted = measure[:-1]+',formatValue:"INTEGER")'
+    check("unsupported chart measure format named","formatValue" in str(value(chart.replace(measure,formatted))))
+    raw = f"""a!queryRecordType(recordType:'recordType!FLT Box',fields:a!aggregationFields(groupings:{group},measures:{formatted}),
+        pagingInfo:a!pagingInfo(1,1)).data"""
+    eq("presentation options leave query keys and values raw",value(raw).get("value"),[dict(tag="A",n=4)])
+    def refused(name,key,arg="true"):
+        expr = f'a!buttonWidget(label:"Try",saveInto:a!{name}({key}:{arg}))'
+        c,r = Screen(adm,kind="preview",expression=expr).send("Try")
+        check(name+" refuses "+key,c==400 and key in str(r),r)
+    refused("startProcess","onIncomplete",'error("must stay lazy")')
+    refused("startProcess","isSynchronous")
+    refused("createKnowledgeCenter","description",'"note"')
+    for source in ["DataStoreEntity","ProcessReport"]:
+        for fmt in ["Excel","Csv"]:
+            for key in ["documentDescription","documentToUpdate"] + (["csvDelimiter"] if fmt=="Csv" else
+                    ["sheetName","sheetNumber","startingCell","customCellPositions","customCellValues"]):
+                refused("export"+source+"To"+fmt,key)
+
+def exercise_catalog(adm):
+    section("Expression catalog and editor help")
+    studio = "/suite/api/studio/"
+    names = set(adm("GET",studio+"catalog")[1]["functions"])
+    docs = {}
+    for line in (ROOT/"web/docs.js").read_text().split("const T = `",1)[1].split("`",1)[0].strip().splitlines():
+        name, _, params, _ = line.split("|",3)
+        docs[name.lower()] = [] if params=="-" else params.split(", ")
+    bad = []
+    # Missing data is fine. An unknown function or parameter is not.
+    for name in sorted(names | docs.keys()):
+        args = ", ".join(k+":null" for k in docs.get(name,[]))
+        if name=="a!map": args = "name:null"
+        if name=="a!localvariables": args = "local!name:null,local!name"
+        expr = f"{name}({args})"
+        c,r = adm("POST",studio+"test",dict(expression=expr))
+        if "only run when something is saved" in str(r):
+            # Reach the real service dispatcher. Never let an empty onError hide a failure.
+            expr = expr.replace("onError:null","onError:error(fv!errorMessage)")
+            screen = Screen(adm,kind="preview",expression=f'a!buttonWidget(label:"Run",saveInto:{expr})')
+            c,r = screen.send("Run")
+        if c not in (200,400) or any(msg in str(r).lower() for msg in (
+                "isn't in papillon yet","isn't supported yet","unknown function","no function",
+                "doesn't support","no input named","unknown parameter","unknown argument")):
+            bad.append((name,r))
+    check(f"{len(names | docs.keys())} catalog and documented calls resolve",not bad,bad)
+
+def exercise_record_edges(adm, dee, sql):
+    section("Record filters, nulls and page boundaries")
+    assert sql("insert into appdata.flt_tag(id,parentid,tag) values (6,2,null),(7,3,'C')")
+    box = "'recordType!FLT Box.fields.id'"
+    tag = "'recordType!FLT Box.relationships.tags.fields.tag'"
+    def query(page="1,-1",extra="",client=adm):
+        expr = f"""a!queryRecordType(recordType:'recordType!FLT Box',pagingInfo:a!pagingInfo({page}),fetchTotalCount:true{extra})"""
+        return client("POST","/suite/api/studio/test",dict(expression=expr))[1].get("value",{})
+    for op,want in [("in",[]),("not in",[1,2,3,4])]:
+        test = f'a!queryFilter({box},"{op}",{{}})'
+        eq(op+" empty list",query(extra=",filters:"+test).get("identifiers"),want)
+        skip = f',filters:a!queryLogicalExpression(operator:"AND",filters:{test},ignoreFiltersWithEmptyValues:true)'
+        eq("skip empty "+op+" keeps row security",query(extra=skip,client=dee).get("identifiers"),[1,2,3])
+    for op,want in [("in",[2]),("not in",[1,3,4])]:
+        eq(op+" with null among keys",query(extra=f',filters:a!queryFilter({box},"{op}",{{2,null}})').get("identifiers"),want)
+    eq("ignore a null optional input",query(extra=f',filters:a!queryLogicalExpression(operator:"AND",filters:a!queryFilter({box},"=",null),ignoreFiltersWithEmptyValues:true)').get("totalCount"),4)
+    eq("null child does not hide a non-null sibling",query(extra=f',filters:a!queryFilter({tag},"not null")').get("identifiers"),[1,2,3,4])
+    for asc,want in [("true",[2,1,4,3]),("false",[3,1,2,4])]:
+        page = f"1,-1,{{a!sortInfo({tag},{asc}),a!sortInfo({tag},true)}}"
+        eq("repeat related sort with null "+asc,query(page).get("identifiers"),want)
+    grouped = f',fields:a!aggregationFields(groupings:a!grouping(field:{tag},alias:"tag"))'
+    for extra in ["",grouped]:
+        for start,batch in [(1,0),(99,2)]:
+            result = query(f"{start},{batch}",extra)
+            eq(f"empty page keeps count and offset ({start},{batch}, grouped {bool(extra)})",
+               [result.get(k) for k in ("data","identifiers","totalCount","startIndex","batchSize")],[[],[],4,start,batch])
 
 if __name__ == "__main__":
     name = f"papillon-e2e-{os.getpid()}"
