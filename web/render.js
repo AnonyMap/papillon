@@ -238,22 +238,10 @@ export function fieldValue(type, raw, locale = session.user?.locale) {
   return type === 'Time' ? time : date + 'T' + time;
 }
 
-// Native date inputs clear impossible dates before change fires. Keep a text
-// input as the source of truth and offer the browser picker alongside it.
+// The browser's own date and time inputs follow its language and work with a phone's picker.
 export function entryControl(e, type) {
-  const native = { Date: 'date', DateTime: 'datetime-local', Time: 'time' }[type];
-  if (!native || !e.showPicker) return e;
-  const picker = h('input', { type: native, tabindex: -1, 'aria-hidden': 'true', onchange: () => {
-    e.value = picker.value;
-    e.dispatchEvent(new Event('input', { bubbles: true }));
-    e.dispatchEvent(new Event('change', { bubbles: true }));
-    e.focus();
-  } });
-  return h('div', { class: 'entry-control' }, e, picker, h('button', { type: 'button', class: 'icon-btn', disabled: e.disabled,
-    'aria-label': type === 'Time' ? 'Open clock' : 'Open calendar', onclick: () => {
-      picker.value = e.value;
-      picker.showPicker();
-    } }, icon(type === 'Time' ? 'clock' : 'calendar')));
+  e.type = { Date: 'date', DateTime: 'datetime-local', Time: 'time' }[type] || 'text';
+  return e;
 }
 
 function formatted(type, show = plain) {
@@ -263,11 +251,11 @@ function formatted(type, show = plain) {
     const value = String(show(v.value) ?? '');
     const e = h('input', { type: 'text', disabled: v.disabled, value: draft?.raw ?? (type === 'Decimal' ? value.replace('.', separators(session.user?.locale).decimal) : value),
       style: type === 'Date' ? { textAlign: v.align?.toLowerCase() } : null,
-      placeholder: v.placeholder || { Date: 'YYYY-MM-DD', DateTime: 'YYYY-MM-DD HH:MM' }[type],
+      placeholder: v.placeholder,
       inputmode: { Integer: 'numeric', Decimal: 'decimal' }[type],
       ...typing(v, raw => {
         let x;
-        try { x = fieldValue(type, raw); }
+        try { x = e.validity.badInput ? impossible() : fieldValue(type, raw); }
         catch (err) {
           cx.invalid?.set(id, { raw, message: err.message });
           error(err.message);
@@ -278,6 +266,12 @@ function formatted(type, show = plain) {
         change(v, cx, !x ? null : type === 'Date' ? { $date: x } : type === 'DateTime' ? { $wall: x, $zone: timeZone() } :
           type === 'Integer' && Number.isSafeInteger(+x) ? +x : x);
       }) });
+    // The browser keeps an impossible date to itself: its value is empty and no change is announced
+    const impossible = () => { throw new Error(type === 'Date' ? 'This date doesn’t exist or isn’t complete.' : 'This date and time doesn’t exist or isn’t complete.'); };
+    e.addEventListener('blur', () => {
+      if (!e.validity.badInput) return;
+      try { impossible(); } catch (err) { cx.invalid?.set(id, { raw: '', message: err.message }); error(err.message); }
+    });
     const field = wrap(v, cx, entryControl(e, type)), msgs = field.querySelector('.msgs');
     function error(message) {
       if (message) {

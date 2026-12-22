@@ -534,9 +534,6 @@ button[aria-disabled=true] { opacity: .65; cursor: progress; }
 .table.edit .row-handle button { cursor: grab; }
 .tip.dismissed .tip-text { display: none; }
 
-.entry-control { display: flex; align-items: center; position: relative; }
-.entry-control > input:first-child { flex: 1; min-width: 0; }
-.entry-control > input[aria-hidden] { position: absolute; right: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 
 .head > h1, .news .entry, .grid-head > h3 { overflow-wrap: anywhere; }
 .head > select, .guidance .row > select.slim { min-width: 0; max-width: 100%; }

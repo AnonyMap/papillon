@@ -112,7 +112,9 @@ with sync_playwright() as p:
         except Exception: pass
     expect(bc.locator(".picker .chip", has_text="Ivan")).to_be_visible(); bc.get_by_label("Date").fill(time.strftime("%Y-%m-%d", time.gmtime())); bc.get_by_label("Date").blur()
     bc.get_by_role("button", name="Schedule").click()
-    expect(bc.get_by_role("button", name="Schedule")).to_have_count(0); done("an inspection is scheduled, choosing equipment that depends on the building")
+    try: expect(bc.get_by_role("button", name="Schedule")).to_have_count(0)
+    except AssertionError: print(bc.locator("body").inner_text()[-1500:]); shot(bc, "schedule-stuck"); raise
+    done("an inspection is scheduled, choosing equipment that depends on the building")
     become(bc, "Ivan"); bc.goto(URL + "/suite/sites/compliance/page/dashboard"); ready(bc); expect(bc.get_by_role("link", name="Carry out the inspection").first).to_be_visible(timeout=30000); done("the inspector gets it")
     become(bc, "Sam"); bc.goto(URL + "/suite/sites/compliance/page/buildings"); ready(bc); expect(bc.locator(".table tbody tr")).to_have_count(3); done("a site manager sees only their three buildings")
     bc.close()

@@ -255,16 +255,15 @@ const V = {
     const checks = days.map((_, i) => h('input', { type: 'checkbox', checked: cal.days.includes(i + 1) }));
     const start = input(cal.start.slice(0, 5)), end = input(cal.end.slice(0, 5));
     const hours = (label, x) => {
-      const group = field(label, x);
-      group.append(entryControl(x, 'Time'));
-      return group;
+      entryControl(x, 'Time');
+      return field(label, x);
     };
     const holidays = h('textarea', { rows: 6, placeholder: '2026-12-25', value: cal.holidays.join('\n') });
     const save = async () => {
       const selected = checks.flatMap((c, i) => c.checked ? [i + 1] : []);
       if (!selected.length) return toast('Choose at least one working day', true);
       for (const x of [start, end]) {
-        try { x.value = fieldValue('Time', x.value); }
+        try { if (x.validity.badInput) throw new Error('Enter a time from 00:00 to 23:59.'); x.value = fieldValue('Time', x.value); }
         catch (e) { x.focus(); return toast(e.message, true); }
       }
       if (!start.value || !end.value || start.value >= end.value) return toast('Close after opening on the same day', true);

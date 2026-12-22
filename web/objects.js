@@ -370,13 +370,12 @@ async function recordType(st, body) {
           (search, page) => send({ action: 'choices', field: f.name, search, page }));
         const x = paged ? paged.control : options ? select([['', 'Choose…'], ...options.map((v, i) => [String(i), v.label])], '') :
           ty === 'Boolean' ? select([['', 'Choose…'], ['true', 'Yes'], ['false', 'No']], '') :
-          input('', { placeholder: { Date: 'YYYY-MM-DD', DateTime: 'YYYY-MM-DD HH:MM', Time: 'HH:MM' }[ty] });
+          input('');
         x.required = required;
         controls.set(f.name, { x, options, paged, typed, ty });
         const group = field(f.label || f.name, x, (options ? 'Related record' : { User: 'Username', Document: 'Document ID', Group: 'Group ID' }[ty] || ty) + (required ? ' · Required' : ''));
         if (typed) {
-          const label = group.querySelector('label'), control = entryControl(x, ty);
-          label.after(control);
+          entryControl(x, ty);
           x.oninput = () => x.setCustomValidity('');
         }
         if (paged) x.before(paged.bar);
