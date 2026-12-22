@@ -765,3 +765,66 @@ fn limits_and_mixed_sorting() {
     // Long mixed lists made the standard sort give up when the order went in circles
     is(r#"length(a!sortList(a!forEach(enumerate(400), if(mod(fv!item, 3) = 0, tostring(mod(fv!item * 37, 101)), mod(fv!item * 53, 97)))))"#, "400");
 }
+
+#[test]
+fn functions_answer_as_documented() {
+    // Lists in, lists out
+    is(r#"find({"b", "x"}, {"abc", "pqx"})"#, "2; 3");
+    is(r#"search("o", "Octopod", {1, 2})"#, "1; 4");
+    is(r#"length(find({}, "abc"))"#, "0");
+    is(r#"len("ab", null, "xyz")"#, "2; 0; 3");
+    is("date({2031, 2032}, {2, 3}, 5)", "2/5/2031; 3/5/2032");
+    is("time({7, 8}, 30)", "7:30 AM; 8:30 AM");
+    is(r#"tointeger("5", "6")"#, "5; 6");
+    is("fact({3, 4})", "6; 24");
+    is("floor(7.7, {2, 0.5})", "6; 7.5");
+    // Dates
+    is("date(14, 2, 3)", "2/3/2014");
+    is("date(71, 2, 3)", "2/3/1971");
+    is("date(12000, 1, 1)", "");
+    is("datetime(2031, 5, 6, 25, 61, 0)", "5/6/2031 2:01 AM GMT");
+    is("datetime(2031, 5, 6, 1, -30, 0)", "5/6/2031 12:30 AM GMT");
+    is(r#"todate({"25-12-2031", "04/31/2031", "31-02-2032"})"#, "12/25/2031; 4/30/2031; 2/29/2032");
+    fails(r#"todate("45-12-2031")"#, "Cannot read");
+    // Lists keep their type
+    is(r#"append({1, 2}, "x")"#, "1; 2; ");
+    is("append({1, 2}, 3.6)", "1; 2; 4");
+    is(r#"append({1, "x"}, 3.6)"#, "1; x; 3.6");
+    is(r#"append({"a"}, 5)"#, "a; 5");
+    is("append({}, 5.5)", "5.5");
+    is("insert({7, 8, 9}, {1, 2}, {1, 3})", "1; 7; 8; 2; 9");
+    is("insert({7, 8}, 5, 9)", "7; 8; 5");
+    is("insert({7, 8}, 5, 0)", "7; 8; 5");
+    is("insert({7, 8}, {5, 6}, 2)", "7; 5; 6; 8");
+    is("length({7, null, 8})", "2");
+    is(r#"a!update({a!map(n: 1), a!map(n: 2)}, "n", {5, 6}).n"#, "5; 6");
+    is(r#"a!update({a!map(n: 1), a!map(n: 2)}, "n", 9).n"#, "9; 9");
+    is(r#"a!keys(remove(a!map(x: 1, y: 2, z: 3), {"x", "z"}))"#, "y");
+    is("where({false, false}, -1)", "-1");
+    is("where({false, true}, -1)", "2");
+    // Nulls in lists don't count against and()
+    is("and({true, null, true})", "Yes");
+    is("and(true, null)", "No");
+    is(r#"and(3, "", true)"#, "Yes");
+    is(r#"and("", "")"#, "No");
+    is("or({null, false})", "No");
+    // Numbers
+    is("a!round(4.345)", "4.34"); is("a!round(4.355)", "4.36"); is("a!round(-7.5, 0)", "-8"); is("a!roundup(4.321)", "4.33"); is("a!rounddown(4.329)", "4.32");
+    is("a!fixed(6543.217, 1)", "6,543.2"); is("a!fixed(6543.217, 1, true)", "6543.2");
+    is("length(a!rand(3))", "3");
+    is("infinity() - infinity()", ""); is("-infinity()", "-∞"); is("isinfinite({1, infinity()})", "No; Yes"); is("nan()", "");
+    is("frequency({4, 9, 10, 31}, {5, 10})", "1; 2; 1");
+    is(r#"text(2.999, "0.00")"#, "2.99"); is(r#"text(0.1 + 0.2, "0.00")"#, "0.30"); is(r#"text(-0.004, "0.00")"#, "0.00"); is(r##"text(1234.5, "#,##0.00")"##, "1,234.50");
+    is(r#"text(-6.5, "+00.0;-00.0")"#, "-06.5"); is(r#"text(0, "0;-0;none")"#, "none"); is(r#"text(5.9, "0")"#, "5");
+    // Text
+    is(r#"soundex("Robert")"#, "R163"); is(r#"soundex("Tymczak")"#, "T522"); is(r#"soundex("Li")"#, "L000");
+    is(r#"insertkey({"a", "b"}, "<", ">")"#, "<a>; <b>");
+    is(r#"extractanswers({"Colour?", "Size?"}, insertquestions({"Colour?", "Size?"}))"#, "; ");
+    is(r#"extractanswers({"Colour?", "Size?"}, "1. Colour? Red 2. Size? Big <<<===>>>")"#, "Red; Big");
+    is(r#"strip("abc 123")"#, "");
+    // Money
+    is(r#"a!currency("USD", 1234.5)"#, "$1,234.50"); is(r#"a!currency(isoCode: "USD", value: -1234.5, showSeparators: false, format: "CODE")"#, "-USD 1234.50");
+    is(r#"a!currency("JPY", 1234.5)"#, "¥1,235"); is(r#"a!currency("USD", 1234.5, -2)"#, "$1,200"); is(r#"a!currency("EUR", 5, indicatorAlignment: "END")"#, "5.00 €"); is(r#"a!currency("CHF", 5)"#, "CHF 5.00"); is(r#"a!currency("USD", null)"#, "$");
+    fails(r#"a!currency("USD", 1, format: "BIG")"#, "format must be one of");
+    is("topaginginfo(3, 20).batchSize", "20");
+}

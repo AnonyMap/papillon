@@ -749,8 +749,19 @@ impl<'h> Ctx<'h> {
             }
             "and" | "or" => {
                 let stop = n == "or";
-                for a in args { for v in self.eval(&a.value, env)?.items() { if v.truthy() == stop { return Ok(Value::Bool(stop)); } } }
-                Ok(Value::Bool(!stop))
+                // As in Appian, nulls in lists are left out, and so is empty text beside values of other types
+                let (mut blank, mut others) = (false, false);
+                for a in args {
+                    let v = self.eval(&a.value, env)?;
+                    if v.is_null() { if !stop { return Ok(Value::Bool(false)) } continue }
+                    for v in v.items() {
+                        if v.is_null() { continue }
+                        if matches!(&v, Value::Text(t) if t.is_empty()) { blank = true; continue }
+                        others |= !matches!(v, Value::Text(_));
+                        if v.truthy() == stop { return Ok(Value::Bool(stop)); }
+                    }
+                }
+                Ok(Value::Bool(!stop && (!blank || others)))
             }
             "choose" => {
                 let k = ev("key", 0)?.int().unwrap_or(0);
@@ -1948,6 +1959,10 @@ pub fn binary(op: &str, a: &Value, b: &Value) -> Result<Value> {
 }
 
 fn binary_with_budget(op: &str, a: &Value, b: &Value, used: &Cell<u8>) -> Result<Value> {
+    // Infinity less infinity and the like have no answer, which is null in Appian
+    Ok(match operate(op, a, b, used)? { Value::Dec(x) if x.is_nan() => Value::Null, v => v })
+}
+fn operate(op: &str, a: &Value, b: &Value, used: &Cell<u8>) -> Result<Value> {
     if op != "&" {
         if let (Value::List(_), _) | (_, Value::List(_)) = (a, b) {
             let (x, y) = (a.items(), b.items());

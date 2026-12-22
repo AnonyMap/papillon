@@ -44,6 +44,7 @@ pub fn serial_to_dt(d: f64) -> Option<NaiveDateTime> {
 pub fn dt_to_serial(d: NaiveDateTime) -> f64 { (d - epoch().and_hms_opt(0, 0, 0).unwrap()).num_milliseconds() as f64 / 86_400_000.0 }
 
 pub fn fmt_dec(d: f64) -> String {
+    if d.is_infinite() { return if d > 0.0 { "∞" } else { "-∞" }.into() }
     if d.fract() == 0.0 && d.abs() < 1e15 { format!("{}", d as i64) } else {
         let s = format!("{:.10}", d);
         s.trim_end_matches('0').trim_end_matches('.').to_string()
