@@ -364,6 +364,13 @@ function anchor(v, cx, ...content) {
     case 'processTaskLink': { const p = `/suite/tasks/${encodeURIComponent(plain(v.task))}`; return nav(p, () => cx.go.to(p)); }
     case 'startProcessLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: () => cx.send(v['#id'], {}) }, content);
     case 'portalPageLink': case 'sitePageLink': case 'pageLink': {
+      if ('href' in v) {
+        const u = v.href && SAFE(text(v.href)), to = u && new URL(u);
+        if (!u) return h('span', {}, content);
+        if (v.openLinkIn === 'NEW_TAB') return h('a', { href: u, target: '_blank', rel: 'noopener noreferrer' }, content);
+        // Another page of this server opens in place, except in a portal, whose pages load by themselves
+        return to.origin === location.origin && to.pathname.startsWith('/suite/sites/') && cx.go?.to ? nav(to.pathname + to.search, () => cx.go.to(to.pathname + to.search)) : h('a', { href: u }, content);
+      }
       if (cx.go?.portalPage) {
         const href = cx.go.portalPage(text(v.page || v.label), v.parameters || {});
         return href ? h('a', { href }, content) : h('span', {}, content);

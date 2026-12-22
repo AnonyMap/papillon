@@ -1089,6 +1089,14 @@ impl<'h> Ctx<'h> {
                 }
             }
         }
+        if c == "pageLink" {
+            // A page someone can't open is shown as text without a link
+            let to = match f.get("page") { Some(Value::Obj(o)) if o.kind == "site" => "a!urlforsite", Some(Value::Obj(o)) if o.kind == "portal" => "a!urlforportal", _ => "" };
+            if !to.is_empty() {
+                let given = [f["page"].clone(), f.get("urlParameters").cloned().unwrap_or(Value::Null), Value::Null, Value::Null];
+                f.insert("href".into(), self.host.system(to, &given).and_then(|r| r.ok()).unwrap_or(Value::Null));
+            }
+        }
         if c == "orgChartField" {
             let user = match f.get("value") { Some(Value::Obj(o)) => o.id.clone(), Some(v) if !v.is_empty() => v.to_text(), _ => self.host.user() };
             let (path, reports) = self.host.organization(&user, f.get("showAllAncestors").is_some_and(Value::truthy))?;

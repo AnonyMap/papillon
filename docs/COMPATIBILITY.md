@@ -556,7 +556,9 @@ This follows [Appian's active listener behavior](https://docs.appian.com/suite/h
 
 Use `a!urlForSite('site!Shop.pages.product', a!map(id: 12))` or
 `a!urlForPortal('portal!Jobs.pages.job', a!map(topic: "Sales"))`.
-Page references use the object name and page address. Parameters are plain
+`a!pageLink(page: 'site!Shop.pages.product', urlParameters: a!map(id: 12))`
+takes the same references and shows plain text when the person can't open the
+page. Page references use the object name and page address. Parameters are plain
 text in the address. Never include secrets. A portal locale travels as a
 query parameter and does not change the service account's locale.
 `a!urlForRecord('recordType!EQ Request', "TEMPO", {1, 2}, "summary")`

@@ -2633,6 +2633,11 @@ def main():
     eq("generated inputs reach the page", got(dict(parse_qsl(urlsplit(url).query))), "R&D +||yes|2026-12-16")
     timed = link_value(f'a!urlForSite({page_ref},a!map(instant:datetime(2026,12,16,14,3,0),clock:time(9,37,0)))')
     eq("site link carries date-time and time",got(dict(parse_qsl(urlsplit(timed).query))),"14/37")
+    linked = Screen(adm, kind="preview", expression=f"""a!linkField(links: {{
+        a!pageLink(label: "Open", page: {page_ref}, urlParameters: a!map(who: "Ann", n: 4)),
+        a!pageLink(label: "Gone", page: 'site!WS Hello.pages.nowhere')}})""").ui["links"]
+    eq("a page link leads to its page with the inputs", linked[0]["href"], "/suite/sites/ws-hello/page/hi?who=Ann&n=4")
+    eq("and to nothing when the page isn't there", linked[1]["href"], None)
     record_ref = "'recordType!EQ Request'"
     list_url = link_value(f'a!urlForRecord({record_ref}, "TEMPO")')[0]
     eq("record list opens", Screen(adm, kind="recordList", type=list_url.split("/")[-1]).status, 200)
