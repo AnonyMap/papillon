@@ -4,12 +4,14 @@ pub mod calendar;
 pub mod encrypted;
 pub mod eval;
 pub mod functions;
+mod interval;
 pub mod lexer;
 pub mod lint;
 pub mod parser;
 pub mod refs;
 mod screen_state;
 pub mod value;
+mod xml;
 pub mod zone;
 
 pub use eval::{Ctx, Env, Host, NullHost, QueryResult, RuleDef, Target, UiState};

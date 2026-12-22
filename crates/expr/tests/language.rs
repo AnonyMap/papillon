@@ -704,3 +704,49 @@ fn regex_searches_count_as_work() {
     assert_eq!(ctx.run(r#"length(regexallmatches("a",ri!s))"#, &env).unwrap(), Value::Int(50_000));
     assert_eq!(Ctx::new(&NullHost).run(r#"regexreplaceall("a",ri!s,"b")"#, &env).unwrap().to_text(), "b".repeat(50_000));
 }
+
+#[test]
+fn elapsed_days() {
+    assert_eq!(run("date(2026,3,1) - date(2026,2,23)"), Value::Int(6));
+    is("if(today() - (today() - 6) > 5, 1, 0)", "1");
+    is("todecimal(time(15,30,0) - time(3,30,0))", "0.5");
+    is("tointeger(datetime(2026,3,2,22) - datetime(2026,3,1,1))", "1");
+    is("hour(time(1,0,0) - time(3,15,0))", "-2");
+    is("datetime(2026,3,1) + intervalds(1,30,0) - intervalds(2,0,0) = datetime(2026,2,28,23,30)", "Yes");
+    is("time(23,45) + intervalds(0,30,0) = time(0,15)", "Yes");
+    is("intervalds(120,0,1) > 5", "Yes");
+    is("day(intervalds(-49,0,0))", "-2");
+    is("milli(intervalds(0,0,0.375))", "375");
+    is("intervalds(0,30,0) + intervalds(23,30,0) = 1", "Yes");
+    is("tointeger(-intervalds(46,0,0))", "-1");
+    is("todecimal(intervalds(seconds: 0, minutes: 0, hours: 36))", "1.5");
+    is("text(intervalds(36,0,0), \"0.00\")", "1.50");
+}
+
+#[test]
+fn interval_text() {
+    is(r#"text(date(2026,3,1) - date(2026,2,23), "d HH:mm:ss")"#, "6 00:00:00");
+    is(r#"text(intervalds(26,3,4), "d HH:mm:ss")"#, "1 02:03:04");
+    is(r#"text(tointervalds("-1 02:03:04.125"))"#, "-1 02:03:04.125");
+    is(r#"tointervalds("12:00:00") = intervalds(12,0,0)"#, "Yes");
+    is(r#"minute(tointervalds({"01:23:45", "00:01:00"}))"#, "23; 1");
+    fails(r#"tointervalds("1:65:00")"#, "interval");
+    fails("intervalds(1e300,0,0)", "interval");
+    let v = run("intervalds(0,0,0.001)");
+    assert_eq!(Value::from_storage(&v.to_storage()).to_text(), "0 00:00:00.001");
+}
+
+#[test]
+fn xml_values() {
+    is(r#"toxml("a < b & c > d")"#, "<value>a &lt; b &amp; c &gt; d</value>");
+    is(r#"toxml(a!map(due: date(2026,3,5), amounts: {1,2.25}), false, "order", "urn:x&y")"#,
+        r#"<order xmlns="urn:x&amp;y"><due>2026-03-05</due><amounts><item>1</item><item>2.25</item></amounts></order>"#);
+    is(r#"a!toXml(name: "box", format: true, value: {true, null})"#, "<box>\n  <item>true</item>\n  <item></item>\n</box>");
+    let env = Env::root();
+    env.set("ri", "row", Value::from_json(&serde_json::json!({"$type":"Part","$v":{"label":"A'B\"C"}})));
+    assert_eq!(Ctx::new(&NullHost).run("toxml(ri!row)", &env).unwrap().to_text(), "<value><label>A&apos;B&quot;C</label></value>");
+    is("toxml(0.00000000001)", "<value>0.00000000001</value>");
+    fails(r#"toxml(1, false, "a/><b")"#, "XML name");
+    fails(r#"toxml(rept("&", 2000000))"#, "10,000,000");
+    fails(r#"toxml(char(1))"#, "XML");
+}

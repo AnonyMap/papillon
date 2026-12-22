@@ -24,6 +24,7 @@ pub enum Value {
     Encrypted(EncryptedText),
     Date(NaiveDate),
     Time(NaiveTime),
+    Interval(i64), // milliseconds
     /// Always GMT.
     DateTime(NaiveDateTime),
     List(Arc<Vec<Value>>),
@@ -83,13 +84,14 @@ impl Value {
         match self {
             Value::Null => "Null", Value::Bool(_) => "Boolean", Value::Int(_) => "Number (Integer)",
             Value::Dec(_) => "Number (Decimal)", Value::Text(_) => "Text", Value::Encrypted(_) => "EncryptedText", Value::Date(_) => "Date", Value::Time(_) => "Time",
-            Value::DateTime(_) => "Date and Time", Value::List(_) => "List", Value::Map(_) => "Map",
+            Value::Interval(_) => "Interval (Day to Second)", Value::DateTime(_) => "Date and Time", Value::List(_) => "List", Value::Map(_) => "Map",
             Value::Typed(..) => "Record", Value::Obj(_) => "Object", Value::Func(_) => "Function",
         }
     }
     pub fn truthy(&self) -> bool {
         match self {
             Value::Bool(b) => *b,
+            Value::Interval(ms) => *ms != 0,
             Value::Int(i) => *i != 0,
             Value::Dec(d) => *d != 0.0,
             Value::Text(t) => matches!(t.trim().chars().next(), Some('1' | 't' | 'T' | 'y' | 'Y')),
@@ -99,6 +101,7 @@ impl Value {
     }
     pub fn num(&self) -> Option<f64> {
         match self {
+            Value::Interval(ms) => Some(*ms as f64 / crate::interval::DAY as f64),
             Value::Int(i) => Some(*i as f64),
             Value::Dec(d) => Some(*d),
             Value::Bool(b) => Some(*b as i32 as f64),
@@ -111,12 +114,13 @@ impl Value {
         }
     }
     pub fn int(&self) -> Option<i64> {
-        match self { Value::Int(i) => Some(*i), Value::Text(t) => parse_num(t).map(|n| n.trunc() as i64), v => v.num().map(|n| n.round() as i64) }
+        match self { Value::Interval(ms) => Some(ms / crate::interval::DAY), Value::Int(i) => Some(*i), Value::Text(t) => parse_num(t).map(|n| n.trunc() as i64), v => v.num().map(|n| n.round() as i64) }
     }
     pub fn to_text(&self) -> String {
         match self {
             Value::Null | Value::Func(_) => String::new(),
             Value::Bool(b) => if *b { "Yes" } else { "No" }.into(),
+            Value::Interval(ms) => crate::interval::display(*ms, if ms % 1000 == 0 { "d HH:mm:ss" } else { "d HH:mm:ss.SSS" }),
             Value::Int(i) => i.to_string(),
             Value::Dec(d) => fmt_dec(*d),
             Value::Text(t) => t.to_string(),
@@ -189,6 +193,7 @@ impl Value {
                 _ if v.is_empty() => Value::Null,
                 _ => Value::Encrypted(EncryptedText::seal(&v.to_text())?),
             },
+            "intervalds" | "interval (day to second)" => crate::interval::convert(&v)?,
             "text" | "string" => Value::text(v.to_text()),
             "integer" | "int" | "long" | "number (integer)" => v.int().map_or(Value::Null, Value::Int),
             "decimal" | "double" | "float" | "number (decimal)" => v.num().map_or(Value::Null, Value::Dec),
@@ -216,6 +221,8 @@ impl Value {
         match self {
             Value::Null => J::Null,
             Value::Bool(b) => json!(b),
+            Value::Interval(ms) if storage => json!({ "$interval": ms }),
+            Value::Interval(_) => json!({ "$dec": self.num() }),
             Value::Int(i) => json!(i),
             Value::Dec(d) => json!({ "$dec": if d.is_finite() { json!(d) } else { json!(d.to_string()) } }),
             Value::Text(t) => json!(&**t),
@@ -247,6 +254,7 @@ impl Value {
                 if let Some(data) = s(TAG) {
                     return if storage { Value::Encrypted(EncryptedText(Arc::from(data))) } else { Value::text(MASK) }
                 }
+                if storage { if let Some(ms) = o.get("$interval").and_then(J::as_i64) { return Value::Interval(ms) } }
                 if let Some(d) = o.get("$dec") { return Value::Dec(d.as_f64().or_else(|| d.as_str()?.parse().ok()).unwrap_or(f64::NAN)); }
                 if let Some(d) = s("$date") { return parse_date(d).map_or(Value::Null, Value::Date); }
                 if let Some(d) = s("$dt") { return parse_dt(d).map_or(Value::Null, Value::DateTime); }
@@ -262,6 +270,7 @@ impl Value {
     /// JSON with no type markers, as an outside system expects it.
     pub fn to_plain_json(&self) -> J {
         match self {
+            Value::Interval(_) => json!(self.num()),
             Value::Dec(d) if d.is_finite() => json!(d),
             Value::Dec(_) | Value::Func(_) => J::Null,
             Value::Date(d) => json!(d.to_string()),

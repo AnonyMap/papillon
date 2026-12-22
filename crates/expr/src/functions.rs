@@ -44,9 +44,9 @@ const NAMES: &[&str] = &[
     // text
     "char", "clean", "code", "concat", "concatenate", "exact", "extract", "extractanswers", "find", "fixed", "dollar", "initials", "insertkey", "insertkeyval", "insertquestions", "keyval", "charat", "initcap", "cents", "midb", "replaceb", "searchb", "tohtml", "left", "leftb", "len", "lenb", "like", "lower", "mid", "padleft", "padright", "proper", "replace", "right", "rept", "search", "soundex", "split", "strip", "stripwith", "striphtml", "cleanwith", "substitute", "text", "trim", "upper", "value", "datetext", "a!currency",
     // conversion
-    "toboolean", "todate", "todatetime", "todecimal", "tointeger", "tostring", "totime", "touniformstring", "touser", "togroup", "todocument", "tofolder", "toknowledgecenter", "tocommunity", "toemailaddress", "toemailrecipient", "cast", "varchar", "displayvalue", "a!tojson", "a!fromjson", "a!toxml", "xpathsnippet",
+    "toboolean", "todate", "todatetime", "todecimal", "tointeger", "tostring", "totime", "touniformstring", "touser", "togroup", "todocument", "tofolder", "toknowledgecenter", "tocommunity", "toemailaddress", "toemailrecipient", "cast", "varchar", "displayvalue", "a!tojson", "a!fromjson", "toxml", "a!toxml", "xpathsnippet",
     // dates
-    "date", "datetime", "time", "now", "today", "day", "month", "year", "hour", "minute", "second", "milli", "weekday", "weeknum", "isoweeknum", "dayofyear", "daysinmonth", "edate", "eomonth", "networkdays", "workday", "calisworkday", "caladddays", "calworkdays", "calisworktime", "caladdhours", "calworkhours", "isleapyear", "days360", "yearfrac", "datevalue", "userdate", "userdatetime", "userdatevalue", "usertimevalue", "timevalue", "intervalds", "gmt", "local", "timezoneid", "timezone", "a!adddatetime", "a!subtractdatetime", "lastndays",
+    "date", "datetime", "time", "now", "today", "day", "month", "year", "hour", "minute", "second", "milli", "weekday", "weeknum", "isoweeknum", "dayofyear", "daysinmonth", "edate", "eomonth", "networkdays", "workday", "calisworkday", "caladddays", "calworkdays", "calisworktime", "caladdhours", "calworkhours", "isleapyear", "days360", "yearfrac", "datevalue", "userdate", "userdatetime", "userdatevalue", "usertimevalue", "timevalue", "intervalds", "tointervalds", "gmt", "local", "timezoneid", "timezone", "a!adddatetime", "a!subtractdatetime", "lastndays",
     // information
     "isnull", "null", "true", "false", "runtimetypeof", "a!automationid", "typeof", "typename", "error", "infinity", "isinfinite", "nan", "a!defaultvalue", "a!isnullorempty", "a!isnotnullorempty", "a!keys", "a!listtype", "not", "a!map",
     // maths
@@ -113,6 +113,16 @@ fn like(s: &[char], p: &[char]) -> bool {
 pub fn format_text(v: &Value, f: &str) -> String { format_zone(v, f, "GMT") }
 
 fn format_zone(v: &Value, f: &str, label: &str) -> String {
+    if let Value::Interval(ms) = v {
+        if f.is_empty() || f.eq_ignore_ascii_case("default") { return v.to_text() }
+        if !f.contains(['#', '0']) { return crate::interval::display(*ms, f) }
+    }
+    // Plain date subtraction remains an integer, including in stored applications.
+    if let Value::Int(days) = v {
+        if f.contains(':') && f.contains(['h', 'H']) && !f.contains(['0', '#']) {
+            if let Some(ms) = days.checked_mul(crate::interval::DAY) { return crate::interval::display(ms, f) }
+        }
+    }
     // Named formats. Record lists that Appian generates use "default"
     let (date, time) = match f.trim().to_lowercase().as_str() { "default" | "medium" => ("MMM d, yyyy", "h:mm a"), "short" => ("M/d/yy", "h:mm a"), "long" => ("MMMM d, yyyy", "h:mm:ss a"), "full" => ("EEEE, MMMM d, yyyy", "h:mm:ss a"), _ => ("", "") };
     let named = match v { _ if date.is_empty() => None, Value::DateTime(_) => Some(format!("{date}, {time}")), Value::Date(_) => Some(date.to_string()), Value::Time(_) => Some(time.to_string()), _ => None };
@@ -218,6 +228,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "readexcelcellbyname" => &["excelDocument", "cellName", "sheetNumber"],
         "hmacsha256" | "hmacsha512" => &["text", "key", "encoding"],
         "base64encode" | "base64decode" | "encodebase64" | "decodebase64" | "sha256" | "sha512" | "hashvalue" | "reversestring" | "striphtml" => &["text", "algorithm"],
+        "toxml" | "a!toxml" => &["value", "format", "name", "namespace"],
         "tojson" | "fromjson" => &["value"],
         "readexcelsheet" => &["excelDocument", "sheetNumber", "startRow", "numberOfColumns", "password", "stopReadingAtFirstBlankRow"],
         "readexcelsheetpaging" => &["excelDocument", "sheetNumber", "pagingInfo", "numberOfColumns", "password", "stopReadingAtFirstBlankRow"],
@@ -230,6 +241,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!isnullorempty" | "a!isnotnullorempty" | "a!tojson" | "a!fromjson" | "a!flatten" | "tostring" | "isnull" => &["value", "removeNullOrEmptyFields"],
         "a!update" => &["data", "index", "value"],
         "index" | "property" => &["data", "index", "default"],
+        "intervalds" => &["hours", "minutes", "seconds"],
+        "tointervalds" => &["value"],
         "text" | "datetext" => &["value", "format"],
         "substitute" => &["text", "oldText", "newText", "instanceNum"],
         "find" | "search" => &["findText", "withinText", "startNum"],
@@ -590,6 +603,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             let mac = if n == "hmacsha256" { hmac::<sha2::Sha256>(64, t(1).as_bytes(), t(0).as_bytes()) } else { hmac::<sha2::Sha512>(128, t(1).as_bytes(), t(0).as_bytes()) };
             Value::text(if t(2).eq_ignore_ascii_case("base64") { base64::engine::general_purpose::STANDARD.encode(mac) } else { mac.iter().map(|b| format!("{b:02x}")).collect() })
         }
+        "toxml" | "a!toxml" => crate::xml::write(&g(0), g(1).truthy(), &t(2), &t(3))?,
         "tojson" | "a!tojson" => { let mut j = g(0).to_plain_json(); if named.get("removeNullOrEmptyFields").is_some_and(|v| v.truthy()) { prune(&mut j) } Value::text(j.to_string()) }
         "fromjson" | "a!fromjson" => Value::from_json(&serde_json::from_str(&t(0)).map_err(|e| ExprError::new(format!("This isn't valid JSON: {e}")))?),
         "urlencode" => Value::text(url_encode(&t(0))),
@@ -599,8 +613,18 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "date" | "userdate" => NaiveDate::from_ymd_opt(int(0, 0) as i32, 1, 1).and_then(|d| add_months(d, int(1, 1) - 1)).map_or(Ok(Value::Null), |d| days_after(d, int(2, 1).saturating_sub(1)).map(Value::Date))?,
         "datetime" | "userdatetime" => NaiveDate::from_ymd_opt(int(0, 0) as i32, int(1, 1) as u32, int(2, 1) as u32).and_then(|d| d.and_hms_opt(int(3, 0) as u32, int(4, 0) as u32, int(5, 0) as u32)).map_or(Value::Null, Value::DateTime),
         "time" => ms_time(((int(0, 0) * 60 + int(1, 0)) * 60 + int(2, 0)) * 1000 + int(3, 0)),
-        "day" => d1(&|d| Value::Int(d.day() as i64))?, "month" => d1(&|d| Value::Int(d.month() as i64))?, "year" => d1(&|d| Value::Int(d.year() as i64))?,
-        "hour" | "minute" | "second" | "milli" => { let p = |x: u32, y: u32, z: u32| Value::Int(match n { "hour" => x, "minute" => y, _ => z } as i64); if let Value::Time(t) = g(0) { p(t.hour(), t.minute(), t.second()) } else { d1(&|d| p(d.hour(), d.minute(), d.second()))? } }
+        "day" => map1(&g(0), &|v| Ok(match v {
+            Value::Interval(ms) => Value::Int(ms / crate::interval::DAY),
+            _ => v.datetime().map_or(Value::Null, |d| Value::Int(d.day() as i64)),
+        }))?,
+        "month" => d1(&|d| Value::Int(d.month() as i64))?, "year" => d1(&|d| Value::Int(d.year() as i64))?,
+        "hour" | "minute" | "second" | "milli" => map1(&g(0), &|v| {
+            if let Value::Interval(ms) = v {
+                return Ok(Value::Int(match n { "hour" => ms / 3_600_000 % 24, "minute" => ms / 60_000 % 60, "second" => ms / 1000 % 60, _ => ms % 1000 }))
+            }
+            let time = match v { Value::Time(t) => Some(*t), _ => v.datetime().map(|d| d.time()) };
+            Ok(time.map_or(Value::Null, |t| Value::Int(match n { "hour" => t.hour(), "minute" => t.minute(), "second" => t.second(), _ => t.nanosecond() / 1_000_000 } as i64)))
+        })?,
         "weekday" => { let k = int(1, 1); d1(&|d| { let w = weekday(d.date()) as i64; Value::Int(match k { 2 => (w + 5) % 7 + 1, 3 => (w + 5) % 7, _ => w }) })? }
         "weeknum" | "isoweeknum" => {
             let mode = int(1, 1);
@@ -623,7 +647,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "days360" => { let (x, y) = (need_date(0)?, need_date(1)?); Value::Int((y.year() - x.year()) as i64 * 360 + (y.month() as i64 - x.month() as i64) * 30 + y.day().min(30) as i64 - x.day().min(30) as i64) }
         "yearfrac" => Value::Dec((need_date(1)? - need_date(0)?).num_days().abs() as f64 / 365.0),
         "lastndays" => { let x = crate::zone::wall(ctx.host.now(), zone()?)?.date(); let d = need_date(1).unwrap_or(x); Value::Bool(d <= x && (x - d).num_days() <= int(0, 0)) }
-        "intervalds" => Value::Dec(((f(0)? * 60.0 + f(1)?) * 60.0 + f(2)?) / 86400.0),
+        "intervalds" => crate::interval::milliseconds(((f(0)? * 60.0 + f(1)?) * 60.0 + f(2)?) * 1000.0)?,
+        "tointervalds" => map1(&g(0), &crate::interval::convert)?,
         "timezoneid" => Value::text(ctx.host.zone()),
         "timezone" => Value::Int(crate::zone::minutes(ctx.host.now(), zone()?, true)),
         "gmt" | "local" | "offsetfromgmt" => {

@@ -161,16 +161,74 @@ export function table(heads, rows, empty = 'Nothing here yet.') {
 }
 
 // Line icons drawn for Papillon, 24 x 24
+const page = 'M4 2h11l5 5v15H4zM15 2v5h5';
+const person = 'M12 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 21q1-9 12-5l1 5';
+const ring = 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0';
+const month = 'M3 5h18v16H3zM3 10h18M8 3v4M16 3v4';
 const I = {
+  'file-archive': page + 'M10 3h2v2h-2v2h2v2h-2v2h2v2M9 14h4v4H9z',
+  'file-code': page + 'M9 11l-3 3 3 3M15 11l3 3-3 3M13 10l-2 8',
+  'file-audio': page + 'M11 17V9l5 1M11 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  'file-video': page + 'M9 10l7 4-7 4z',
+  'file-upload': page + 'M12 19v-9M8 14l4-4 4 4',
+  'file-download': page + 'M12 10v9M8 15l4 4 4-4',
+  'file-csv': page + 'M7 11h10v7H7zM7 14h10M11 11v7',
+  'file-signature': page + 'M7 17q6-13 4-4t3 2l3 1',
+  'file-plus': page + 'M8 14h8M12 10v8',
+  'file-check': page + 'M7 14l4 4 6-8',
+  'folder-open': 'M3 19V5h7l2 3h8v3M3 19l3-8h16l-3 8z',
+  'folder-plus': 'M3 19V5h7l2 3h9v11zM9 13h6M12 10v6',
+  'arrow-circle-up': ring + 'M12 17V7M7 12l5-5 5 5',
+  'arrow-circle-down': ring + 'M12 7v10M7 12l5 5 5-5',
+  'arrow-circle-left': ring + 'M17 12H7M12 7l-5 5 5 5',
+  'arrow-circle-right': ring + 'M7 12h10M12 7l5 5-5 5',
+  'angle-double-left': 'M12 6l-6 6 6 6M19 6l-6 6 6 6',
+  'angle-double-right': 'M5 6l6 6-6 6M12 6l6 6-6 6',
+  'angle-double-up': 'M6 12l6-6 6 6M6 19l6-6 6 6',
+  'angle-double-down': 'M6 5l6 6 6-6M6 12l6 6 6-6',
+  'caret-left': 'M15 5L7 12l8 7z', 'caret-right': 'M9 5l8 7-8 7z',
+  'caret-up': 'M5 16l7-8 7 8z', 'caret-down': 'M5 8l7 8 7-8z',
+  'arrows-h': 'M2 12h20M7 7l-5 5 5 5M17 7l5 5-5 5',
+  'arrows-v': 'M12 2v20M7 7l5-5 5 5M7 17l5 5 5-5',
+  'user-minus': person + 'M15 9h7',
+  'user-times': person + 'M16 6l6 6M16 12l6-6',
+  'user-md': person + 'M16 11v-1a3 3 0 1 1 6 0v1q0 4-3 4v3q0 3-3 3',
+  'user-lock': person + 'M15 9h7v6h-7zM17 9V7q2-4 4 0v2',
+  'user-tie': person + 'M6 15l2 6 2-6',
+  'id-card': 'M2 5h20v14H2zM10 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0M5 16q3-6 6 0M14 10h5M14 14h3',
+  'address-book': 'M5 3h15v18H5zM3 7h4M3 12h4M3 17h4M15 9a2 2 0 1 1-4 0 2 2 0 1 1 4 0M9 17q4-7 8 0',
+  'check-square': 'M4 4h16v16H4zM7 12l4 4 6-8',
+  'minus-square': 'M4 4h16v16H4zM8 12h8',
+  'plus-square': 'M4 4h16v16H4zM8 12h8M12 8v8',
+  square: 'M4 4h16v16H4z', exclamation: 'M12 4v10M12 19v1',
+  'check-double': 'M2 12l5 5L17 6M10 14l3 3L23 6',
+  'bell-slash': 'M3 3l18 18M7 7q-1 1-1 5l-2 5h13M11 4q7-1 7 8M10 20h4',
+  tasks: 'M3 5l2 2 3-4M3 12l2 2 3-4M3 19l2 2 3-4M11 6h10M11 13h10M11 20h10',
+  money: 'M2 6h20v12H2zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M5 10v4M19 10v4',
+  coins: 'M3 7a6 3 0 1 1 12 0 6 3 0 1 1-12 0v8q1 3 6 3M3 11q1 3 6 3M15 7v4M10 14a6 3 0 1 1 12 0 6 3 0 1 1-12 0v4q6 6 12 0v-4',
+  wallet: 'M3 7l14-4v4M3 7h17v13H3zM21 11h-6a2 2 0 0 0 0 5h6z',
+  euro: 'M19 6C6-5 3 28 19 18M4 10h11M4 14h10',
+  gbp: 'M18 8C18 1 7 2 9 10q2 7-4 9h14M5 12h10',
+  percent: 'M5 19L19 5M9 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M19 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  receipt: 'M5 3h14v18l-4-2-3 2-3-2-4 2zM9 7h6M9 11h6M9 15h3',
+  'calendar-plus': month + 'M8 15h8M12 12v6',
+  'calendar-minus': month + 'M8 15h8',
+  'calendar-times': month + 'M9 12l6 6M9 18l6-6',
+  'calendar-day': month + 'M7 13h4v4H7z',
+  'calendar-week': month + 'M6 13h12v4H6zM10 13v4M14 13v4',
+  'area-chart': 'M3 3v18h19M6 17v-5l5-6 5 7 5-4v8z',
+  'chart-line': 'M3 3v18h19M6 15l5-7 4 4 6-7',
+  'chart-bar': 'M3 3v18h19M7 17v-6h3v6zM13 17V5h3v12zM19 17V9h3v8z',
+  'chart-pie': 'M10 4a9 9 0 1 0 10 10H10zM14 2v8h8q-1-7-8-8z',
   pause: 'M6 4h4v16H6zM14 4h4v16h-4z', stop: 'M5 5h14v14H5z',
   smile: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9v1M15 9v1M8 14q4 6 8 0',
   meh: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9v1M15 9v1M8 15h8',
   frown: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0M9 9v1M15 9v1M8 17q4-6 8 0',
-  'file-word': 'M4 2h11l5 5v15H4zM15 2v5h5M7 11l2 7 3-5 3 5 2-7',
-  'file-excel': 'M4 2h11l5 5v15H4zM15 2v5h5M9 11l6 7M15 11l-6 7',
-  'file-powerpoint': 'M4 2h11l5 5v15H4zM15 2v5h5M10 18v-8h3a2.5 2.5 0 010 5h-3',
-  'file-image': 'M4 2h11l5 5v15H4zM15 2v5h5M5 18l5-6 4 5 2-3 4 5M9 7v1',
-  'file-text': 'M4 2h11l5 5v15H4zM15 2v5h5M8 10h8M8 14h8M8 18h4',
+  'file-word': page + 'M7 11l2 7 3-5 3 5 2-7',
+  'file-excel': page + 'M9 11l6 7M15 11l-6 7',
+  'file-powerpoint': page + 'M10 18v-8h3a2.5 2.5 0 010 5h-3',
+  'file-image': page + 'M5 18l5-6 4 5 2-3 4 5M9 7v1',
+  'file-text': page + 'M8 10h8M8 14h8M8 18h4',
   'paper-plane': 'M2 10l20-7-5 18-6-7-4 4v-6zM7 12L22 3 11 14',
   paperclip: 'M7 13l8-8a4 4 0 116 6l-9 9a6 6 0 01-9-9l9-9M9 11l-2 2a2 2 0 103 3l8-8',
   print: 'M6 8V3h12v5M6 17H3V8h18v9h-3M6 13h12v8H6zM17 10h1',
@@ -191,7 +249,7 @@ const I = {
   'chevron-up': 'M6 15l6-6 6 6', bars: 'M3 6h18M3 12h18M3 18h18',
   filter: 'M2 4h20l-8 9v6l-4 2v-8z', sort: 'M7 9l5-6 5 6zM7 15l5 6 5-6z',
   'ellipsis-h': 'M5 12h.5M12 12h.5M19 12h.5',
-  'calendar-check': 'M3 5h18v16H3zM3 10h18M8 3v4M16 3v4M8 15l3 3 5-5',
+  'calendar-check': month + 'M8 15l3 3 5-5',
   history: 'M4 11a8 8 0 118 9q-5 0-7-4M4 5v6h6M12 8v5l3 2',
   hourglass: 'M5 3h14M5 21h14M7 3q0 7 5 9 5-2 5-9M7 21q0-7 5-9 5 2 5 9',
   map: 'M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15',
@@ -216,6 +274,16 @@ const I = {
   star: 'M12 4l2.4 5 5.6.7-4 3.900 1 5.600-5-2.700-5 2.700 1-5.600-4-3.900 5.600-.7z', heart: 'M12 20C4 14 3 9 6 6.500c2-1.600 5-.7 6 2 1-2.700 4-3.600 6-2 3 2.500 2 7.500-6 13.500z', refresh: 'M19 8a8 8 0 10 1 6M20 4v5h-5', play: 'M7 5l11 7-11 7z', lock: 'M6 11h12v9H6zM9 11V8a3 3 0 016 0v3', list: 'M8 6h12M8 12h12M8 18h12M4 6h.5M4 12h.5M4 18h.5', table: 'M4 5h16v14H4zM4 10h16M10 10v9', sitemap: 'M9 4h6v4H9zM3 16h6v4H3zM15 16h6v4h-6zM12 8v4M6 16v-4h12v4', bolt: 'M13 3L5 14h6l-1 7 8-11h-6z', 'bar-chart': 'M5 20V11M12 20V5M19 20v-7', comment: 'M4 5h16v11H9l-5 4z', code: 'M8 7l-5 5 5 5M16 7l5 5-5 5', 'shopping-cart': 'M3 5h3l2 10h10l2-7H7M9 20h.5M17 20h.5', truck: 'M3 7h11v9H3zM14 10h4l3 3v3h-7M7 19h.5M17 19h.5', building: 'M6 21V4h12v17M10 8h1M14 8h1M10 12h1M14 12h1M10 16h4v5',
 };
 const ALIAS = { 'pencil-square-o-alt': 'pencil', 'pencil-square-o': 'pencil', 'share-alt': 'share',
+  'file-zip': 'file-archive', 'file-zipper': 'file-archive', 'file-sound': 'file-audio', 'file-movie': 'file-video', 'files-o': 'copy', 'file-alt': 'file-text',
+  'file-invoice': 'receipt', 'file-invoice-dollar': 'receipt', 'file-arrow-up': 'file-upload', 'file-arrow-down': 'file-download',
+  'long-arrow-left': 'arrow-left', 'long-arrow-up': 'arrow-up', 'long-arrow-down': 'arrow-down', exchange: 'swap', 'exchange-alt': 'swap',
+  'arrow-circle-o-left': 'arrow-circle-left', 'arrow-circle-o-right': 'arrow-circle-right', 'arrow-circle-o-up': 'arrow-circle-up', 'arrow-circle-o-down': 'arrow-circle-down',
+  'chevron-circle-left': 'arrow-circle-left', 'chevron-circle-right': 'arrow-circle-right', 'chevron-circle-up': 'arrow-circle-up', 'chevron-circle-down': 'arrow-circle-down',
+  group: 'users', people: 'users', 'user-friends': 'users', 'users-cog': 'users', 'user-cog': 'user', 'user-edit': 'user', 'user-xmark': 'user-times', 'address-card': 'id-card', 'id-badge': 'id-card',
+  'calendar-alt': 'calendar', 'calendar-xmark': 'calendar-times', 'calendar-days': 'calendar-week', 'hourglass-half': 'hourglass', 'hourglass-start': 'hourglass', 'hourglass-end': 'hourglass',
+  'money-bill': 'money', 'money-bill-wave': 'money', 'money-check': 'money', 'dollar-sign': 'dollar', 'euro-sign': 'euro', eur: 'euro', 'pound-sign': 'gbp',
+  'chart-area': 'area-chart', 'bar-chart-o': 'bar-chart', 'chart-column': 'chart-bar', 'tachometer': 'gauge', dashboard: 'gauge',
+  'triangle-exclamation': 'warning', 'circle-check': 'check-circle', 'circle-xmark': 'times-circle', 'circle-info': 'info', 'circle-exclamation': 'exclamation-circle', xmark: 'times', sync: 'refresh',
   'smile-o': 'smile', 'meh-o': 'meh', 'frown-o': 'frown',
   'file-word-o': 'file-word', 'file-excel-o': 'file-excel', 'file-powerpoint-o': 'file-powerpoint', 'file-image-o': 'file-image', 'file-text-o': 'file-text',
   'paper-plane-o': 'paper-plane', send: 'paper-plane', 'calendar-check-o': 'calendar-check', 'credit-card-alt': 'credit-card', bank: 'university', usd: 'dollar',
@@ -224,10 +292,10 @@ const ALIAS = { 'pencil-square-o-alt': 'pencil', 'pencil-square-o': 'pencil', 's
   edit: 'pencil', remove: 'times', close: 'times', gear: 'cog', 'check-circle-o': 'check-circle', 'times-circle-o': 'times-circle', 'file-pdf': 'file-pdf-o', 'map-marker-alt': 'map-marker', 'exclamation-triangle': 'warning', 'info-circle': 'info', 'question-circle': 'help', 'user-o': 'user', 'envelope-o': 'envelope', 'file-o': 'file', 'calendar-o': 'calendar', 'clock-o': 'clock', 'external-link': 'external', 'long-arrow-right': 'arrow-right', 'angle-right': 'chevron-right', 'angle-down': 'chevron-down', 'trash-o': 'trash', 'star-o': 'star', comments: 'comment', 'line-chart': 'line-up', 'pie-chart': 'pie' };
 export function icon(name, label) {
   const key = String(name).toLowerCase().replace(/^fa-/, '');
-  const find = k => Object.hasOwn(I, k) ? I[k] : I[ALIAS[k]];
+  const find = k => Object.hasOwn(I, k) ? I[k] : Object.hasOwn(ALIAS, k) ? I[ALIAS[k]] : null;
   // Font Awesome 4 writes outlines as -o, and Appian adds -large and -alt
   const p = find(key) || find(key.replace(/-(large|alt)$/, '')) || find(key.replace(/(-o)?(-(large|alt))?$/, ''));
-  return h('svg', { class: 'icon', viewBox: '0 0 24 24', ...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': 'true' }) }, h('path', { d: p || 'M12 10a2 2 0 100 4 2 2 0 000-4z' }));
+  return h('svg', { class: 'icon', viewBox: '0 0 24 24', ...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': 'true' }) }, h('path', { d: p || 'M5 5h14v14H5zM9 12h.1M12 12h.1M15 12h.1' }));
 }
 /** Appian names page and action icons by their Font Awesome code. These are the ones Papillon draws. */
 export const PAGE_ICONS = { f015: 'home', f03a: 'list', f0ce: 'table', f0c0: 'users', f007: 'user', f013: 'cog', f002: 'search', f15b: 'file', f07b: 'folder', f073: 'calendar', f017: 'clock', f0e0: 'envelope', f0f3: 'bell', f024: 'flag', f05a: 'info', f071: 'warning', f019: 'download', f093: 'upload', f0c1: 'link', f005: 'star', f004: 'heart', f021: 'refresh', f04b: 'play', f023: 'lock', f0e8: 'sitemap', f0e7: 'bolt', f080: 'bar-chart', f201: 'line-up', f200: 'pie', f075: 'comment', f121: 'code', f07a: 'shopping-cart', f0d1: 'truck', f1ad: 'building', f040: 'pencil', f1f8: 'trash', f00c: 'check', f067: 'plus', f02b: 'tag', f1c0: 'database', f0ac: 'globe', f084: 'key', f108: 'desktop', f06e: 'eye', f187: 'archive', f08e: 'external' };
