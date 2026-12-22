@@ -668,10 +668,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
     Ok(match n {
         "true" => Value::Bool(true), "false" => Value::Bool(false), "null" => Value::Null,
         "not" => {
-            let invert = |v: &Value| {
-                if v.is_null() { return Err(ExprError::new("not() needs a non-null value")) }
-                Ok(Value::Bool(!v.truthy()))
-            };
+            // An empty rule input counts as false. Appian's documentation doesn't say, and refusing it would stop screens
+            let invert = |v: &Value| Ok::<_, ExprError>(Value::Bool(!v.truthy()));
             if a.len() <= 1 && !matches!(g(0), Value::List(_)) { invert(&g(0))? }
             else {
                 let mut out = vec![];
@@ -794,7 +792,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
                 None => Value::Null,
             }
         }
-        "a!keys" => Value::list(g(0).fields().ok_or_else(|| ExprError::new("a!keys() needs a map or record"))?.keys().map(Value::text).collect()),
+        "a!keys" => if g(0).is_null() { Value::list(vec![]) } else { Value::list(g(0).fields().ok_or_else(|| ExprError::new("a!keys() needs a map or record"))?.keys().map(Value::text).collect()) },
         "a!submittedofflinetaskids" => Value::Null,
         "a!automationtype" => Value::list(g(0).items().iter().map(|v| {
             v.int().and_then(|i| usize::try_from(i).ok()).and_then(|i| i.checked_sub(1))
@@ -904,9 +902,6 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         }
         "wherecontains" | "contains" => {
             let (values, array) = if n == "contains" { (g(1), g(0)) } else { (g(0), g(1)) };
-            if let (Some(x), Some(y)) = (item_type(&values), item_type(&array)) {
-                if x != y && x != "Variant" && y != "Variant" { return Err(ExprError::new(format!("{n}() needs matching types"))) }
-            }
             // A null needle looks for an actual null slot. An empty list
             // of needles asks for no matches.
             let wanted = if values.is_null() { vec![Value::Null] } else { values.items() };
@@ -934,7 +929,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "repeat" => { let (k, l) = (int(0, 0).clamp(0, 100_000), g(1).items()); if l.len().saturating_mul(k as usize) > 1_000_000 { return Err(ExprError::new("This list would have more than 1,000,000 items")) } Value::list((0..k).flat_map(|_| l.iter().cloned()).collect()) }
         "updatearray" | "a!update" | "updatedictionary" => {
             let mut cur = g(0);
-            if n == "a!update" && !matches!(cur, Value::List(_) | Value::Map(_) | Value::Typed(..)) {
+            if n == "a!update" && !matches!(cur, Value::Null | Value::List(_) | Value::Map(_) | Value::Typed(..)) {
                 return Err(ExprError::new("a!update() needs a collection"))
             }
             let values = g(2);
