@@ -17,11 +17,14 @@ pub fn utc(dt: NaiveDateTime, zone: Tz) -> Result<NaiveDateTime> {
         .ok_or_else(|| ExprError::new(format!("That time does not exist in {zone}")))
 }
 
-/// Like utc, but a wall time skipped by a clock change moves on to when the clock reads it again an hour later.
-/// For computed times, such as a calendar's opening hour, which must always land somewhere.
+/// Computed wall times such as calendar openings move forward by the
+/// actual gap. Using the offset just before the transition preserves the
+/// minutes into the gap, including half-hour changes on Lord Howe.
 pub fn utc_lenient(dt: NaiveDateTime, zone: Tz) -> Result<NaiveDateTime> {
-    utc(dt, zone).or_else(|_| zone.from_local_datetime(&(dt + chrono::Duration::hours(1))).earliest().map(|d| d.naive_utc())
-        .ok_or_else(|| ExprError::new(format!("That time does not exist in {zone}"))))
+    utc(dt, zone).or_else(|e| {
+        let (_, offset) = chrono_tz::GapInfo::new(&dt, &zone).and_then(|gap| gap.begin).ok_or(e)?;
+        dt.checked_sub_offset(offset.fix()).ok_or_else(|| ExprError::new("Date outside supported range"))
+    })
 }
 
 pub fn minutes(dt: NaiveDateTime, zone: Tz, standard: bool) -> i64 {

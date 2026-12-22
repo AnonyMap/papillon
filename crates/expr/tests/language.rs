@@ -925,3 +925,56 @@ fn recursive_type_casts_follow_values() {
     assert!(run("type!Branch(next:a!map(n:{1,2}))").is_err());
     assert_eq!(run("type!Branch(next:a!map(n:{7})).next.n").unwrap(), Value::Int(7));
 }
+
+#[test]
+fn calendar_boundaries() {
+    for (src, expected) in [
+        ("date(2024,2,28)+1", "date(2024,2,29)"),
+        ("edate(date(2024,3,31),-1)", "date(2024,2,29)"),
+        ("eomonth(date(2024,1,31),-1)", "date(2023,12,31)"),
+        ("eomonth(date(2100,1,31),1)", "date(2100,2,28)"),
+        ("a!addDateTime(datetime(2024,1,31,23,45),months:1,minutes:30)", "datetime(2024,3,1,0,15)"),
+        ("a!addDateTime(datetime(2024,2,29,12),years:1)", "datetime(2025,2,28,12)"),
+        ("a!subtractDateTime(datetime(2024,3,31,1),months:1,hours:2)", "datetime(2024,2,28,23)"),
+        (r#"local(datetime(2024,2,29,18,20),"Asia/Kathmandu")"#, "datetime(2024,3,1,0,5)"),
+        (r#"local(datetime(1985,12,31,18,29),"Asia/Kathmandu")"#, "datetime(1985,12,31,23,59)"),
+        (r#"local(datetime(1985,12,31,18,30),"Asia/Kathmandu")"#, "datetime(1986,1,1,0,15)"),
+        (r#"gmt(datetime(2024,3,1,0,5),"Asia/Kathmandu")"#, "datetime(2024,2,29,18,20)"),
+        (r#"local(datetime(2024,10,5,15,29),"Australia/Lord_Howe")"#, "datetime(2024,10,6,1,59)"),
+        (r#"local(datetime(2024,10,5,15,30),"Australia/Lord_Howe")"#, "datetime(2024,10,6,2,30)"),
+        (r#"gmt(datetime(2024,4,7,1,45),"Australia/Lord_Howe")"#, "datetime(2024,4,6,14,45)"),
+        (r#"local(a!addDateTime(datetime(2024,4,6,14,45),hours:1),"Australia/Lord_Howe")"#, "datetime(2024,4,7,2,15)"),
+        (r#"local(a!addDateTime(datetime(2024,10,5,1),days:1),"Australia/Lord_Howe")"#, "datetime(2024,10,6,12)"),
+        ("workday(date(2024,3,1),-1,{date(2024,2,29)})", "date(2024,2,28)"),
+        ("networkdays(date(2024,3,4),date(2024,2,29),{date(2024,3,1),date(2024,3,1),date(2024,3,2)})", "-2"),
+        // 20,000 full weeks from a Monday, then one more weekday.
+        ("workday(date(2024,1,1),100001)", "date(2407,4,24)"),
+        ("workday(date(2407,4,24),-100001)", "date(2024,1,1)"),
+        // 200,000 inclusive Monday-Sunday weeks.
+        ("networkdays(date(2000,1,3),date(5833,1,27))", "1000000"),
+    ] {
+        assert_eq!(run(src), run(expected), "{src}");
+    }
+    fails(r#"gmt(datetime(2024,10,6,2,15),"Australia/Lord_Howe")"#, "does not exist");
+    fails("workday(date(2024,1,1),1000000000)", "range");
+    // The last December has no representable January after it.
+    let last = chrono::NaiveDate::MAX;
+    let months = (chrono::Datelike::year(&last) - 9999) * 12;
+    assert_eq!(run(&format!("eomonth(date(9999,12,1),{months})")), Value::Date(last));
+}
+
+#[test]
+fn working_calendar_in_a_half_hour_gap() {
+    struct Island;
+    impl Host for Island {
+        fn calendar(&self, _: &str) -> Result<std::sync::Arc<calendar::Calendar>> {
+            Ok(std::sync::Arc::new(serde_json::from_str(r#"{"days":[7],"start":"02:15:00","end":"17:00:00","holidays":[],"zone":"Australia/Lord_Howe"}"#).unwrap()))
+        }
+    }
+    // Sunday's 02:15 opening is skipped. Moving through the half-hour
+    // gap gives 02:45 local, or 15:45 UTC on the previous day.
+    for src in ["caladddays(datetime(2024,10,5,12),0)", "caladdhours(datetime(2024,10,5,12),0)",
+                "a!addDateTime(datetime(2024,10,5,12),useProcessCalendar:true)"] {
+        assert_eq!(Ctx::new(&Island).run(src, &Env::root()).unwrap(), run("datetime(2024,10,5,15,45)"), "{src}");
+    }
+}

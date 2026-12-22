@@ -25,6 +25,9 @@ impl Default for Calendar {
 fn range_error() -> ExprError { ExprError::new("Date outside the calendar range") }
 
 impl Calendar {
+    pub(crate) fn weekdays(holidays: &Value) -> Self {
+        Self { holidays: holidays.items().iter().filter_map(Value::date).collect(), ..Self::default() }
+    }
     pub fn validate(&self) -> Result<()> {
         crate::zone::parse(&self.zone)?;
         if self.days.is_empty() || self.days.iter().any(|n| !(1..=7).contains(n)) {
@@ -54,7 +57,7 @@ impl Calendar {
     fn working(&self, d: NaiveDate) -> bool { self.weekday(d) && !self.holidays.contains(&d) }
 
     // Count whole weeks first, then the last partial week. Both endpoints count.
-    fn count(&self, a: NaiveDate, b: NaiveDate) -> i64 {
+    pub(crate) fn count(&self, a: NaiveDate, b: NaiveDate) -> i64 {
         if a > b { return -self.count(b, a) }
         let n = (b - a).num_days() + 1;
         let extra = (0..n%7).filter(|&i| self.weekday(b - Duration::days(i))).count();
@@ -62,7 +65,7 @@ impl Calendar {
         n/7 * self.days.len() as i64 + extra as i64 - off as i64
     }
     // Find the first distance containing enough working days, excluding the origin.
-    fn shift(&self, d: NaiveDate, n: i64) -> Result<NaiveDate> {
+    pub(crate) fn shift(&self, d: NaiveDate, n: i64) -> Result<NaiveDate> {
         if n == 0 { return Ok(d) }
         let at = |k| if n > 0 { d.checked_add_days(Days::new(k)) } else { d.checked_sub_days(Days::new(k)) };
         let first = at(1).ok_or_else(range_error)?;

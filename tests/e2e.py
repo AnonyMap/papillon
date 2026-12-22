@@ -7216,6 +7216,8 @@ def main():
     exercise_model_functions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql, sql_one)
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_grid_parameters(Client(a,key=dk), sql)
+    exercise_search_pages(Client(a,"dee",passwords["dee"]), sql)
+    exercise_export_text(Client(a,key=dk), sql)
     exercise_chart_formats(Client(a,key=dk))
     exercise_form_controls(Client(a,key=dk))
     exercise_row_identity(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
@@ -8118,6 +8120,68 @@ def exercise_mapped_excel(adm, plugin_step, sql, sql_one):
     check("duplicate key reports the mapped column",duplicate["status"]=="paused" and "Row 3, column 6 (id)" in str(duplicate),duplicate)
     eq("typed dates, times, fractions and flags",sql_one("select id,shift_date,starts,fraction::float8,approved from appdata.rtc_hours order by id"),
        "11|2024-01-01|06:00:00|0.125|t\n12|2024-01-02|12:00:00|0.75|f")
+
+def exercise_search_pages(designer, sql):
+    section("Record search, sorting and row rules")
+    studio = "/suite/api/studio/"
+    fields = [dict(name="id",type="Integer",key=True),dict(name="title",type="Text"),
+              dict(name="owner",type="User"),dict(name="rank",type="Integer")]
+    c, obj = designer("POST",studio+"objects",dict(kind="recordType",name="BXP Box",table="bxp_box",fields=fields))
+    assert c == 200,obj
+    path = studio+"objects/"+obj["uuid"]
+    assert sql("""insert into appdata.bxp_box values (1,'Oak','dee',10),(2,'OAK','other',1),
+        (3,'Oak','dee',2),(4,'Ash%_','dee',2),(5,'Elm','dee',null),(6,'Fir','dee',-12)""")
+    def query(text="", start=1, batch=3, sort=""):
+        src = f"""a!queryRecordType(recordType:'recordType!BXP Box',searchText:"{text}",fetchTotalCount:true,
+            pagingInfo:a!pagingInfo({start},{batch}{sort}))"""
+        c,r = designer("POST",studio+"test",dict(expression=src))
+        assert c == 200,r
+        v = r["value"]
+        return v["totalCount"],v["identifiers"]
+    eq("mixed case across a page",query("oak",2,2),(3,[2,3]))
+    rule = """a!queryFilter('recordType!BXP Box.fields.owner',"=",loggedInUser())"""
+    version = designer("GET",path)[1]["version"]
+    c,r = designer("PUT",path,dict(version=version,lists=dict(rowSecurity=[dict(everyone=True,expr=rule)])))
+    assert c == 200,r
+    eq("count excludes a matching hidden row",query("oak"),(2,[1,3]))
+    eq("empty late page keeps the visible count",query("oak",3),(2,[]))
+    eq("search another text field",query("DEE",batch=0),(5,[]))
+    eq("literal wildcard characters",query("%_"),(1,[4]))
+    eq("negative integer substring",query("-12"),(1,[6]))
+    eq("no matches across fields",query("oakdee"),(0,[]))
+    order = ",a!sortInfo('recordType!BXP Box.fields.rank',true)"
+    eq("numeric sort with null first",query(sort=order),(5,[5,6,3]))
+    eq("key resolves a tie across pages",query(start=4,sort=order),(5,[4,1]))
+
+def exercise_export_text(adm, sql):
+    section("Spreadsheet text and dates")
+    fields = [dict(name="id",type="Integer",key=True),dict(name="memo",type="Text"),dict(name="day",type="Date")]
+    c,obj = adm("POST","/suite/api/studio/objects",dict(kind="recordType",name="BXP Note",table="bxp_note",fields=fields))
+    assert c == 200,obj
+    values = ["=1+2","+22","-09","@name"," +4*2","-3+4","00012","12345678901234567890",'A & "B"\r\nC\rD\nE']
+    assert sql("insert into appdata.bxp_note values "+",".join(f"({i},'{s}','2024-02-29')" for i,s in enumerate(values,1)))
+    x = Screen(adm,kind="preview",expression="""a!gridField(showExportButton:true,pageSize:3,data:'recordType!BXP Note',
+        columns:{a!gridColumn(label:"@Memo",value:fv!row['recordType!BXP Note.fields.memo']),
+                 a!gridColumn(label:"Day",value:fv!row['recordType!BXP Note.fields.day'])})""")
+    assert x.status == 200,x.r
+    url = "/suite/api/grids/export?screen="+enc(x.r["screen"])+"&id="+enc(x.ui["#id"])
+    c,data,_ = adm.raw("GET",url)
+    assert c == 200,data[:200]
+    expected = [["'@Memo","Day"]]+[[("'" if i in (0,3,4,5) else "")+s,"2024-02-29"] for i,s in enumerate(values)]
+    eq("CSV protects text that would run as a formula, and headers",list(csv.reader(io.StringIO(data.decode("utf-8-sig"),newline=""))),expected)
+    c,data,_ = adm.raw("GET",url+"&format=xlsx")
+    assert c == 200,data[:200]
+    import xml.etree.ElementTree as ET
+    with zipfile.ZipFile(io.BytesIO(data)) as book:
+        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        check("worksheet contains no formulas",sheet.find(".//{*}f") is None)
+        cells = sheet.findall(".//{*}c")
+        check("all exported cells are text",len(cells)==20 and all(v.get("t")=="inlineStr" for v in cells))
+    doc = adm.upload("notes.xlsx",data)
+    c,r = adm("POST","/suite/api/studio/test",dict(expression=f'readexcelsheet(todocument("{doc}"),0).result'))
+    assert c == 200,r
+    eq("Excel reader preserves text, dates and line endings",[row["values"] for row in r["value"]],
+       [["@Memo","Day"]]+[[s,"2024-02-29"] for s in values])
 
 if __name__ == "__main__":
     name = f"papillon-e2e-{os.getpid()}"
