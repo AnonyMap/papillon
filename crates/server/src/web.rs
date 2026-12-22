@@ -56,12 +56,18 @@ mod forwarded_tests {
     }
 }
 
+static PROXY_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, req: Request) -> Response {
     let t = std::time::Instant::now();
     let (method, uri, headers) = (req.method().clone(), req.uri().clone(), req.headers().clone());
     let path = uri.path().to_string();
     // Liveness must not depend on the database or on free threads
     if path == "/health/live" { return build(Resp::json(json!({ "status": "UP" })), false) }
+    // Without the setting, everyone behind the proxy shares one address, and so one set of limits
+    if !app.cfg.on("server.trusted-proxy") && headers.contains_key("x-forwarded-for") && !PROXY_NOTED.swap(true, Ordering::Relaxed) {
+        app.log.warn("A request came with X-Forwarded-For, but server.trusted-proxy is off, so sign-in, portal and Web API limits count everyone behind a proxy as one address. If Papillon is behind your own proxy, turn it on");
+    }
     let ip = if app.cfg.on("server.trusted-proxy") { forwarded(&headers, app.cfg.int("server.trusted-proxy-hops") as usize) } else { None }.unwrap_or_else(|| peer.ip().to_string());
     let multi = headers.get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|c| c.starts_with("multipart/form-data"));
     // Match the same decoded segments as the HTTP router, including repeated slashes.

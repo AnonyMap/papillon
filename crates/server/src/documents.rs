@@ -101,6 +101,32 @@ fn replace(cfg: &Config, c: &mut Conn, id: &str, name: &str, ext: &str, bytes: &
         where id=$1 returning version", &[&id, &user, &name, &ext, &(bytes.len() as i64), &data, &key])?.get(0))
 }
 
+/// Saves a file someone uploaded on a form as a new version of `target`. Like filing into a folder, it needs
+/// Editor rights: on the folder the document is in or, for one that comes with an application, on the document,
+/// as a designer. The document keeps its name, and the upload stays where the form refers to it.
+pub fn upload_version(h: &PHost, target: &str, upload: &str) -> Result<()> {
+    let refused = || anyhow::anyhow!(if h.portal_screen.borrow().is_some() { "This form can't save files: the portal's service account needs Editor rights on the document to replace" }
+        else { "You can't save a new version of this document. Ask for Editor rights on it" });
+    let found = h.c.borrow_mut().query_opt("select ext,folder from pp_document where id=$1 and portal_screen is null", &[&target])?;
+    let Some(doc) = found else { return Err(refused()) };
+    let folder: Option<String> = doc.get(1);
+    let allowed = if let Some(o) = h.reg.get(target) { o.kind == "document" && h.user.designer() && h.can(&o) >= Level::Editor }
+        else { h.user.admin() || folder.as_deref().is_some_and(|f| h.can_add_to(f, true).is_ok()) };
+    // Inside a portal, never a file another visitor sent, though the same service account filed it
+    let theirs = crate::http::portal_origin(h, target)?.zip(crate::http::portal_here(h)?).is_some_and(|(from, here)| from != here);
+    if !allowed || theirs { return Err(refused()) }
+    let ext: String = doc.get(0);
+    let mut c = h.c.borrow_mut();
+    // Again under the lock: it may have moved, or been replaced, since the check
+    let Some(now) = c.query_opt("select name,folder from pp_document where id=$1 and portal_screen is null for update", &[&target])?.filter(|r| r.get::<_, Option<String>>(1) == folder) else { return deny(409, "This document changed. Reload before continuing") };
+    let file = c.query_one("select ext,bytes,object_key,size from pp_document where id=$1", &[&upload])?;
+    if !file.get::<_, String>(0).eq_ignore_ascii_case(&ext) { return deny(400, format!("Choose a .{ext} file, like the document it replaces")) }
+    let bytes = read(&h.app.cfg, &file, 1)?;
+    let version = replace(&h.app.cfg, &mut c, target, now.get(0), &ext, &bytes, &h.user.username)?;
+    c.execute("update pp_document set version_of=$2 where id=$1", &[&upload, &target])?;
+    crate::store::audit(&mut **c, &h.user.username, "document-version", target, &version.to_string())
+}
+
 pub fn matches(c: &mut Conn, id: &str, ext: &str, bytes: &[u8]) -> Result<bool> {
     use sha2::{Digest, Sha256};
     let key = format!("documents/{:x}", Sha256::digest(bytes));

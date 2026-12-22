@@ -972,6 +972,28 @@ impl<'h> Ctx<'h> {
         Ok(Some(Value::map(f)))
     }
 
+    /// What fv!files and fv!file say about an uploaded file.
+    fn file_info(&self, d: &Value) -> Result<Value> {
+        let mut f = Fields::new();
+        for k in ["name", "extension", "size"] {
+            f.insert(k.into(), self.host.system("document", &[d.clone(), Value::text(k)]).transpose()?.unwrap_or(Value::Null));
+        }
+        Ok(Value::map(f))
+    }
+    /// The names a file upload's fileNames gives newly uploaded files: one name for all, or a list by position.
+    pub fn file_names(&self, field: &Value, docs: &[Value]) -> Result<Vec<Option<String>>> {
+        let names = field.fields().and_then(|f| f.iter().find(|(k, _)| k.eq_ignore_ascii_case("fileNames"))).map(|(_, v)| v.clone());
+        let Some(Value::Func(l)) = names else { return Ok(vec![None; docs.len()]) };
+        let Closure::Lazy(e, en) = &*l else { return Ok(vec![None; docs.len()]) };
+        docs.iter().enumerate().map(|(i, d)| {
+            let inner = en.child("");
+            inner.set("fv", "file", self.file_info(d)?);
+            let v = match self.eval(e, &inner)? { Value::List(l) => l.get(i).cloned().unwrap_or(Value::Null), v => v };
+            let name: String = v.to_text().chars().map(|c| if c.is_control() || "\\/\";:|?'<>*".contains(c) { '_' } else { c }).take(200).collect();
+            Ok(Some(name.trim().to_string()).filter(|n| !n.is_empty()))
+        }).collect()
+    }
+
     fn component(&self, e: &Arc<Expr>, c: &str, args: &[Arg], env: &Env) -> Result<Value> {
         let (c, submit) = if c == "buttonWidgetSubmit" { ("buttonWidget", true) } else { (c, false) };
         let browser = matches!(c, "hierarchyBrowserFieldTree" | "hierarchyBrowserFieldColumns");
@@ -986,7 +1008,8 @@ impl<'h> Ctx<'h> {
                 visibility = Some(v);
             }
         }
-        let lazy: &[&str] = if browser { &["showwhen", "nodeconfigs", "nextlevelvalues", "nextcolumnvalues"] } else if c.ends_with("ChartConfig") { &["showwhen", "link"] } else { &["showwhen"] };
+        let lazy: &[&str] = if browser { &["showwhen", "nodeconfigs", "nextlevelvalues", "nextcolumnvalues"] } else if c.ends_with("ChartConfig") { &["showwhen", "link"] }
+            else if c == "fileUploadField" { &["showwhen", "validations", "filenames"] } else { &["showwhen"] };
         let v = self.build(c, keys, args, env, lazy)?;
         let mut f = v.fields().unwrap().clone();
         if let Some(v) = visibility {
@@ -1048,6 +1071,19 @@ impl<'h> Ctx<'h> {
             f.insert("choiceValues".into(), Value::list(values));
         }
         if browser { self.hierarchy(&mut f, c.ends_with("Tree"), e.id, env)?; }
+        if c == "fileUploadField" {
+            // Validations see the files in the field as fv!files. File names are worked out as files arrive
+            let rules = f.keys().find(|k| k.eq_ignore_ascii_case("validations")).cloned();
+            if let Some((k, Value::Func(l))) = rules.and_then(|k| f.get(&k).cloned().map(|v| (k, v))) {
+                if let Closure::Lazy(e, en) = &*l {
+                    let docs = f.get("value").map(Value::items).unwrap_or_default();
+                    let files = docs.iter().filter(|d| !d.is_null()).map(|d| self.file_info(d)).collect::<Result<Vec<_>>>()?;
+                    let inner = en.child("");
+                    inner.set("fv", "files", Value::list(files));
+                    f.insert(k, self.eval(e, &inner)?);
+                }
+            }
+        }
         if c == "orgChartField" {
             let user = match f.get("value") { Some(Value::Obj(o)) => o.id.clone(), Some(v) if !v.is_empty() => v.to_text(), _ => self.host.user() };
             let (path, reports) = self.host.organization(&user, f.get("showAllAncestors").is_some_and(Value::truthy))?;
