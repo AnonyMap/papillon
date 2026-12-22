@@ -40,6 +40,7 @@ const NAMES: &[&str] = &[
     // services and entity keys
     "a!accepttask", "a!reassigntask", "a!entitydataidentifiers",
     "a!exportdatastoreentitytoexcel", "a!exportdatastoreentitytocsv",
+    "a!editgroup", "a!deletegroup", "a!addadminstogroup", "a!removegroupadmins", "a!exportprocessreporttoexcel", "a!exportprocessreporttocsv", "a!writetomultipledatastoreentities",
     // comparisons, time zone and phone numbers
     "a!isbetween", "usertimezone", "a!formatphonenumber", "a!isphonenumber",
     // lists
@@ -61,11 +62,13 @@ const NAMES: &[&str] = &[
     "a!executestoredprocedureforquery", "a!executestoredprocedureonsave",
     "supervisor", "multinomial", "isnegativeinfinity", "ispositiveinfinity",
     "a!jsonpath", "a!ispagewidth", "a!isnativemobile", "a!distancebetween", "gcd", "lcm", "factdouble", "sqrtpi",
+    "a!userrecordfilterlist", "a!latesthealthcheck",
     "xpathdocument", "a!userrecordidentifier", "a!documentfolderforrecordtype",
     "abs", "ceiling", "floor", "even", "odd", "int", "trunc", "mod", "round", "rounddown", "roundup", "mround", "sign", "sqrt", "power", "exp", "ln", "log", "pi", "e", "product", "quotient", "rand", "combin", "fact", "enumerate", "sum", "sumsq", "average", "max", "min", "median", "mode", "stdev", "stdevp", "var", "varp", "rank", "frequency", "harmean", "geomean", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "avedev", "radians", "degrees",
     "bin2dec", "bin2hex", "bin2oct", "dec2bin", "dec2hex", "dec2oct", "hex2bin", "hex2dec", "hex2oct", "oct2bin", "oct2dec", "oct2hex",
     "readexcelsheet", "readexcelsheetpaging",
     // platform
+    "numontimeprocessesforprocessmodel", "numoverdueprocessesforprocessmodel", "averagetasklagtimeforprocessmodel", "averagetaskworktimeforprocessmodel",
     "numprocessesforprocessmodelforstatus", "numtasksforprocessmodelforstatus", "numontimetasksforprocessmodel", "numoverduetasksforprocessmodel", "averagetaskcompletiontimeforprocessmodel",
     "a!doesuserhaveaccess", "a!groupsbytype",
     "a!customfieldsum", "a!customfieldsubtract", "a!customfieldmultiply", "a!customfielddivide", "a!customfieldconcat", "a!customfieldcondition", "a!customfielddatediff", "a!customfielddefaultvalue", "a!customfieldmatch", "a!customfieldlogicalexpression",
@@ -260,8 +263,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
     // Named arguments for functions documented with names
     let order: &[&str] = match n {
         "numprocessesforprocessmodelforstatus" | "numtasksforprocessmodelforstatus" => &["processModelId", "status", "includeSubProcessData"],
-        "numontimetasksforprocessmodel" | "numoverduetasksforprocessmodel" => &["processModelId", "includeSubProcessData"],
-        "averagetaskcompletiontimeforprocessmodel" => &["Id", "includeSubProcessData"],
+        "numontimeprocessesforprocessmodel" | "numoverdueprocessesforprocessmodel" | "numontimetasksforprocessmodel" | "numoverduetasksforprocessmodel" => &["processModelId", "includeSubProcessData"],
+        "averagetasklagtimeforprocessmodel" | "averagetaskworktimeforprocessmodel" | "averagetaskcompletiontimeforprocessmodel" => &["Id", "includeSubProcessData"],
 
         "a!doesuserhaveaccess" => &["fields"],
         "a!groupsbytype" => &["groupType", "pagingInfo"],
@@ -370,7 +373,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!keys" | "runtimetypeof" => &["value"],
         _ => &[],
     };
-    if matches!(n, "a!isbetween" | "a!adddatetime" | "a!subtractdatetime" | "usertimezone" | "a!formatphonenumber" | "a!isphonenumber") {
+    if matches!(n, "a!userrecordfilterlist" | "a!latesthealthcheck" | "a!isbetween" | "a!adddatetime" | "a!subtractdatetime" | "usertimezone" | "a!formatphonenumber" | "a!isphonenumber") {
         if let Some(k) = named.keys().find(|k| !order.iter().any(|o| o.eq_ignore_ascii_case(k))) { return Err(ExprError::new(format!("{n}() doesn't support {k}"))) }
         if a.len() > order.len() { return Err(ExprError::new(format!("{n}() takes at most {} inputs", order.len()))) }
     }
@@ -1047,6 +1050,16 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
                 _ => Value::text(regex_replace(ctx, &r, &text, &t(2), n == "regexreplacefirst")?),
             }
         }
+        "a!userrecordfilterlist" => {
+            let option = |label: &str, active: bool| serde_json::json!({
+                "#t":"recordFilterListOption", "id":label, "name":label,
+                "filter":{"#t":"queryFilter","field":"active","operator":"=","value":active}
+            });
+            Value::from_json(&serde_json::json!([{
+                "#t":"recordFilterList", "name":"Status", "defaultOption":"Active", "isVisible":true,
+                "options":[option("Active",true), option("Inactive",false)]
+            }]))
+        }
         "a!torecordidentifier" => map1(&g(1), &|id| Ok(Value::map([
             ("recordType".into(), g(0)), ("identifier".into(), id.clone())
         ].into_iter().collect())))?,
@@ -1061,7 +1074,8 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             if let Some(r) = ctx.host.system(n, &placed) { return r }
             if let Some(s) = n.strip_prefix("a!") {
                 if !ctx.saving.get() { return Err(ExprError::new(if s.starts_with("query") { format!("a!{s}() isn't supported yet") } else { format!("a!{s}() isn't supported here. Functions that change data only run when something is saved") })) }
-                if !a.is_empty() && matches!(s, "exportdatastoreentitytoexcel" | "exportdatastoreentitytocsv" | "accepttask" | "reassigntask" | "deletefromdatastoreentities") {
+                if !a.is_empty() && matches!(s, "editgroup" | "deletegroup" | "addadminstogroup" | "removegroupadmins" | "exportprocessreporttoexcel" | "exportprocessreporttocsv" | "writetomultipledatastoreentities"
+                    | "exportdatastoreentitytoexcel" | "exportdatastoreentitytocsv" | "accepttask" | "reassigntask" | "deletefromdatastoreentities") {
                     return Err(ExprError::new(format!("Use named inputs for {n}()")))
                 }
                 return service(ctx, s, named, env);
@@ -1258,11 +1272,17 @@ mod helpers {
     }
     #[test]
     fn services_need_a_save() {
-        for name in ["a!accepttask", "a!reassigntask", "a!exportdatastoreentitytocsv", "a!exportdatastoreentitytoexcel"] {
+        for name in ["a!accepttask", "a!reassigntask", "a!exportdatastoreentitytocsv", "a!exportdatastoreentitytoexcel", "a!editgroup", "a!deletegroup", "a!addadminstogroup", "a!removegroupadmins", "a!exportprocessreporttoexcel", "a!exportprocessreporttocsv", "a!writetomultipledatastoreentities"] {
             assert!(super::names().contains(&name));
             let e = Ctx::new(&NullHost).run(&format!("{name}()"), &Env::root()).unwrap_err();
             assert!(e.message.contains("only run when something is saved"));
         }
+    }
+    #[test]
+    fn user_record_status() {
+        assert_eq!(run("a!userRecordFilterList()[1].defaultOption"), Value::text("Active"));
+        assert_eq!(run("a!userRecordFilterList()[1].options[2].filter.value"), Value::Bool(false));
+        assert!(Ctx::new(&NullHost).run("a!userRecordFilterList(1)", &Env::root()).is_err());
     }
     #[test]
     fn deletion_builder() {

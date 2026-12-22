@@ -2,9 +2,15 @@
 const T = `
 numprocessesforprocessmodelforstatus|Process|processModelId, status, includeSubProcessData|Counts instances with a given status
 numtasksforprocessmodelforstatus|Process|processModelId, status, includeSubProcessData|Counts tasks with a given status
+numontimeprocessesforprocessmodel|Process|processModelId, includeSubProcessData|Counts processes within a fixed model deadline
+numoverdueprocessesforprocessmodel|Process|processModelId, includeSubProcessData|Counts processes past a fixed model deadline, including late completions
+averagetasklagtimeforprocessmodel|Process|Id, includeSubProcessData|Average days from assignment to the first recorded a!acceptTask
+averagetaskworktimeforprocessmodel|Process|Id, includeSubProcessData|Average days from recorded acceptance to completion or now
 numontimetasksforprocessmodel|Process|processModelId, includeSubProcessData|Counts open or completed tasks within deadline or without one
 numoverduetasksforprocessmodel|Process|processModelId, includeSubProcessData|Counts late tasks including late completions
 averagetaskcompletiontimeforprocessmodel|Process|Id, includeSubProcessData|Average days from assignment to completion or now
+a!userRecordFilterList|Records|-|Offers Active and Inactive on a Boolean active field, with Active selected
+a!latestHealthCheck|System|-|Runs the local administrator health report and returns findings under report
 a!doesUserHaveAccess|People|fields|Checks whether all selected fields are readable
 a!groupsByType|People|groupType, pagingInfo|Pages through groups of one type
 torecord|Text|xml, type|Reads flat XML into a custom data type
@@ -203,6 +209,13 @@ a!reactivateUser|Saving|user, onSuccess, onError|Turns an account back on, in a 
 a!updateUserProfile|Saving|user, firstName, lastName, email, supervisor, timeZone, onSuccess, onError|Changes an account, in a process
 a!updateUserType|Saving|user, newUserType, onSuccess, onError|Makes someone an administrator, in a process
 a!createGroup|Saving|name, description, parent, onSuccess, onError|Creates a group, in a process
+a!editGroup|Saving|group, name, description, onSuccess, onError|Changes an application group's name or description in a process
+a!deleteGroup|Saving|group, onSuccess, onError|Deletes an unused application group in a process
+a!addAdminsToGroup|Saving|group, newAdministrators, onSuccess, onError|Adds users or groups as group administrators in a process
+a!removeGroupAdmins|Saving|group, administratorsToRemove, onSuccess, onError|Removes group administrators in a process
+a!exportProcessReportToExcel|Saving|report, filters, context, documentName, saveInFolder, includeHeader, onSuccess, onError|Exports visible report columns to a new workbook in fv!newDocument
+a!exportProcessReportToCsv|Saving|report, filters, context, documentName, saveInFolder, includeHeader, onSuccess, onError|Exports visible report columns to a new CSV in fv!newDocument
+a!writeToMultipleDataStoreEntities|Saving|valuesToStore, onSuccess, onError|Writes a list of a!entityData values in one store and returns fv!storedValues
 a!removeGroupMembers|Saving|group, members, onSuccess, onError|Takes people out of a group, in a process
 a!setGroupAttributes|Saving|group, attributes, onSuccess, onError|Sets a group's attributes, in a process
 a!moveDocument|Saving|document, destination, onSuccess, onError|Moves uploaded documents to a folder

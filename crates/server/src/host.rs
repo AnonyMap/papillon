@@ -26,7 +26,8 @@ fn x(e: impl std::fmt::Display) -> ExprError { ExprError::new(e.to_string()) }
 
 /// Names the host answers itself, which an uploaded component must not take. host_system_names_are_listed checks it.
 pub const SYSTEM_NAMES: &[&str] = &[
-    "torecord", "a!doesuserhaveaccess", "a!groupsbytype", "numprocessesforprocessmodelforstatus", "numtasksforprocessmodelforstatus",
+    "a!latesthealthcheck", "torecord", "a!doesuserhaveaccess", "a!groupsbytype", "numprocessesforprocessmodelforstatus", "numtasksforprocessmodelforstatus",
+    "numontimeprocessesforprocessmodel", "numoverdueprocessesforprocessmodel", "averagetasklagtimeforprocessmodel", "averagetaskworktimeforprocessmodel",
     "numontimetasksforprocessmodel", "numoverduetasksforprocessmodel", "averagetaskcompletiontimeforprocessmodel",
     "userlocale", "getprocessmodelemail", "getgroupattribute", "a!doesdocumentexist", "a!doesuserexist", "a!isuseractive", "a!documentfolderforrecordtype", "a!doesgroupexist", "a!groupmembers", "a!groupsbyname", "a!groupsforuser", "a!isusermemberofgroup", "a!urlforportal", "a!urlforrecord", "a!urlforsite", "a!urlfortask", "a!userrecordidentifier", "document", "doesgroupexist", "finddocumentsbyname", "findfoldersbyname", "folder", "documenttobase64", "encodebase64document", "getexcelsheetcount", "getexcelsheetnames", "hashdocument", "readtextfromfile", "getactiveusersby", "getdeactivatedusersby", "getdistinctusers", "getdocumentinternalidsfromfolder", "getdocumentsfromfolder", "getgroupbyname", "getgroupmembers", "getgroupnames", "getgroupsformemberuser", "getgroupsforuser", "getmembergroups", "getparentsofgroups", "getsubfoldersfromfolder", "getuserbyemail", "getusersby", "getusersingroup", "group", "isuseractive", "isusermemberofgroup", "isusernameavailablefornewaccount", "isusernametaken", "isusersystemadministrator", "readexcelcellbyname", "readexcelsheet", "readexcelsheetpaging", "supervisor", "topeople", "user", "usersearch", "xpathdocument", "xpathsnippet"];
 
@@ -590,7 +591,7 @@ impl<'a> PHost<'a> {
     }
 
     /// One row per visible task or process, with the report columns as c0, c1 and so on.
-    fn process_report(&self, a: &Fields) -> R<QueryResult> {
+    fn process_report(&self, a: &Fields, export: bool) -> R<QueryResult> {
         let rid = match arg(a, "report") { Value::Obj(o) => o.id.clone(), v => v.to_text() };
         let mine = matches!(rid.as_str(), "My Tasks" | "SYSTEM_REPORT_ACTIVE_TASKS");
         let saved;
@@ -678,6 +679,8 @@ impl<'a> PHost<'a> {
                     and ($8::timestamptz is null or t.completed_at >= $8) and ($9::timestamptz is null or t.completed_at < $9)
                     order by t.id desc limit 512", &[&users, &groups, &!open, &models, &before, &sf, &st, &cf, &ct, &ids, &mine])
             }.map_err(records::db)?;
+            scanned += rows.len();
+            let more = report_more(scanned, rows.len())?;
             before = rows.last().map(|last| last.get(if processes { 0 } else { 8 }));
             let mut chunk = Vec::with_capacity(rows.len());
             for r in &rows {
@@ -722,16 +725,12 @@ impl<'a> PHost<'a> {
             total += chunk.len() as i64;
             data.extend(chunk);
             // Avoid repeatedly sorting a large page or an unpaged result.
-            scanned += rows.len();
             if let Some(columns) = &aggregates {
-                if rows.len() == 512 {
-                    if scanned >= 50_000 { return err("Narrow the report before aggregating more than 50000 candidates") }
-                    continue
-                }
+                if more { continue }
                 data = report_groups(data, columns)?;
                 total = data.len() as i64;
             }
-            if rows.len() == 512 && scanned < 50_000 && data.len() < prefix.saturating_mul(2) { continue }
+            if more && data.len() < prefix.saturating_mul(2) { continue }
             for s_ in sort.iter().rev() {
                 let (fld, up) = (s_.field("field").map(|v| v.to_text()).unwrap_or_default(), s_.field("ascending").is_some_and(|v| v.truthy()));
                 let fld = if let Some(columns) = &aggregates {
@@ -743,7 +742,7 @@ impl<'a> PHost<'a> {
                 data.sort_by(|x, y| { let o = papillon_expr::value::order(x.1.get(&fld).unwrap_or(&Value::Null), y.1.get(&fld).unwrap_or(&Value::Null)); if up { o } else { o.reverse() } });
             }
             data.truncate(prefix);
-            if rows.len() < 512 || scanned >= 50_000 { break }
+            if !more { break }
         }
         let page: Vec<(i64, Fields)> = data.into_iter().skip((start - 1) as usize).take(if batch < 0 { usize::MAX } else { batch as usize }).collect();
         let ids = if aggregates.is_some() { vec![] } else { page.iter().map(|x| Value::Int(x.0)).collect() };
@@ -751,7 +750,13 @@ impl<'a> PHost<'a> {
             Some(columns) => Value::map(columns.iter().map(|c| (c.alias.clone(),row[&c.field].clone())).collect()),
             None => Value::map(row),
         }).collect();
-        let columns = if mine && selection.is_none() && aggregates.is_none() {
+        let columns = if export && !mine {
+            report["columns"].as_array().into_iter().flatten().filter(|c| c["show"] != false).map(|c| {
+                let field = format!("c{}", c["id"]);
+                let label = c["name"].as_str().filter(|s| !s.is_empty()).unwrap_or(&field);
+                Value::from_json(&json!({"field":field,"label":label}))
+            }).collect()
+        } else if mine && selection.is_none() && aggregates.is_none() {
             report["columns"].as_array().unwrap().iter().filter(|c| c["field"].is_string()).map(|c| {
                 let mut config = c.clone();
                 let fields = config.as_object_mut().unwrap();
@@ -763,6 +768,41 @@ impl<'a> PHost<'a> {
             }).collect()
         } else { vec![] };
         Ok(QueryResult { columns, ids, rows, total, start, batch, sort: Value::list(sort) })
+    }
+    fn export_report(&self, name: &str, a: &Fields) -> R<Value> {
+        check_inputs(name, a, &["report", "filters", "context", "documentName", "saveInFolder", "includeHeader"])?;
+        let folder = oid(arg(a, "saveInFolder"));
+        self.can_add_to(&folder, true)?;
+        let mut args = Fields::new();
+        args.insert("report".into(), arg(a, "report").clone());
+        let context = arg(a, "context");
+        for item in context.items() {
+            let key = match &item {
+                Value::Int(_) => "contextProcessIds",
+                Value::Obj(o) if o.kind == "processModel" => "contextProcessModels",
+                Value::Obj(o) if o.kind == "user" => "contextUsers",
+                Value::Obj(o) if o.kind == "group" => "contextGroups",
+                _ => return err("Use process IDs, process models, users or groups for context"),
+            };
+            if args.len() > 1 && !args.contains_key(key) { return err("Choose one kind of report context") }
+            if matches!(key, "contextUsers" | "contextGroups") && matches!(oid(arg(a,"report")).as_str(), "My Tasks" | "SYSTEM_REPORT_ACTIVE_TASKS") {
+                return err("My Tasks only shows your own assignments")
+            }
+            args.entry(key.into()).or_insert_with(|| context.clone());
+        }
+        let max: i64 = self.app.cfg.effective(&mut self.c.borrow_mut(), "export.max-rows").map_err(x)?.parse().map_err(x)?;
+        args.insert("query".into(), Value::map([
+            ("filters".into(), arg(a,"filters").clone()),
+            ("pagingInfo".into(), one("batchSize", Value::Int(max))),
+        ].into()));
+        let result = self.process_report(&args, true)?;
+        if result.total > max { return err(format!("This export exceeds export.max-rows ({max}). Filter it first")) }
+        let xlsx = name.ends_with("excel");
+        let header = arg(a, "includeHeader");
+        let body = report_sheet(&result.columns, &result.rows, header.is_null() || header.truthy(), xlsx).map_err(x)?;
+        let bytes = if xlsx { crate::excel::grid(body, &crate::ui::marking(self).map_err(x)?).map_err(x)? } else { body.into_bytes() };
+        let doc = crate::office::save(self, if xlsx { "xlsx" } else { "csv" }, &arg(a,"documentName").to_text(), Some(&folder), &bytes).map_err(x)?;
+        Ok(one("newDocument", doc))
     }
     /// Resolve the actual assignment, including nested groups. A person may be
     /// listed several ways. Keep other recipients' addresses out of each email.
@@ -803,6 +843,37 @@ impl<'a> PHost<'a> {
         let allowed: Vec<String> = if include {
             self.reg.all().filter(|o| o.kind == "processModel" && crate::proc::can_repair(self, &o.uuid)).map(|o| o.uuid.clone()).collect()
         } else { vec![] };
+        let instances = "with recursive instances(id,status) as (
+            select id,status from pp_process where model=$1
+            union select p.id,p.status from pp_process p join instances i on p.parent=i.id where p.model=any($2)
+        )";
+        if matches!(name, "numontimeprocessesforprocessmodel" | "numoverdueprocessesforprocessmodel") {
+            // Each instance pins a model version. Read its own deadline, never today's replacement.
+            let sql = format!("{instances}
+                select v.model,v.model_version,coalesce(o.xml,h.xml) from
+                (select distinct model,model_version from pp_process join instances using(id)) v
+                left join pp_object o on o.uuid=v.model and o.version=v.model_version
+                left join pp_object_version h on h.uuid=v.model and h.version=v.model_version");
+            let mut deadlines = vec![];
+            for row in self.c.borrow_mut().query(&sql, &[&model,&allowed]).map_err(records::db)? {
+                let Some(xml) = row.get::<_,Option<&str>>(2) else { continue };
+                if let Some(mut deadline) = fixed_deadline(xml).map_err(x)? {
+                    deadline["model"] = json!(row.get::<_,String>(0));
+                    deadline["version"] = json!(row.get::<_,i32>(1));
+                    deadlines.push(deadline);
+                }
+            }
+            if deadlines.is_empty() { return Ok(Value::Int(0)) }
+            let sql = format!("{instances}
+                select count(*) from pp_process p join instances i on p.id=i.id
+                join jsonb_to_recordset($3::jsonb) d(model text,version int,seconds float8,at timestamptz)
+                on d.model=p.model and d.version=p.model_version
+                where i.status in ('active','paused','completed')
+                and (coalesce(p.ended_at,now()) > coalesce(d.at,p.started_at + d.seconds * interval '1 second')) = $4");
+            let late = name.starts_with("numoverdue");
+            let count = self.c.borrow_mut().query_one(&sql, &[&model,&allowed,&J::Array(deadlines),&late]).map_err(records::db)?;
+            return Ok(Value::Int(count.get(0)))
+        }
         let mut status = option.to_text();
         let query = match name {
             "numprocessesforprocessmodelforstatus" => {
@@ -818,13 +889,20 @@ impl<'a> PHost<'a> {
                 and status in ('assigned','accepted','completed') and (deadline is null or coalesce(completed_at,now()) <= deadline)",
             "numoverduetasksforprocessmodel" => "select count(*) from pp_task where process in (select id from instances)
                 and status in ('assigned','accepted','completed') and coalesce(completed_at,now()) > deadline",
+            "averagetasklagtimeforprocessmodel" | "averagetaskworktimeforprocessmodel" => {
+                let span = if name.starts_with("averagetasklag") { "accepted - created_at" } else { "coalesce(completed_at,now()) - accepted" };
+                let sql = format!("{instances}, first_accept as (
+                    select target,min(at) accepted from pp_audit where action='task-accept' group by target
+                ) select avg(extract(epoch from {span})/86400)::float8 from pp_task t
+                    join first_accept a on a.target=t.id::text where t.process in (select id from instances)
+                    and t.status in ('accepted','completed') and accepted between created_at and coalesce(completed_at,now())");
+                let row = self.c.borrow_mut().query_one(&sql, &[&model,&allowed]).map_err(records::db)?;
+                return Ok(row.get::<_, Option<f64>>(0).map_or(Value::Null, Value::Dec))
+            }
             _ => "select avg(extract(epoch from coalesce(completed_at,now()) - created_at)/86400)::float8 from pp_task
                 where process in (select id from instances) and status in ('assigned','accepted','completed')",
         };
-        let sql = format!("with recursive instances(id,status) as (
-            select id,status from pp_process where model=$1
-            union select p.id,p.status from pp_process p join instances i on p.parent=i.id where p.model=any($2)
-        ) {query}");
+        let sql = format!("{instances} {query}");
         let mut params: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&model, &allowed];
         if by_status { params.push(&status) }
         let row = self.c.borrow_mut().query_one(&sql, &params).map_err(records::db)?;
@@ -918,6 +996,86 @@ impl<'a> PHost<'a> {
         crate::store::save_xml(&mut **c, row.get(0), &xml, &self.user.username, Some(row.get(2)))?;
         Ok(())
     }
+    fn change_group(&self, name: &str, a: &Fields) -> R<Value> {
+        self.admin_only("change groups")?;
+        let allowed: &[&str] = match name {
+            "editgroup" => &["group", "name", "description"],
+            "addadminstogroup" => &["group", "newAdministrators"],
+            "removegroupadmins" => &["group", "administratorsToRemove"],
+            _ => &["group"],
+        };
+        check_inputs(name, a, allowed)?;
+        let id = oid(arg(a, "group"));
+        // A previous step can have created or edited this group in the same transaction.
+        let mut c = self.c.borrow_mut();
+        c.execute("select pg_advisory_xact_lock(7271002)", &[]).map_err(records::db)?;
+        let row = c.query_opt("select path,xml,version from pp_object where uuid=$1 and kind='group'
+            and not deleted and xml<>'' and data->>'system' is distinct from 'true'", &[&id]).map_err(records::db)?
+            .ok_or_else(|| x("Choose an existing application group"))?;
+        let xml: &str = row.get(1);
+        let changed = match name {
+            "deletegroup" => {
+                if c.query_opt("select 1 where exists(select from pp_object where not deleted and uuid<>$1
+                    and kind<>'application' and position($1 in xml)>0)
+                    or exists(select from pp_idp where config->>'authGroup'=$1 or config->>'apiGroup'=$1
+                        or (config->'managedGroups') ? $1)
+                    or exists(select from pp_task_assignee a join pp_task t on t.id=a.task
+                        where a.kind='group' and a.id=$1 and t.status in ('assigned','accepted'))
+                    or exists(select from pp_task where $1=any(return_groups) and status in ('assigned','accepted'))",
+                    &[&id]).map_err(records::db)?.is_some() { return err("This group is still in use") }
+                for sql in [
+                    "insert into pp_object_version(uuid,version,name,xml,by) select uuid,version,name,xml,updated_by from pp_object where uuid=$1 on conflict do nothing",
+                    "update pp_object set deleted=true, rev=nextval('pp_rev'), version=version+1 where uuid=$1",
+                    "delete from pp_member where uuid=$1",
+                    "delete from pp_group_member where grp=$1 or (is_group and member=$1)",
+                    "delete from pp_group_rules where grp=$1",
+                ] { c.execute(sql, &[&id]).map_err(records::db)?; }
+                drop(c);
+                self.audit_account("group-delete", &id, "")?;
+                return Ok(Value::Null)
+            }
+            "editgroup" => {
+                let group = papillon_package::parse_object(row.get(0), xml).map_err(x)?;
+                let mut change = papillon_package::object::Change::default();
+                if !arg(a, "name").is_null() {
+                    let title = arg(a, "name").to_text().trim().to_string();
+                    if title.is_empty() || c.query_opt("select 1 from pp_object where kind='group' and not deleted and uuid<>$1 and lower(name)=lower($2)", &[&id,&title]).map_err(records::db)?.is_some() {
+                        return err("Choose a nonempty, unused group name")
+                    }
+                    change.name = Some(title);
+                }
+                if !arg(a, "description").is_null() { change.description = Some(arg(a, "description").to_text()) }
+                if change.name.is_none() && change.description.is_none() { return err("Set name or description") }
+                papillon_package::object::apply(&group, &change).map_err(x)?
+            }
+            _ => {
+                let remove = name == "removegroupadmins";
+                let mut changes = vec![];
+                for principal in arg(a, allowed[1]).items() {
+                    let key = oid(&principal);
+                    let group = matches!(principal, Value::Obj(ref o) if o.kind == "group");
+                    let key = if group {
+                        if !remove && (key == id || c.query_opt("select 1 from pp_object where uuid=$1 and kind='group' and not deleted", &[&key]).map_err(records::db)?.is_none()) {
+                            return err("Choose a different existing group")
+                        }
+                        key
+                    } else if remove { key } else {
+                        c.query_opt("select username from pp_user where lower(username)=lower($1) and active", &[&key]).map_err(records::db)?
+                            .ok_or_else(|| x("Choose an active user"))?.get(0)
+                    };
+                    changes.push((group, key));
+                }
+                if changes.is_empty() { return err(format!("Set {}", allowed[1])) }
+                group_admins(xml, &changes, remove).map_err(x)?
+            }
+        };
+        if changed != xml {
+            crate::store::save_xml(&mut **c, row.get(0), &changed, &self.user.username, Some(row.get(2))).map_err(x)?;
+            drop(c);
+            self.audit_account("group-change", &id, name)?;
+        }
+        Ok(Value::Null)
+    }
     fn group_edit(&self, g: &Value, who: &Value, remove: bool) -> R<()> {
         let id = if let Value::Obj(o) = g { o.id.clone() } else { g.to_text() };
         let o = self.reg.get(&id).filter(|o| o.kind == "group").ok_or_else(|| ExprError::new("That group isn't here"))?;
@@ -955,6 +1113,125 @@ impl<'a> PHost<'a> {
     }
 }
 impl Drop for PHost<'_> { fn drop(&mut self) { if self.tx.get() && Rc::strong_count(&self.c) == 1 { let _ = self.c.borrow_mut().batch_execute("rollback"); } } }
+
+// Never run an old model expression as the report reader. Only fixed values can
+// be recovered from model history without the original evaluation environment.
+fn fixed_deadline(xml: &str) -> Any<Option<J>> {
+    use papillon_package::xml::{doc, NodeX};
+    let d = doc(xml)?;
+    let Some(deadline) = d.root_element().path(&["process_model_port","pm","meta","deadline"]) else { return Ok(None) };
+    if deadline.txt("enabled") != "true" { return Ok(None) }
+    if deadline.txt("type") == "1" {
+        let s = deadline.txt("aex");
+        let at = Value::text(s.trim().trim_start_matches('=').trim_matches('"')).datetime();
+        return Ok(at.map(|t| json!({"at":t.and_utc()})))
+    }
+    let factor = match deadline.txt("units").as_str() { "0" => 60., "1" => 3600., "2" => 86400., _ => return Ok(None) };
+    let Ok(amount) = deadline.txt("rex").trim().trim_start_matches('=').parse::<f64>() else { return Ok(None) };
+    let seconds = amount * factor;
+    Ok((0.0..=3e9).contains(&seconds).then(|| json!({"seconds":seconds})))
+}
+
+#[test]
+fn only_fixed_process_deadlines() {
+    let read = |value: &str| fixed_deadline(&format!("<processModelHaul><process_model_port><pm><meta><deadline><enabled>true</enabled>{value}</deadline></meta></pm></process_model_port></processModelHaul>")).unwrap();
+    assert_eq!(read("<units>1</units><rex>=1.5</rex>"), Some(json!({"seconds":5400.})));
+    assert_eq!(read("<type>1</type><aex>2024-01-01</aex>").unwrap()["at"],"2024-01-01T00:00:00Z");
+    assert_eq!(read("<units>2</units><rex>pv!days</rex>"),None);
+    assert_eq!(read("<type>1</type><aex>now()</aex>"),None);
+}
+
+// Use the grid writer for its size limits, formula protection and CSV quoting.
+fn report_sheet(columns: &[Value], rows: &[Value], header: bool, xlsx: bool) -> Any<String> {
+    anyhow::ensure!(!columns.is_empty(), "Choose at least one visible report column");
+    let fields = columns.iter().map(|v| v.field("field").map(Value::to_text)
+        .ok_or_else(|| x("Missing report field"))).collect::<R<Vec<_>>>()?;
+    let mut page = json!({"columns":columns.iter().map(Value::to_plain_json).collect::<Vec<_>>(), "rows":{"cells":[]}});
+    let mut body = if xlsx { String::new() } else { String::from("\u{feff}") };
+    if header { records::export_page(&mut body, &page, true, xlsx)?; }
+    for chunk in rows.chunks(256) {
+        let cells = chunk.iter().map(|row| {
+            let values: serde_json::Map<_,_> = fields.iter().enumerate().map(|(i,k)|
+                (i.to_string(), row.field(k).unwrap_or(&Value::Null).to_plain_json())).collect();
+            json!({"v":values})
+        }).collect();
+        page["rows"]["cells"] = J::Array(cells);
+        records::export_page(&mut body, &page, false, xlsx)?;
+    }
+    Ok(body)
+}
+
+#[test]
+fn report_export_uses_visible_order_even_when_empty() {
+    let cols = Value::from_json(&json!([{"label":"Title","field":"c2"},{"label":"ID","field":"c0"}])).items();
+    let rows = Value::from_json(&json!([{"c0":7,"c1":"hidden","c2":"=1,2"}])).items();
+    let csv = report_sheet(&cols, &rows, true, false).unwrap();
+    let mut reader = csv::Reader::from_reader(csv.as_bytes());
+    assert_eq!(reader.headers().unwrap().iter().collect::<Vec<_>>(), ["Title","ID"]);
+    assert_eq!(reader.records().next().unwrap().unwrap().iter().collect::<Vec<_>>(), ["'=1,2","7"]);
+    assert!(!report_sheet(&cols, &rows, false, true).unwrap().contains("hidden"));
+    assert!(report_sheet(&cols, &[], true, true).unwrap().contains("Title"));
+}
+
+// Administrators are distinct from members. Keep unknown XML and membership intact.
+fn group_admins(xml: &str, changes: &[(bool,String)], remove: bool) -> Any<String> {
+    use papillon_package::xml::{doc, esc, Edits, NodeX};
+    let d = doc(xml)?;
+    let root = d.root_element();
+    let admins = root.child("admins");
+    let mut edits = Edits::new(xml);
+    let mut missing = String::new();
+    for (group, list, tag) in [(false,"users","userUuid"), (true,"groups","groupUuid")] {
+        let parent = admins.and_then(|n| n.child(list));
+        let old = parent.map(|n| n.kids(tag)).unwrap_or_default();
+        let key = |s: &str| if group { s.to_string() } else { s.to_ascii_lowercase() };
+        let requested = changes.iter().filter(|(g,_)| *g == group).map(|(_,id)| id);
+        if remove {
+            let ids: std::collections::HashSet<_> = requested.map(|s| key(s)).collect();
+            for node in old {
+                if ids.contains(&key(&node.all_text())) { edits.replace(node, String::new()) }
+            }
+            continue
+        }
+        let mut seen: std::collections::HashSet<_> = old.iter().map(|n| key(&n.all_text())).collect();
+        let more: String = requested.filter(|s| seen.insert(key(s))).map(|s| format!("<{tag}>{}</{tag}>", esc(s))).collect();
+        if more.is_empty() { continue }
+        if let Some(p) = parent {
+            if let Some(last) = p.last_child() { edits.insert(last.range().end, more) }
+            else { edits.content(p, more) }
+        } else { missing += &format!("<{list}>{more}</{list}>") }
+    }
+    if !missing.is_empty() {
+        if let Some(p) = admins {
+            if let Some(last) = p.last_child() { edits.insert(last.range().end, missing) }
+            else { edits.content(p, missing) }
+        } else {
+            let last = root.last_child().ok_or_else(|| x("Incomplete group"))?;
+            edits.insert(last.range().end, format!("<admins>{missing}</admins>"));
+        }
+    }
+    Ok(edits.done())
+}
+
+#[test]
+fn group_admins_are_separate_from_members() {
+    let xml = "<groupHaul><group><uuid>g</uuid></group><members><users><userUuid>lee</userUuid></users></members><admins><users/><!--keep--></admins></groupHaul>";
+    let changes = [(false,"lee".into()), (true,"x&y".into()), (false,"LEE".into())];
+    let existing = xml.replace("<users/>", "<users><userUuid keep='1'>sam</userUuid></users>");
+    let both = group_admins(&existing, &changes, false).unwrap();
+    assert!(group_admins(&both, &changes, true).unwrap().contains("<userUuid keep='1'>sam</userUuid>"));
+    let added = group_admins(xml, &changes, false).unwrap();
+    assert_eq!(group_admins(&added, &changes, false).unwrap(), added);
+    let data = papillon_package::parse_object("group/g.xml", &added).unwrap().data;
+    assert_eq!(data["adminUsers"], json!(["lee"]));
+    assert_eq!(data["adminGroups"], json!(["x&y"]));
+    let removed = group_admins(&added, &changes, true).unwrap();
+    assert!(removed.contains("<!--keep-->"));
+    let data = papillon_package::parse_object("group/g.xml", &removed).unwrap().data;
+    assert_eq!(data["users"], json!(["lee"]));
+    assert_eq!(data["adminUsers"], json!([]));
+    assert_eq!(data["adminGroups"], json!([]));
+}
 
 fn folder_name(name: &str) -> R<&str> {
     let name = name.trim();
@@ -1098,6 +1375,11 @@ impl Host for PHost<'_> {
             if !expr.is_empty() {
                 // a!recordFilterList(name, options: a!recordFilterListOption(id, name, filter), allowMultipleSelections, isVisible)
                 let v = ctx.run(expr, &filters)?;
+                // a!userRecordFilterList returns a one-element facet array.
+                let v = match &v {
+                    Value::List(items) if items.len() == 1 && items[0].field("options").is_some() => &items[0],
+                    _ => &v,
+                };
                 if v.field("isVisible").is_some_and(|x| !x.is_empty() && !x.truthy()) { continue }
                 // a!recordFilterDateRange(name, field, defaultFrom, defaultTo)
                 if v.field("options").is_none() && v.field("field").is_some_and(|x| !x.is_empty()) {
@@ -1186,7 +1468,7 @@ impl Host for PHost<'_> {
     fn user(&self) -> String { self.user.username.clone() }
     fn query(&self, kind: &str, a: &Fields) -> R<QueryResult> {
         let query = || self.step(|| {
-            if kind == "queryprocessanalytics" { return self.process_report(a) }
+            if kind == "queryprocessanalytics" { return self.process_report(a, false) }
             if kind == "queryentity" {
                 let t = self.entity(arg(a, "entity"))?;
                 let mut q = arg(a, "query").fields().cloned().unwrap_or_default();
@@ -1240,6 +1522,36 @@ impl Host for PHost<'_> {
             "writerecords" => one("recordsUpdated", self.write(arg(a, "records"), None)?),
             "deleterecords" => { self.delete(arg(a, "records"))?; one("recordsDeleted", arg(a, "records").clone()) }
             "writetodatastoreentity" => { let t = self.entity(arg(a, "dataStoreEntity"))?; one("storedValues", Value::list(self.store_rows(&t, arg(a, "valueToStore"))?)) }
+            "exportprocessreporttoexcel" | "exportprocessreporttocsv" => self.export_report(name, a)?,
+            "writetomultipledatastoreentities" => {
+                check_inputs(name, a, &["valuesToStore"])?;
+                if !self.tx.get() { return err("Writing multiple entities needs a transaction") }
+                let mut stored = vec![];
+                let mut store = None;
+                for item in arg(a, "valuesToStore").items() {
+                    let mut fields = item.fields().filter(|f| arg(f,"#t").to_text() == "entityData")
+                        .ok_or_else(|| x("Pass a!entityData() values"))?.clone();
+                    check_inputs("entityData", &fields, &["#t","entity","data"])?;
+                    let entity = arg(&fields,"entity");
+                    let t = self.entity(entity)?;
+                    let id = oid(entity);
+                    let ds = id.split_once('@').ok_or_else(|| x("Choose a data store entity"))?.1;
+                    if store.get_or_insert_with(|| ds.to_string()) != ds { return err("Choose entities in the same data store") }
+                    let data = arg(&fields,"data");
+                    if data.is_empty() { return err("Set data in a!entityData()") }
+                    for row in data.items() {
+                        if let Some(fields) = row.fields() {
+                            for key in fields.keys() { t.col(key)?; }
+                        }
+                    }
+                    let saved = self.store_rows(&t, data)?;
+                    fields.retain(|k,_| !k.eq_ignore_ascii_case("data"));
+                    fields.insert("data".into(), Value::list(saved));
+                    stored.push(Value::map(fields));
+                }
+                if stored.is_empty() { return err("Set valuesToStore") }
+                one("storedValues", Value::list(stored))
+            }
             "exportdatastoreentitytoexcel" | "exportdatastoreentitytocsv" => {
                 check_inputs(name, a, &["entity", "selection", "aggregation", "filters", "documentName", "saveInFolder", "includeHeader"])?;
                 let folder = oid(arg(a, "saveInFolder"));
@@ -1283,6 +1595,7 @@ impl Host for PHost<'_> {
                 one("processInfo", process_info(r))
             }
             "sendemail" => { self.email(arg(a, "to"), arg(a, "subject"), arg(a, "body"), arg(a,"IsHTML").is_null() || arg(a,"IsHTML").truthy(), a)?; Value::Null }
+            "editgroup" | "deletegroup" | "addadminstogroup" | "removegroupadmins" => self.change_group(name, a)?,
             "addmemberstogroup" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "group"), arg(a, "newMembers"), false)?; Value::Null }
             "createfolder" => {
                 check_inputs(name, a, &["name", "parentFolder", "parentKnowledgeCenter"])?;
@@ -1374,6 +1687,9 @@ impl Host for PHost<'_> {
                     _ => return err("Set assignee to a single active user"),
                 };
                 crate::proc::handoff(self, id, if accept { "accept" } else { "reassign" }, &who).map_err(x)?;
+                if accept {
+                    crate::store::audit(&mut **self.c.borrow_mut(), &self.user.username, "task-accept", &id.to_string(), "a!acceptTask").map_err(x)?;
+                }
                 Value::Null
             }
             "completetask" => {
@@ -1427,9 +1743,21 @@ impl Host for PHost<'_> {
                 Ok(Value::list(rows.iter().map(|r| Value::obj("group",r.get::<_,String>(0))).collect()))
             })(),
             "group" => Ok(self.reg.get(&id(&g(0))).map_or(Value::Null, |o| Value::text(if g(1).to_text().eq_ignore_ascii_case("description") { &o.description } else { &o.name }))),
-            "numprocessesforprocessmodelforstatus" | "numtasksforprocessmodelforstatus" | "numontimetasksforprocessmodel" | "numoverduetasksforprocessmodel" | "averagetaskcompletiontimeforprocessmodel" => {
+            "numontimeprocessesforprocessmodel" | "numoverdueprocessesforprocessmodel" | "averagetasklagtimeforprocessmodel" | "averagetaskworktimeforprocessmodel"
+            | "numprocessesforprocessmodelforstatus" | "numtasksforprocessmodelforstatus" | "numontimetasksforprocessmodel" | "numoverduetasksforprocessmodel" | "averagetaskcompletiontimeforprocessmodel" => {
                 self.model_statistic(name, &id(&g(0)), g(1), g(2))
             }
+            "a!latesthealthcheck" => (|| {
+                if !self.user.admin() { return err("Only administrators can read the health report") }
+                let start = chrono::Utc::now().naive_utc();
+                let report = crate::health::report(self).map_err(x)?;
+                Ok(Value::map([
+                    ("startDateTime".into(), Value::DateTime(start)),
+                    ("runStatus".into(), Value::text("COMPLETED")),
+                    ("zip".into(), Value::Null),
+                    ("report".into(), Value::from_json(&report)),
+                ].into()))
+            })(),
             "a!groupsbytype" => self.groups_by_type(&id(&g(0)), g(1)),
             "a!doesuserhaveaccess" => (|| {
                 let fields = g(0).items();
@@ -1514,8 +1842,17 @@ impl Host for PHost<'_> {
                 Ok(papillon_expr::eval::subset(QueryResult { columns: vec![], rows, start, batch, total, ids: vec![], sort: Value::Null }))
             })(),
             "getdistinctusers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
-            "a!groupsforuser" => self.groups_for(&id(&g(0))).map(|groups| Value::list(self.reg.of("group")
-                .into_iter().filter(|o| groups.contains(&o.uuid)).map(|o| Value::obj("group", &o.uuid)).collect())),
+            "a!groupsforuser" => if g(1).truthy() { (|| {
+                let user = id(&g(0));
+                let groups: Vec<_> = self.groups_for(&user)?.into_iter().collect();
+                let rows = self.c.borrow_mut().query("select uuid from pp_object where kind='group' and not deleted and
+                    (exists(select from jsonb_array_elements_text(data->'adminUsers') u where lower(u)=lower($1))
+                    or (data->'adminGroups') ?| $2::text[]) order by name,uuid", &[&user,&groups]).map_err(records::db)?;
+                Ok(Value::list(rows.iter().map(|r| Value::obj("group", r.get::<_,String>(0))).collect()))
+            })() } else {
+                self.groups_for(&id(&g(0))).map(|groups| Value::list(self.reg.of("group")
+                    .into_iter().filter(|o| groups.contains(&o.uuid)).map(|o| Value::obj("group", &o.uuid)).collect()))
+            },
             "folder" => {
                 let f = oid(&g(0));
                 let prop = g(1).to_text().to_lowercase();
@@ -2079,6 +2416,10 @@ impl ProcHost for PHost<'_> {
                 crate::news::notify(self, id, &msg.chars().take(10000).collect::<String>())?;
                 f(vec![("CommentId", Value::text(c.to_string()))])
             }
+            "a!editGroup" | "a!deleteGroup" | "a!addAdminsToGroup" | "a!removeGroupAdmins" => {
+                self.change_group(&k[2..].to_ascii_lowercase(), a)?;
+                Fields::new()
+            }
             "internal.19" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "Group"), arg(a, "UsersAndGroups"), false)?; f(vec![]) }
             "papillon.send-message" => f(vec![("Matched", Value::Int(self.send_message(a)?))]),
             "papillon.remove-group-members" => {
@@ -2357,6 +2698,21 @@ fn report_groups(data: Vec<(i64, Fields)>, columns: &[ReportColumn]) -> R<Vec<(i
     }).collect()
 }
 
+
+// Count candidates before evaluating columns or filtering, even on a short final page.
+fn report_more(scanned: usize, batch: usize) -> R<bool> {
+    if scanned > 50_000 { return err("Narrow the report to 50000 candidates or fewer by date, model or process ID") }
+    Ok(batch == 512)
+}
+
+#[test]
+fn report_candidate_limit() {
+    assert!(report_more(49_664, 512).unwrap());
+    assert!(!report_more(50_000, 336).unwrap());
+    for batch in [337, 512] {
+        assert!(report_more(49_664 + batch, batch).unwrap_err().to_string().contains("Narrow the report"));
+    }
+}
 
 /// Whether a report row passes a query filter or logical expression on its columns.
 fn report_filter(f: &Fields, x: &Value) -> bool {

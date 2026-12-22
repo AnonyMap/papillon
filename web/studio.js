@@ -317,9 +317,18 @@ export async function securityBox(id, st, title, after) {
 }
 /** An object as text people can compare. */
 function readable(o) {
-  const d = { ...o.data }, main = d.definition ?? d.expression; if (o.table) return JSON.stringify({ name: o.name, description: o.description, ...o.table }, null, 2);
+  const d = { ...o.data }, main = d.definition ?? d.expression, access = [];
+  for (const role of Object.keys(d.roles || {}).sort()) {
+    const grants = d.roles[role], who = [];
+    if (grants.all) who.push('Everyone');
+    if (grants.inherit) who.push('Inherited from ' + (o.parent || 'parent'));
+    for (const key of ['users', 'groups']) for (const id of [...(grants[key] || [])].sort()) who.push((key === 'users' ? 'User ' : 'Group ') + id);
+    for (const principal of who.length ? who : ['No one']) access.push(role + ' · ' + principal);
+  }
+  const security = access.length ? ['Security', ...access] : [];
+  if (o.table) return [...security, JSON.stringify({ name: o.name, description: o.description, ...o.table }, null, 2)].join('\n');
   const rest = o.kind === 'processModel' ? { ...o.model } : d; for (const k of ['definition', 'expression', 'roles', 'nodes', 'published', 'uuid', 'outputs']) if (!(o.kind === 'processModel' && k === 'nodes')) delete rest[k];
-  const t = [`Name: ${o.name}`, `Description: ${o.description}`]; if (d.params) { t.push('Inputs:', ...d.params.map(p => `  ${p.name}: ${typeName(p.type)}`)); delete rest.params; }
+  const t = [`Name: ${o.name}`, `Description: ${o.description}`, ...security]; if (d.params) { t.push('Inputs:', ...d.params.map(p => `  ${p.name}: ${typeName(p.type)}`)); delete rest.params; }
   if (Object.keys(rest).length) t.push(JSON.stringify(rest, null, 2)); if (main != null) t.push('', main); return t.join('\n');
 }
 function diff(a, b) {
@@ -333,7 +342,7 @@ export async function versionsBox(id, done, st) {
   const u = 'studio/objects/' + enc(id), [o, r] = await Promise.all([api('GET', u), api('GET', u + '/versions')]), all = [{ version: o.version, at: null, by: '' }, ...r.filter(v => v.version !== o.version)], from = select(all.map(v => [String(v.version), `Version ${v.version}${v.version === o.version ? ' (latest)' : ''}`]), String(all[1]?.version ?? o.version), { 'aria-label': 'Compare from', class: 'slim' }), to = select(all.map(v => [String(v.version), `Version ${v.version}${v.version === o.version ? ' (latest)' : ''}`]), String(o.version), { 'aria-label': 'Compare to', class: 'slim' }), out = h('div', {});
   const compare = async () => {
     const [a, b] = await Promise.all([api('GET', `${u}/versions/${from.value}`), api('GET', `${u}/versions/${to.value}`)]), l = diff(readable(a), readable(b)), near = l.map((x, i) => l.slice(Math.max(0, i - 3), i + 4).some(y => y[0] !== ' '));
-    if (!near.some(Boolean)) return fill(out, h('p', { class: 'empty' }, `No differences in what ${term('designer')} reads. Security may have changed.`));
+    if (!near.some(Boolean)) return fill(out, h('p', { class: 'empty' }, `No differences in what ${term('designer')} reads.`));
     const rows = []; let gap = 0; l.forEach((x, i) => { if (!near[i]) { gap++; return; } if (gap) rows.push(h('div', { class: 'skip' }, `${gap} unchanged line${gap === 1 ? '' : 's'}`)); gap = 0; rows.push(h('div', { class: x[0] === '+' ? 'add' : x[0] === '-' ? 'del' : '' }, x[0] + ' ' + x[1])); }); if (gap) rows.push(h('div', { class: 'skip' }, `${gap} unchanged line${gap === 1 ? '' : 's'}`)); fill(out, h('pre', { class: 'diff' }, rows));
   };
   const d = dialog('Versions of ' + o.name, [table(['Version', 'Replaced', 'Saved by', ''], all.map(v => [v.version === o.version ? h('strong', {}, `${v.version}, latest`) : String(v.version), v.at ? new Date(v.at).toLocaleString(undefined, { timeZone: timeZone() }) : '–', v.by, v.version !== o.version && o.level !== 'viewer' && btn('Restore', async () => { if (!await confirmBox('Restore version ' + v.version + '?', (st?.dirty ? 'Your unsaved changes will be lost. ' : '') + 'It becomes the newest version. The current one stays in this list.', 'Restore')) return; await api('POST', u + '/restore', { version: v.version }); d.close(); setGuard(null); forgetNames(); toast('Restored'); done?.(); }, 'small')])), all.length > 1 && h('section', { class: 'block' }, h('div', { class: 'row' }, h('strong', {}, 'Compare'), from, 'with', to, btn('Compare', compare, 'small')), h('div', { style: { marginTop: '12px' } }, out))], [], 'big');

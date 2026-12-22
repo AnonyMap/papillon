@@ -92,6 +92,32 @@ pub fn export(h: &PHost, ids: &[String]) -> Result<deploy::Export> {
 }
 pub fn card(o: &Obj) -> J { json!({ "uuid": o.uuid, "kind": o.kind, "name": o.name, "description": o.description, "parent": o.parent, "version": o.version }) }
 
+// Version access follows the current object, even if the old XML granted more rights.
+fn version_security(detail: &mut J, current: &J, level: Level) {
+    detail["level"] = json!(format!("{level:?}").to_lowercase());
+    let Some(data) = detail["data"].as_object_mut() else { return };
+    // The read-only Security dialog lists the current object's non-public roles.
+    if !current["roles"].as_object().is_some_and(|m| m.keys().any(|k| k != "public")) {
+        data.remove("roles");
+    }
+    if level < Level::Admin {
+        data.remove("adminUsers");
+        data.remove("adminGroups");
+    }
+}
+
+#[test]
+fn historical_security_uses_current_access() {
+    let old = json!({"data":{"definition":"1","roles":{"viewer":{"users":["lee"]}},"adminUsers":["lee"]}});
+    let mut hidden = old.clone();
+    version_security(&mut hidden, &json!({}), Level::Viewer);
+    assert_eq!(hidden["data"], json!({"definition":"1"}));
+    let mut visible = old.clone();
+    version_security(&mut visible, &json!({"roles":{"viewer":{}}}), Level::Viewer);
+    assert_eq!(visible["data"]["roles"], old["data"]["roles"]);
+    assert!(visible["data"]["adminUsers"].is_null());
+}
+
 fn detail(h: &PHost, o: &Obj) -> Result<J> {
     let show = |s: &str| Ok(refs::to_display(s, &*h.reg).unwrap_or_else(|_| s.into()));
     let mut j = card(o);
@@ -352,9 +378,13 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("POST", ["objects", id, "duplicate"]) => { let j = r.json()?; let v = tx(app, u, |h| duplicate(h, id, &j))?; js(json!({ "uuid": v })) }
         ("GET", ["objects", id, "versions", v]) => tx(app, u, |h| {
             let (o, v) = (need(h, id, Level::Viewer)?, v.parse::<i32>().unwrap_or(0));
-            if v == o.version { return js(detail(h, &o)?) }
-            let x: String = h.c.borrow_mut().query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[id, &v])?.context("That version isn't kept")?.get(0);
-            js(detail(h, &store::ObjInner::of(papillon_package::parse_object(&o.path, &x)?, v))?)
+            let version = if v == o.version { o.clone() } else {
+                let x: String = h.c.borrow_mut().query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[id, &v])?.context("That version isn't kept")?.get(0);
+                store::ObjInner::of(papillon_package::parse_object(&o.path, &x)?, v)
+            };
+            let mut result = detail(h, &version)?;
+            version_security(&mut result, &o.data, level_of(h, &o));
+            js(result)
         }),
         ("GET", ["objects", id, "tests"]) => tx(app, u, |h| { need(h, id, Level::Viewer)?; js(h.c.borrow_mut().query_opt("select data from pp_test where uuid=$1", &[id])?.map_or(json!({ "cases": [] }), |r| r.get(0))) }),
         ("PUT", ["objects", id, "tests"]) => { let j = r.json()?; if !j["cases"].is_array() || r.body.len() > 2 << 20 { return deny(400, "Send the test cases as a list") } tx(app, u, |h| { need(h, id, Level::Editor)?; h.c.borrow_mut().execute("insert into pp_test(uuid,data) values ($1,$2) on conflict (uuid) do update set data=$2, imported=false", &[id, &j])?; Ok(()) })?; js(json!({ "ok": true })) }
