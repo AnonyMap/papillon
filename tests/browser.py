@@ -603,6 +603,55 @@ with sync_playwright() as p:
     adm.wait_for_timeout(100)
     assert adm.evaluate("window.clicks") == ["l245","go"]
     done("paging and filtering keep original link IDs and a double submit runs once")
+    # Lost answers, an ended session and Back, on pages with work that isn't saved
+    kept = person("admin"); before = len(problems)
+    kept.evaluate("""async () => {
+      const {runScreen} = await import('/suite/static/render.js');
+      const {api} = await import('/suite/static/core.js');
+      const el = document.createElement('div');
+      document.querySelector('main').append(el);
+      const expression = `a!localVariables(local!t: "", local!n: 0, {
+        a!textField(label: "Words", value: local!t, saveInto: local!t),
+        a!textField(label: "Heard", readOnly: true, value: local!t),
+        a!textField(label: "Count", readOnly: true, value: local!n),
+        a!buttonWidget(label: "Add one", saveInto: a!save(local!n, local!n + 1))})`;
+      runScreen(el, await api('POST', 'screen', {kind: 'preview', expression}), {});
+    }""")
+    lost = []
+    def lose(route):
+        # The server does the work, but the answer never arrives
+        if len(lost) < 2: lost.append(route.request.post_data_json["key"]); route.fetch(); route.abort()
+        else: route.continue_()
+    kept.route("**/suite/api/event", lose)
+    kept.get_by_label("Words").fill("still here"); kept.get_by_role("button", name="Add one").click()
+    expect(kept.locator(".screen").get_by_text("still here", exact=True)).to_be_visible()
+    kept.get_by_role("button", name="Add one").click()
+    expect(kept.locator(".screen").get_by_text("2", exact=True)).to_be_visible()
+    kept.unroute("**/suite/api/event"); assert len(lost) == 2, lost
+    done("typing and presses whose answers are lost arrive once")
+    kept.context.clear_cookies(); kept.get_by_label("Words").fill("after lunch"); kept.get_by_role("button", name="Add one").click()
+    again = kept.get_by_role("dialog", name="Sign in again"); expect(again).to_be_visible(); kept.keyboard.press("Escape"); expect(again).to_be_visible()
+    shot(kept, "sign-in-again")
+    again.get_by_label("Password for admin").fill("wrong"); again.get_by_role("button", name="Sign in", exact=True).click(); expect(again.get_by_role("alert")).not_to_be_empty()
+    again.get_by_label("Password for admin").fill(PW); again.get_by_role("button", name="Sign in", exact=True).click(); expect(again).to_have_count(0)
+    expect(kept.locator(".screen").get_by_text("after lunch", exact=True)).to_be_visible(); expect(kept.locator(".screen").get_by_text("3", exact=True)).to_be_visible()
+    done("when a session ends, a form stays and goes on after signing in again")
+    kept.goto(f"{URL}/suite/design/objects"); kept.wait_for_load_state("networkidle")
+    limit = next(o["uuid"] for o in kept.evaluate("fetch('/suite/api/studio/objects').then(r => r.json())") if o["name"] == "EQ_APPROVAL_LIMIT")
+    kept.evaluate("async p => (await import('/suite/static/core.js')).go(p)", f"/suite/design/object/{limit}")
+    kept.get_by_label("Value").fill("4321"); kept.once("dialog", lambda d: d.dismiss()); kept.evaluate("history.back()"); kept.wait_for_timeout(300)
+    expect(kept.get_by_label("Value")).to_have_value("4321"); assert kept.url.endswith(limit), kept.url
+    kept.once("dialog", lambda d: d.accept()); kept.evaluate("history.back()"); kept.wait_for_url("**/design/objects"); expect(kept.get_by_label("Value")).to_have_count(0)
+    done("Back asks before leaving unsaved design work")
+    # A slow page must not replace the one opened after it
+    slow = []
+    def hold(route): slow.append(route) if not slow else route.continue_()
+    kept.route("**/suite/api/home", hold); kept.evaluate("async () => { const c = await import('/suite/static/core.js'); c.go('/suite/'); }"); kept.wait_for_timeout(200)
+    kept.evaluate("async () => { const c = await import('/suite/static/core.js'); c.go('/suite/admin/users'); }"); expect(kept.get_by_role("heading", name="Users", exact=True)).to_be_visible()
+    slow[0].continue_(); kept.wait_for_timeout(500); expect(kept.get_by_role("heading", name="Users", exact=True)).to_be_visible()
+    done("a page that loads late doesn't replace the one opened after it")
+    problems[before:] = [x for x in problems[before:] if "Failed to load resource" not in x]
+    kept.context.close()
     expired = person("admin")
     expired.evaluate("""async () => {
       const {dialog} = await import('/suite/static/core.js');
