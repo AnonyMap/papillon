@@ -13,7 +13,13 @@ const ABOUT = { 'core.1': 'A path ends here', 'core.2': 'Starts every path at on
 const documentInputs = [['Name', 'Text', 'File name without the extension'], ['Folder', 'Folder', 'Optional destination'], ['Template', 'Document', 'Word template with {{field}} markers. PDF also accepts plain text.'], ['Data', 'Any Type', 'Values for the markers, such as a!map(field: pv!title)']];
 const groupInput = ['Group', 'Group', 'Application group. Requires an administrator.'];
 const reportInputs = [['Report', 'Any Type', 'Process report constant or report ID'], ['Context', 'Any Type', 'Process IDs, models, users or groups'], ['Filters', 'Any Type', 'Optional query filters'], ['DocumentName', 'Text', 'File name without extension'], ['SaveInFolder', 'Folder', 'Destination folder'], ['IncludeHeader', 'Boolean', 'Defaults to true']];
+const entityExportInputs = [['Entity', 'Any Type', 'Data store entity constant'], ['Selection', 'Any Type', 'Optional a!querySelection() of the columns'], ['Aggregation', 'Any Type', 'Or a!queryAggregation()'], ['Filters', 'Any Type', 'Optional query filters'], ['DocumentName', 'Text', 'File name without the extension'], ['SaveInFolder', 'Folder', 'Destination folder'], ['IncludeHeader', 'Boolean', 'Column names in the first row. Yes when empty.']];
 const PARAMS = {
+  'a!exportDataStoreEntityToExcel': entityExportInputs,
+  'a!exportDataStoreEntityToCSV': entityExportInputs,
+  'a!reactivateUser': [['User', 'User', 'One or more deactivated accounts. Requires an administrator.']],
+  'a!incrementConstant': [['Constant', 'Text', 'Quoted UUID of an environment-specific Integer constant. Requires administrators, as Update constant does. Gives OldValue and NewValue.']],
+  'a!executeStoredProcedureOnSave': [['DataSource', 'Text', 'jdbc/Papillon'], ['ProcedureName', 'Text', 'One that an administrator listed in procedures.save'], ['Inputs', 'Any Type', 'List of a!storedProcedureInput()'], ['Timeout', 'Integer', 'Seconds, 1 to 30']],
   'appian.system.smart-services.complete-task-2': [['TaskId', 'Integer', 'Open task in another process'], ['TaskInputs', 'Any Type', 'Optional map of input names to values']],
   'a!cancelProcess': [['ProcessId', 'Integer', 'Process to cancel, including its synchronous children']],
   'appian.system.smart-services.constant-update': [['Constant', 'Text', 'Quoted UUID of an environment-specific constant. Both publisher and runner must be administrators.'], ['NewValue', 'Any Type', 'One text, integer or boolean value matching the constant type']],
@@ -73,6 +79,8 @@ function offeredSteps(steps) {
     ['internal2.movedocument', 'Move document'],
     ['a!exportProcessReportToExcel', 'Export process report to Excel'], ['a!exportProcessReportToCSV', 'Export process report to CSV'],
     ['a!writeToMultipleDataStoreEntities', 'Write to multiple data store entities'], ['a!syncRecords', 'Sync records'],
+    ['a!exportDataStoreEntityToExcel', 'Export data store entity to Excel'], ['a!exportDataStoreEntityToCSV', 'Export data store entity to CSV'],
+    ['a!reactivateUser', 'Reactivate user'], ['a!incrementConstant', 'Increment constant'], ['a!executeStoredProcedureOnSave', 'Execute stored procedure'],
   ];
   const out = steps.slice();
   out.splice(1 + out.findIndex(s => s.kind === 'papillon.remove-group-members'), 0,

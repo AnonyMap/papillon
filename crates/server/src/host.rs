@@ -2547,8 +2547,26 @@ impl ProcHost for PHost<'_> {
                 f(vec![("CommentId", Value::text(c.to_string()))])
             }
             "constant-update" => { self.update_constant(a)?; Fields::new() }
+            "a!incrementConstant" => {
+                self.admin_only("update constants")?;
+                check_inputs("incrementConstant", a, &["constant"])?;
+                // Held to the end of the step, so two processes counting at once get two numbers
+                self.c.borrow_mut().execute("select pg_advisory_xact_lock(7271002)", &[]).map_err(records::db)?;
+                let id = oid(arg(a, "Constant"));
+                let old = self.c.borrow_mut().query_opt("select data->'value' from pp_object where uuid=$1 and kind='constant' and not deleted", &[&id]).map_err(records::db)?
+                    .and_then(|r| r.get::<_, Option<J>>(0)).and_then(|v| v.as_i64()).ok_or_else(|| x("Choose an existing constant holding one whole number"))?;
+                let new = old.checked_add(1).filter(|n| i32::try_from(*n).is_ok()).ok_or_else(|| x("The constant can't count any higher"))?;
+                self.update_constant(&[("Constant".into(), arg(a, "Constant").clone()), ("NewValue".into(), Value::Int(new))].into())?;
+                f(vec![("OldValue", Value::Int(old)), ("NewValue", Value::Int(new))])
+            }
+            // The function reads its inputs by their exact names
+            "a!executeStoredProcedureOnSave" => {
+                let named: Fields = a.iter().map(|(k, v)| (k.chars().take(1).flat_map(char::to_lowercase).chain(k.chars().skip(1)).collect::<String>(), v.clone())).collect();
+                self.service("executestoredprocedureonsave", &named)?.fields().cloned().unwrap_or_default()
+            }
             "complete-task-2" | "a!cancelProcess" | "a!moveFolder" | "a!editFolderProperties"
             | "a!exportProcessReportToExcel" | "a!exportProcessReportToCSV"
+            | "a!exportDataStoreEntityToExcel" | "a!exportDataStoreEntityToCSV"
             | "a!writeToMultipleDataStoreEntities" | "a!syncRecords" => {
                 let name = if k == "complete-task-2" { "completetask".into() } else { k[2..].to_ascii_lowercase() };
                 self.service(&name, a)?.fields().cloned().unwrap_or_default()
@@ -2636,9 +2654,9 @@ impl ProcHost for PHost<'_> {
                 self.app.log.audit(&self.user.username, "", "user-create", name.trim());
                 f(vec![("NewUsername", Value::obj("user", name.trim()))])
             }
-            "ReactivateUsers" => {
+            "ReactivateUsers" | "a!reactivateUser" => {
                 self.admin_only("reactivate user accounts")?;
-                for user in arg(a,"Users").flattened()? {
+                for user in arg(a, if k=="a!reactivateUser" {"User"} else {"Users"}).flattened()? {
                     let (n,_) = self.editable_account(&oid(&user))?;
                     self.c.borrow_mut().execute("update pp_user set active=true where username=$1", &[&n]).map_err(records::db)?;
                     self.audit_account("user-reactivate", &n, "")?;

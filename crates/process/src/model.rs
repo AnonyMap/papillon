@@ -138,6 +138,8 @@ pub fn kind_label(k: &str) -> &str {
         "a!editFolderProperties" => "Edit folder properties (rename)",
         "a!exportProcessReportToExcel" => "Export process report to Excel", "a!exportProcessReportToCSV" => "Export process report to CSV",
         "a!writeToMultipleDataStoreEntities" => "Write to multiple data store entities", "a!syncRecords" => "Sync records",
+        "a!exportDataStoreEntityToExcel" => "Export data store entity to Excel", "a!exportDataStoreEntityToCSV" => "Export data store entity to CSV",
+        "a!reactivateUser" => "Reactivate user", "a!incrementConstant" => "Increment constant", "a!executeStoredProcedureOnSave" => "Execute stored procedure",
         "a!editGroup" => "Edit group", "a!deleteGroup" => "Delete group",
         "a!addAdminsToGroup" => "Add admins to group", "a!removeGroupAdmins" => "Remove group admins",
         "internal2.setgroupattributes" => "Set group attributes",

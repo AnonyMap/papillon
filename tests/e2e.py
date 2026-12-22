@@ -1877,7 +1877,7 @@ def main():
     b.set.update({"ai.provider": "openai", "ai.url": fake_ai(), "ai.model": "test-model", "ai.calls-per-user-hour": "3", "ai.max-tokens":"8192"})
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
     a.set["procedures.query"] = "preview_note,log_note"
-    a.set["procedures.save"] = "log_note,seed_portal,quiet"
+    a.set["procedures.save"] = "log_note,seed_portal,quiet,pal_add"
     b.set["integrations.allow-local"] = "true"
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
     b.env["PAPILLON_NODE_FORGET_HOURS"] = "37"
@@ -7766,6 +7766,22 @@ def exercise_palette(adm, designer, sql, sql_one):
     assert sql("insert into appdata.pal_stock(id,item) values (1,'lamp')")
     start(model("sync stock", "a!syncRecords", RecordType="'recordType!Palette stock'", Identifiers="{1,2}"))
     start(model("missing identifiers", "a!syncRecords"), "paused")
+    for fmt in ("Excel","CSV"):
+        start(model("entity "+fmt, "a!exportDataStoreEntityTo"+fmt, Entity="cons!PAL_PARTS", SaveInFolder='"f-pal-b"', DocumentName='"Parts"'))
+    eq("entity files saved", sql_one("select string_agg(ext,',' order by ext) from pp_document where folder='f-pal-b' and name='Parts'"), "csv,xlsx")
+    count = create("constant", "PAL_COUNT", type="Integer", value=["41"])
+    step = model("count up", "a!incrementConstant", Constant=json.dumps(count))
+    start(step, "paused")
+    mark_environment(count); start(step); start(step)
+    eq("the constant counted twice", adm("GET",base+"/"+count)[1]["data"]["value"], 43)
+    start(model("count text", "a!incrementConstant", Constant=json.dumps(target)), "paused")
+    assert sql("update pp_user set active=false where username='zed'")
+    start(model("bring back", "a!reactivateUser", User='"zed"'))
+    eq("account active again, and audited", (sql_one("select active from pp_user where username='zed'"), sql_one("select count(*) from pp_audit where action='user-reactivate' and target='zed'")), ("t","1"))
+    start(model("nobody", "a!reactivateUser", User='"no such person"'), "paused")
+    assert sql("create table appdata.pal_note(n int); create function appdata.pal_add(n int) returns int language plpgsql as 'begin insert into appdata.pal_note values (n); return n; end'")
+    start(model("run procedure", "a!executeStoredProcedureOnSave", DataSource='"appdata"', ProcedureName='"pal_add"', Inputs='a!storedProcedureInput("n",5)'))
+    eq("the procedure ran", sql_one("select sum(n) from appdata.pal_note"), "5")
     start(model("missing entity", "a!writeToMultipleDataStoreEntities", ValuesToStore="a!map(data: 1)"), "paused")
 
 
