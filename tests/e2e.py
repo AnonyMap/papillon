@@ -3279,6 +3279,14 @@ def main():
     d = send_package(lim_); check("a value set for this environment survives an import without a customization file", d["status"] == "COMPLETED" and "901" in json.dumps(there(lim_)["data"]["value"]), (d, there(lim_)["data"]))
     d = send_package(twice, custom=f"content.{lim_}.VALUE=5\n"); check("a customization line for nothing in the package is a warning", d["status"] == "COMPLETED" and lim_ in d["log"], d)
     check("and changes nothing", "901" in json.dumps(there(lim_)["data"]["value"]))
+    def site_(name, url, uid=None):
+        o = adm("GET", f"/suite/api/studio/objects/{uid}")[1] if uid else None
+        c, r = adm("PUT", f"/suite/api/studio/objects/{uid}", {"version": o["version"], "change": {"fields": {"urlStub": url}}}) if uid else adm("POST", "/suite/api/studio/objects", {"kind": "site", "name": name, "app": app, "url": url})
+        assert c == 200, r
+        return uid or r["uuid"]
+    one_, two_ = site_("PRO One", "pro-one"), site_("PRO Two", "pro-two"); d = send_package(f"{one_},{two_}"); eq("two sites arrive", d["status"], "COMPLETED")
+    site_("", "pro-moved", one_); site_("", "pro-one", two_); d = send_package(f"{one_},{two_}")
+    eq("a site can take the address another one gives up", (d["status"], there(one_)["data"]["urlStub"], there(two_)["data"]["urlStub"]), ("COMPLETED", "pro-moved", "pro-one"))
     section("Scheduled starts, process alerts and repair")
     def process_exercises():
         uuid = adm("POST", S+"objects", {"kind":"processModel","name":"EQ Schedule Lab","app":app})[1]["uuid"]
@@ -4229,6 +4237,8 @@ def main():
     assert sql("insert into pp_job(kind,payload,run_at,attempts,error) values ('timer','{\"process\":0}','infinity',5,'gone')")
     check("run every job that gave up",adm("POST","/suite/api/admin/jobs/retry",{})[1].get("retried",0)>=1)
     check("and they run",until(lambda:sql_one("select count(*) from pp_job where run_at='infinity'")=="0"))
+    assert sql("insert into pp_job(kind,payload,run_at,attempts,error) select 'message','{\"process\":0,\"token\":7}','infinity',5,'gone' from generate_series(1,2)")
+    c, r = adm("POST","/suite/api/admin/jobs/retry",{}); check("two parked messages for one step go out as one",c==200 and r["retried"]==1,r)
     repeated18 = model("A18 Parallel",[],[start18,step(1,"internal.17","A18 Vote",[2],
         form=dict(expression='a!formLayout(label:"Vote for " & tp!instanceItem,buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',interface=None,inputs=[]),
         multi=dict(kind=2,expr='a!groupMembers(getgroupbyname("EQ Approvers"))'),assignees=[dict(kind="expression",value="tp!instanceItem")]),end18])
@@ -4746,6 +4756,14 @@ def main():
     check("run as survives publication", adm("GET", actor_path)[1]["model"]["nodes"][1]["runAsDesigner"])
     actor_pid = adm("POST", actor_path+"/start", {"inputs":{}})[1]["id"]
     eq("designer affects one step and leaves the initiator alone", adm("GET", S+"process/"+str(actor_pid))[1]["variables"]["actors"], "dee/admin/admin")
+    c, r = adm("POST", S+"objects", {"kind":"processModel", "name":"SBX Heard", "app":sand["uuid"]}); assert c == 200, r
+    heard_id = r["uuid"]; o = adm("GET", S+"objects/"+heard_id)[1]
+    o["model"]["nodes"] = [step(0,"core.0","Start",[1],messageStart=True,messageFilter='ac!Correlation="sbx"'),step(1,"core.1","End",[])]
+    c, r = adm("PUT", S+"objects/"+heard_id, {"version":o["version"],"model":o["model"]}); assert c == 200, r
+    o = dee("GET", actor_path)[1]; o["model"]["nodes"][1] = step(1,"papillon.send-message","Send",[2],runAsDesigner=True,params=[P_("ProcessModel",json.dumps(heard_id)),P_("Correlation",'"sbx"'),P_("Body",'"x"')])
+    c, r = dee("PUT", actor_path, {"version":o["version"],"model":o["model"]}); assert c == 200, r
+    assert adm("POST", actor_path+"/start", {"inputs":{}})[0] == 200
+    eq("a message sent as the designer starts a process for whoever ran the step", sql_one(f"select initiator from pp_process where model='{heard_id}'"), "admin")
     c, r = dee("POST", S+"objects", dict(kind="recordType",name="SBX Badge",app=sand["uuid"],table="sbx_badge",fields=[dict(name="id",type="Integer",key=True),dict(name="photo",type="Integer")])); assert c==200, r
     def badge(doc):
         obj = dee("GET", actor_path)[1]; graph = obj["model"]
@@ -6336,6 +6354,11 @@ def main():
     check("Papillon's own role groups are out of its reach", all(not x["id"].startswith("SYSTEM_") for x in idp("GET", SC + "/Groups")[1]["Resources"]))
     c, r = idp("POST", SC + "/Groups", {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "displayName": "Night Crew", "members": [{"value": "pat"}]})
     check("it makes a group", c == 201 and any(x["name"] == "Night Crew" and "pat" in [m["id"] for m in x["members"]] for x in adm("GET", "/suite/api/admin/groups")[1]), r)
+    crew = SC + f"/Groups/{r['id']}"
+    c, x = idp("PATCH", crew, {"schemas": PO, "Operations": [{"op": "remove", "path": "members", "value": {"value": "pat"}}]}); check("a single member needs no list", c == 200 and not x.get("members"), x)
+    eq("too many operations are refused, not cut short", idp("PATCH", crew, {"schemas": PO, "Operations": [{"op": "add", "path": "members", "value": [{"value": "pat"}]}] * 5001})[0], 413)
+    c, x = idp("POST", SC + "/Groups", {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "displayName": "Ghost Crew", "members": [{"value": "nobody-here"}]})
+    check("a group with an unknown member isn't half made", c == 400 and not any(g_["name"] == "Ghost Crew" for g_ in adm("GET", "/suite/api/admin/groups")[1]), (c, x))
     eq("but doesn't delete groups, which applications use", idp("DELETE", SC + f"/Groups/{r['id']}")[0], 405)
     ben_ = Client(a, "ben", passwords["ben"]); assert ben_("GET", "/suite/api/home")[0] == 200
     c, r = idp("PATCH", SC + "/Users/pat", {"schemas": PO, "Operations": [{"op": "Replace", "path": "active", "value": "False"}]}); check("it turns someone off", c == 200 and r["active"] is False, r)
@@ -7144,8 +7167,10 @@ def main():
     odd_requests(admin)
     section("Stopping, backup and restore")
     b.cli("configure", "--unattended", "--set", "server.drain-seconds=4"); b.cli("restart")
+    assert sql("insert into pp_deployment(id,kind,name,status,by,node) values ('cut-off','import','Cut off','IN_PROGRESS','admin','a-node-that-left')")
     p = sp.Popen([BIN, "stop"], env=b.env, stdout=sp.DEVNULL); r = until(lambda: Client(b).raw("GET", "/health/ready")[0] == 503, 4); check("a stopping node first tells the load balancer", r); eq("and still answers requests", ana("GET", "/suite/api/home", node=b)[0], 200); p.wait(30)
     b.cli("start")
+    eq("a deployment whose server went away is closed as failed", sql_one("select status||(log ~ 'server stopped')::text from pp_deployment where id='cut-off'"), "FAILEDtrue")
     before = len(Client(a, key=dk)("GET", "/suite/webapi/equipment-requests")[1]); r = a.cli("backup", TMP / "b.tar"); check("backup", r.returncode == 0, r.stdout + r.stderr)
     dev("POST", "/suite/webapi/equipment-categories", {"name": "After the backup"})
     # As if a newer version had added tables that refer to older ones
