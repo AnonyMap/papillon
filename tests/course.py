@@ -601,6 +601,8 @@ def course(browser, requests, url, guide, target, industry):
     findings = json.loads(saved.value.path().read_text())["findings"]
     assert all(f["count"] > 0 and f["object"] and f["advice"] for f in findings)
     admin.goto(url + "/suite/design/monitor")
+    # The whole list can pass 300 rows, where the rest waits behind a button
+    admin.get_by_label("Subject", exact=True).select_option("Descriptions")
     advice = row(admin, "WD_Estimate").filter(has_text="It has no description")
     expect(advice).to_be_visible()
     form = open_object("WD_Estimate")
@@ -612,6 +614,8 @@ def course(browser, requests, url, guide, target, industry):
     form.close()
     admin.reload()
     expect(admin.get_by_role("heading", name="Design Guidance")).to_be_visible()
+    admin.get_by_label("Subject", exact=True).select_option("Descriptions")
+    expect(admin.get_by_role("row").filter(has_text="It has no description").first).to_be_visible()
     expect(advice).to_have_count(0)
 
     # S4. Compare the same bike in the site and in an independently parsed CSV.
