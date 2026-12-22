@@ -172,6 +172,12 @@ A [Call Integration](https://docs.appian.com/suite/help/26.6/Call_Integration_Sm
 **Robots.** Papillon does not execute robotic processes. In Plug-ins, map the reported step ID to a process model that finishes synchronously. Match its result variable names and types to the step outputs. Test both a failed result and a successful result with real downstream inputs. A stand-in can satisfy the step while a later expression still needs an absent rule. Import checks also inspect process input and output expressions, custom process variable types in the `urn:com:appian:types:` namespace family, start and task forms and direct outbound integration references. A warning can refer to an original dependency bypassed by a substitute.
 
 
+## Entity exports and task actions
+
+In a save, use `a!exportDataStoreEntityToExcel` or `a!exportDataStoreEntityToCsv` with named inputs `entity`, `documentName` (without extension) and `saveInFolder`. Optional inputs are `filters`, either `selection` or `aggregation` from an entity query, and `includeHeader` (default true). The caller needs access to the data store and permission to add documents to the folder. Hidden fields and row restrictions from record types sharing the table apply. The query size limit, export row and file limits, spreadsheet escaping and Excel marking apply. Each call creates a file and passes `fv!newDocument` to `onSuccess`. Updating documents, custom sheet layouts and alternate delimiters are unsupported.
+
+`a!acceptTask(taskId: ...)` and `a!reassignTask(taskId: ..., assignee: ...)` use the task page's permissions. Supply one active user or username. Both support onSuccess and onError. Monitor can retry failed steps, and Repair can resume a selected rule or error step. Neither pauses or resumes a whole process.
+
 ## Nested entity queries
 
 In `a!queryEntity`, group or aggregate a scalar field such as `garage.site.city` or `garage.site.bays`. Use distinct aliases when two paths end with the same field name. Group by fields from one list at a time. COUNT, DISTINCT_COUNT, SUM, AVG, MIN and MAX can measure that list or an independent list.
@@ -205,6 +211,11 @@ Inside saveInto, use `a!executeStoredProcedureOnSave` with the same arguments fo
 The allowlist enables every overload of a name. Papillon matches the full set of input names, then prefers matching value types (bigint, double precision and text for ordinary numbers and strings). Ties fail. Null supplies no type preference. Avoid variadic routines. Inputs support standard integer and floating-point types, numeric, boolean, text, varchar, date, time, timestamp without time zone and UUID. Procedure OUT and INOUT values support those types. UUID becomes text and numeric becomes a double-precision Decimal. A procedure can return OUT refcursor values. Each cursor becomes one list in fv!resultSets in output order. Return newly opened cursors with distinct names of up to 63 bytes. Papillon closes unreturned cursors immediately, even for procedures without outputs. It closes returned cursors after reading them and limits all returned cursors together to 10,000 rows and 8 MiB of JSON row data. Use distinct column names and the supported scalar types. Oversized results roll back the call. Independent commits are unsupported.
 
 ## Expression helpers
+
+- `a!isBetween(value, upperLimit, lowerLimit)` excludes both endpoints. Use numbers, dates or date-times.
+- `a!addDateTime` and `a!subtractDateTime` take startDateTime, years, months, days, hours, minutes and seconds in that order or by name. Month changes clamp to the last valid day. `userTimezone()` returns the current user's zone ID.
+- `a!entityDataIdentifiers(entity, identifiers)` supplies one or more keys to `a!deleteFromDataStoreEntities(dataToDelete: ...)`. Existing entity/data pairs still work.
+- `a!isPhoneNumber` and `a!formatPhoneNumber` recognise ten digits with US or CA in countryCode, or a +1 prefix. Area and exchange must start with 2–9. Spaces, parentheses, dots and hyphens are ignored. No area-code lookup, distinction between +1 regions, extensions or other calling codes. Formatting defaults to E164 and supports NATIONAL, INTERNATIONAL and RFC3966. Unrecognised numbers pass through unchanged.
 
 Subtracting times or date-times produces a signed day-to-second interval with millisecond precision. Time differences used to return milliseconds. Plain date subtraction stays an integer count of days for saved expressions. Add or subtract intervals from date-times and times, or compare them with day counts. `todecimal` gives fractional days and `tointeger` truncates intervals toward zero. JSON clients receive days.
 

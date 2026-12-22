@@ -72,6 +72,38 @@ pub fn export_page(out: &mut String, page: &J, first: bool, xlsx: bool) -> anyho
     for row in rows { export_row(out, (0..cols.len()).map(|i| &row["v"][i.to_string()]), xlsx)?; }
     Ok(rows.len() as i64)
 }
+pub fn export_entity(h: &crate::host::PHost, t: &Table, query: &Fields, header: bool, xlsx: bool) -> anyhow::Result<Vec<u8>> {
+    let max: usize = h.app.cfg.effective(&mut h.c.borrow_mut(), "export.max-rows")?.parse()?;
+    let guards = h.guards()?;
+    let result = query_rows(&mut h.c.borrow_mut(), &h.reg, t, query, &guards, h, Some(max))?;
+    anyhow::ensure!(result.rows.len() <= max, "This export exceeds export.max-rows ({max}). Filter it first");
+    let output = entity_sheet(&result.columns, &result.rows, header, xlsx)?;
+    if xlsx { crate::excel::grid(output, &crate::ui::marking(h)?) } else { Ok(output.into_bytes()) }
+}
+
+fn entity_sheet(columns: &[Value], rows: &[Value], header: bool, xlsx: bool) -> anyhow::Result<String> {
+    anyhow::ensure!(!columns.is_empty(), "Choose at least one visible column");
+    let mut out = if xlsx { String::new() } else { String::from("\u{feff}") };
+    let labels: Vec<_> = columns.iter().map(Value::to_plain_json).collect();
+    if header { export_row(&mut out, labels.iter(), xlsx)?; }
+    for row in rows {
+        let fields = row.fields().ok_or_else(|| anyhow::anyhow!("Expected an entity row"))?;
+        let cells: Vec<_> = columns.iter().map(|c| fields.get(&c.to_text()).unwrap_or(&Value::Null).to_plain_json()).collect();
+        export_row(&mut out, cells.iter(), xlsx)?;
+    }
+    Ok(out)
+}
+
+#[test]
+fn entity_sheet_uses_grid_cells() {
+    let columns = [Value::text("@name"), Value::text("id")];
+    let rows = [Value::map([("id".into(), Value::Int(-7)), ("@name".into(), Value::text(" =2+3"))].into())];
+    assert_eq!(entity_sheet(&columns, &rows, true, false).unwrap(), "\u{feff}\"'@name\",\"id\"\r\n\"' =2+3\",\"-7\"\r\n");
+    let xml = entity_sheet(&columns, &rows, false, true).unwrap();
+    assert!(xml.contains("inlineStr") && xml.contains(" =2+3") && !xml.contains("@name") && !xml.contains("<f>"));
+    assert!(entity_sheet(&[], &rows, true, false).is_err());
+}
+
 #[test]
 fn csv_counts_escaped_bytes_and_line_endings() {
     let mut out = "x".repeat(EXPORT_BYTES - 6);
@@ -1066,6 +1098,10 @@ fn rows(c: &mut impl GenericClient, t: &Table, cols: &[String], tail: &str, args
 }
 
 pub fn query(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, guards: &Guards, reader: &impl QueryReader) -> R<QueryResult> {
+    query_rows(c, reg, t, a, guards, reader, None)
+}
+
+fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, guards: &Guards, reader: &impl QueryReader, export_max: Option<usize>) -> R<QueryResult> {
     #[cfg(not(target_arch = "wasm32"))]
     let max_kb = if t.rt.is_none() { Some(reader.entity_max_kb(c)?) } else { None };
     #[cfg(target_arch = "wasm32")]
@@ -1074,6 +1110,15 @@ pub fn query(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, gu
     let mut q = Q { reg, args: vec![], guards, guarding: false, reader: Some(reader), active: vec![], measuring: false };
     let mut wh = vec![];
     wh.extend(q.guard(t, 0)?);
+    // An entity has no record type. Apply every matching record policy before
+    // filtering or grouping, even when its fields have different names.
+    if export_max.is_some() {
+        for o in reg.of("recordType").iter().filter(|o| guards.contains_key(&o.uuid)) {
+            if let Ok(rt) = Table::record(reg, o) {
+                if rt.name == t.name { wh.extend(q.guard(&rt, 0)?); }
+            }
+        }
+    }
     for k in ["filters", "filter", "logicalExpression"] { wh.extend(q.filter(t, &get(k), false)?) }
     let s = get("searchText").to_text();
     if !s.trim().is_empty() {
@@ -1088,8 +1133,9 @@ pub fn query(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, gu
     let batch = p.field("batchSize").and_then(|v| v.int()).unwrap_or(50);
     if t.rt.is_some() && (start < 1 || batch < -1 || batch == 0) { return err("Use a positive startIndex and batchSize, or -1 for all rows") }
     let start = start.max(1);
-    let count = !matches!(get("fetchTotalCount"), Value::Bool(false));
-    let limit = row_limit(t.rt.is_none(), batch);
+    let count = export_max.is_none() && !matches!(get("fetchTotalCount"), Value::Bool(false));
+    // One SELECT gives the export a single snapshot even inside an existing save.
+    let limit = export_max.map_or_else(|| row_limit(t.rt.is_none(), batch), |max| (max + 1).to_string());
     let sorts = p.field("sort").map(|v| v.items()).unwrap_or_default();
     let dir = |s: &Value| if s.field("ascending").is_some_and(|v| v.truthy()) { "asc nulls first" } else { "desc nulls last" };
 
@@ -1238,7 +1284,8 @@ pub fn query(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, gu
         if count && out.is_empty() && (start > 1 || batch == 0) {
             total = run(c, &format!("select count(*) from ({inner}) x"), &q.args)?[0].get(0);
         }
-        return Ok(QueryResult { columns: vec![], rows: out, total, start, batch, ids: vec![], sort: p.field("sort").cloned().unwrap_or(Value::Null) });
+        let columns = if export_max.is_some() { names.into_iter().map(|(n, _)| Value::text(n)).collect() } else { vec![] };
+        return Ok(QueryResult { columns, rows: out, total, start, batch, ids: vec![], sort: p.field("sort").cloned().unwrap_or(Value::Null) });
     }
 
     let filter_args = q.args.len();
@@ -1279,6 +1326,7 @@ pub fn query(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, gu
     t.refresh(&ctx, &mut rs)?;
     related(c, &q, t, &mut rs, &want, 0, &ctx)?;
     let ids = t.key().map(|k| rs.iter().map(|r| r[&k.name].clone()).collect()).unwrap_or_default();
+    let mut headings = vec![];
     // Project entity rows only after collecting the paging identifiers.
     if let Some(columns) = get("selection").field("columns") {
         let mut selected = Vec::new();
@@ -1291,12 +1339,15 @@ pub fn query(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, gu
             if !aliases.insert(alias.to_lowercase()) { return err(format!("Duplicate entity alias {alias}")) }
             selected.push((alias, path));
         }
+        if export_max.is_some() { headings = selected.iter().map(|(alias, _)| Value::text(alias)).collect(); }
         for row in &mut rs {
             *row = selected.iter().map(|(alias, path)| (alias.clone(), path.project(row))).collect();
         }
+    } else if export_max.is_some() {
+        headings = t.cols.iter().map(|c| Value::text(&c.name)).collect();
     }
     let id: Arc<str> = Arc::from(t.id.as_str());
-    Ok(QueryResult { columns: vec![], rows: rs.into_iter().map(|r| Value::Typed(id.clone(), Arc::new(r))).collect(), total, start, batch, ids, sort: p.field("sort").cloned().unwrap_or(Value::Null) })
+    Ok(QueryResult { columns: headings, rows: rs.into_iter().map(|r| Value::Typed(id.clone(), Arc::new(r))).collect(), total, start, batch, ids, sort: p.field("sort").cloned().unwrap_or(Value::Null) })
 }
 /// Loads related records one relationship at a time and nests them under the relationship's name.
 fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want: &[Vec<J>], depth: usize, ctx: &papillon_expr::Ctx) -> R<()> {

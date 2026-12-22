@@ -37,6 +37,11 @@ pub fn url_decode(s: &str) -> String {
 pub fn url_encode(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>() }
 
 const NAMES: &[&str] = &[
+    // services and entity keys
+    "a!accepttask", "a!reassigntask", "a!entitydataidentifiers",
+    "a!exportdatastoreentitytoexcel", "a!exportdatastoreentitytocsv",
+    // comparisons, time zone and phone numbers
+    "a!isbetween", "usertimezone", "a!formatphonenumber", "a!isphonenumber",
     // lists
     "append", "index", "property", "insert", "joinarray", "ldrop", "length", "rdrop", "remove", "reverse", "where", "wherecontains", "updatearray", "count", "contains", "union", "intersection", "difference", "symmetricdifference", "lookup", "updatecdt", "enumerate", "repeat", "a!flatten", "a!update", "a!sortlist", "updatedictionary",
     // loops
@@ -83,8 +88,10 @@ fn days_in_month(y: i32, m: u32) -> u32 {
     NaiveDate::from_ymd_opt(ny, nm, 1).and_then(|d| d.pred_opt()).map_or(30, |d| d.day())
 }
 fn add_months(d: NaiveDate, n: i64) -> Option<NaiveDate> {
-    let t = d.year() as i64 * 12 + d.month0() as i64 + n;
+    let t = d.year() as i64 * 12 + d.month0() as i64;
+    let t = t.checked_add(n)?;
     let (y, m) = (i32::try_from(t.div_euclid(12)).ok()?, t.rem_euclid(12) as u32 + 1);
+    NaiveDate::from_ymd_opt(y, m, 1)?;
     NaiveDate::from_ymd_opt(y, m, d.day().min(days_in_month(y, m)))
 }
 fn round_to(x: f64, places: i32, f: fn(f64) -> f64) -> f64 { let p = 10f64.powi(places); let y = x * p; f(if (y - y.round()).abs() < 1e-9 { y.round() } else { y }) / p }
@@ -196,6 +203,10 @@ fn dedupe(v: Vec<Value>) -> Value { let mut o: Vec<Value> = vec![]; for x in v {
 pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> Result<Value> {
     // Named arguments for functions documented with names
     let order: &[&str] = match n {
+        "a!isbetween" => &["value", "upperLimit", "lowerLimit"],
+        "a!adddatetime" | "a!subtractdatetime" => &["startDateTime", "years", "months", "days", "hours", "minutes", "seconds"],
+        "a!formatphonenumber" => &["phoneNumber", "countryCode", "outputFormat"],
+        "a!isphonenumber" => &["phoneNumber", "countryCode"],
         "a!jsonpath" => &["value", "expression"],
         "a!ispagewidth" => &["pageWidths"],
         "a!distancebetween" => &["startLatitude", "startLongitude", "endLatitude", "endLongitude"],
@@ -268,6 +279,10 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "a!keys" | "runtimetypeof" => &["value"],
         _ => &[],
     };
+    if matches!(n, "a!isbetween" | "a!adddatetime" | "a!subtractdatetime" | "usertimezone" | "a!formatphonenumber" | "a!isphonenumber") {
+        if let Some(k) = named.keys().find(|k| !order.iter().any(|o| o.eq_ignore_ascii_case(k))) { return Err(ExprError::new(format!("{n}() doesn't support {k}"))) }
+        if a.len() > order.len() { return Err(ExprError::new(format!("{n}() takes at most {} inputs", order.len()))) }
+    }
     for (k, v) in &named {
         if let Some(i) = order.iter().position(|o| o.eq_ignore_ascii_case(k)) { while a.len() <= i { a.push(Value::Null) } a[i] = v.clone(); }
     }
@@ -649,7 +664,29 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "lastndays" => { let x = crate::zone::wall(ctx.host.now(), zone()?)?.date(); let d = need_date(1).unwrap_or(x); Value::Bool(d <= x && (x - d).num_days() <= int(0, 0)) }
         "intervalds" => crate::interval::milliseconds(((f(0)? * 60.0 + f(1)?) * 60.0 + f(2)?) * 1000.0)?,
         "tointervalds" => map1(&g(0), &crate::interval::convert)?,
-        "timezoneid" => Value::text(ctx.host.zone()),
+        "a!isbetween" => {
+            let (v, hi, lo) = (g(0), g(1), g(2));
+            let all = [&v, &hi, &lo];
+            let valid = all.iter().all(|x| matches!(x, Value::Int(_) | Value::Dec(_))) ||
+                all.iter().all(|x| matches!(x, Value::Date(_) | Value::DateTime(_)));
+            Value::Bool(valid && compare(&lo, &v) == Some(Ordering::Less) && compare(&v, &hi) == Some(Ordering::Less))
+        }
+        "a!isphonenumber" | "a!formatphonenumber" => {
+            let input = t(0);
+            let digits = phone(&input, &g(1));
+            if n == "a!isphonenumber" { Value::Bool(digits.is_some()) }
+            else if let Some(d) = digits {
+                let grouped = format!("{}-{}-{}", &d[..3], &d[3..6], &d[6..]);
+                Value::text(match t(2).to_ascii_uppercase().as_str() {
+                    "" | "E164" => format!("+1{d}"),
+                    "NATIONAL" => format!("({}) {}", &d[..3], &grouped[4..]),
+                    "INTERNATIONAL" => format!("+1 {grouped}"),
+                    "RFC3966" => format!("tel:+1-{grouped}"),
+                    _ => return Err(ExprError::new("Choose E164, NATIONAL, INTERNATIONAL or RFC3966")),
+                })
+            } else { g(0) }
+        }
+        "timezoneid" | "usertimezone" => Value::text(ctx.host.zone()),
         "timezone" => Value::Int(crate::zone::minutes(ctx.host.now(), zone()?, true)),
         "gmt" | "local" | "offsetfromgmt" => {
             let fixed = crate::zone::fixed(&t(1));
@@ -671,10 +708,10 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             })?
         }
         "a!adddatetime" | "a!subtractdatetime" => {
-            let k = |x: &str| named.iter().find(|(n, _)| n.eq_ignore_ascii_case(x)).and_then(|(_, v)| v.int()).unwrap_or(0) * if n == "a!adddatetime" { 1 } else { -1 };
-            let d = named.iter().find(|(n, _)| n.eq_ignore_ascii_case("startDateTime")).and_then(|(_, v)| v.datetime()).or_else(|| g(0).datetime()).ok_or_else(|| ExprError::new("A start date and time is required"))?;
-            let day = add_months(d.date(), k("years").saturating_mul(12).saturating_add(k("months"))).ok_or_else(|| ExprError::new("That date is out of range"))?;
-            let seconds = ((k("days") as f64 * 24.0 + k("hours") as f64) * 60.0 + k("minutes") as f64) * 60.0 + k("seconds") as f64;
+            let k = |i| if n == "a!adddatetime" { int(i, 0) } else { int(i, 0).saturating_neg() };
+            let d = g(0).datetime().ok_or_else(|| ExprError::new("A start date and time is required"))?;
+            let day = add_months(d.date(), k(1).saturating_mul(12).saturating_add(k(2))).ok_or_else(|| ExprError::new("That date is out of range"))?;
+            let seconds = ((k(3) as f64 * 24.0 + k(4) as f64) * 60.0 + k(5) as f64) * 60.0 + k(6) as f64;
             Value::DateTime(ms_after(day.and_time(d.time()), seconds * 1000.0)?)
         }
 
@@ -783,6 +820,9 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             if let Some(r) = ctx.host.system(n, &placed) { return r }
             if let Some(s) = n.strip_prefix("a!") {
                 if !ctx.saving.get() { return Err(ExprError::new(if s.starts_with("query") { format!("a!{s}() isn't supported yet") } else { format!("a!{s}() isn't supported here. Functions that change data only run when something is saved") })) }
+                if !a.is_empty() && matches!(s, "exportdatastoreentitytoexcel" | "exportdatastoreentitytocsv" | "accepttask" | "reassigntask" | "deletefromdatastoreentities") {
+                    return Err(ExprError::new(format!("Use named inputs for {n}()")))
+                }
                 return service(ctx, s, named, env);
             }
             // A plug-in Papillon can't run may have a stand-in rule. Inputs go in order, or by name.
@@ -820,6 +860,17 @@ fn prune(j: &mut serde_json::Value) {
         J::Array(a) => a.iter_mut().for_each(prune),
         _ => {}
     }
+}
+
+// US and Canada share the +1 numbering plan. No area-code directory.
+fn phone(input: &str, countries: &Value) -> Option<String> {
+    let s = input.trim();
+    if countries.is_empty() {
+        if !s.starts_with("+1") { return None }
+    } else if !countries.items().iter().any(|c| matches!(c.to_text().to_ascii_uppercase().as_str(), "US" | "CA")) { return None }
+    let digits = s.strip_prefix("+1").unwrap_or(s).replace([' ', '(', ')', '.', '-'], "");
+    let d = digits.as_bytes();
+    (d.len() == 10 && d.iter().all(u8::is_ascii_digit) && d[0] >= b'2' && d[3] >= b'2').then_some(digits)
 }
 
 /// The address part before @ and a domain with a dot, without spaces or a second @.
@@ -886,5 +937,51 @@ fn hmac<D: sha2::Digest>(block: usize, key: &[u8], msg: &[u8]) -> Vec<u8> {
         let hex = |v: Vec<u8>| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
         assert_eq!(hex(super::hmac::<sha2::Sha256>(64, b"Jefe", b"what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
         assert_eq!(hex(super::hmac::<sha2::Sha512>(128, b"Jefe", b"what do ya want for nothing?")), "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737");
+    }
+}
+
+#[cfg(test)]
+mod helpers {
+    use crate::{Ctx, Env, NullHost, Value};
+    fn run(s: &str) -> Value { Ctx::new(&NullHost).run(s, &Env::root()).unwrap() }
+
+    #[test]
+    fn strict_limits() {
+        assert_eq!(run("a!isBetween(7.5, 8, 7)"), Value::Bool(true));
+        assert_eq!(run("a!isBetween(lowerLimit: 7, value: 7, upperLimit: 8)"), Value::Bool(false));
+        assert_eq!(run("a!isBetween(date(2030,1,2), date(2030,1,2), date(2030,1,1))"), Value::Bool(false));
+        assert_eq!(run("a!isBetween(date(2030,1,2), date(2030,1,3), date(2030,1,1))"), Value::Bool(true));
+        assert!(Ctx::new(&NullHost).run("a!isBetween(value:3, maximum:5)", &Env::root()).unwrap_err().message.contains("maximum"));
+    }
+    #[test]
+    fn calendar_offsets() {
+        assert_eq!(run("a!addDateTime(datetime(2028,1,31),0,1,0,2,3,4)"), run("datetime(2028,2,29,2,3,4)"));
+        assert_eq!(run("a!subtractDateTime(minutes: 1, startDateTime: datetime(2028,3,1))"), run("datetime(2028,2,29,23,59)"));
+        assert!(Ctx::new(&NullHost).run("a!addDateTime(today(), years:999999999999999999)", &Env::root()).is_err());
+        struct Local;
+        impl crate::Host for Local { fn zone(&self) -> &str { "America/Denver" } }
+        assert_eq!(Ctx::new(&Local).run("userTimezone()", &Env::root()).unwrap(), Value::text("America/Denver"));
+    }
+    #[test]
+    fn services_need_a_save() {
+        for name in ["a!accepttask", "a!reassigntask", "a!exportdatastoreentitytocsv", "a!exportdatastoreentitytoexcel"] {
+            assert!(super::names().contains(&name));
+            let e = Ctx::new(&NullHost).run(&format!("{name}()"), &Env::root()).unwrap_err();
+            assert!(e.message.contains("only run when something is saved"));
+        }
+    }
+    #[test]
+    fn deletion_builder() {
+        assert_eq!(run("a!entityDataIdentifiers(5,{8,9}).identifiers"), run("{8,9}"));
+    }
+    #[test]
+    fn north_american_phone() {
+        assert_eq!(run(r#"a!formatPhoneNumber("(212) 555-0142", "US")"#), Value::text("+12125550142"));
+        assert_eq!(run(r#"a!formatPhoneNumber(phoneNumber: "+12125550142", outputFormat: "NATIONAL")"#), Value::text("(212) 555-0142"));
+        assert_eq!(run(r#"a!isPhoneNumber("(416) 555.0178", {"GB","CA"})"#), Value::Bool(true));
+        assert_eq!(run(r#"a!formatPhoneNumber("+14165550178", outputFormat:"RFC3966")"#), Value::text("tel:+1-416-555-0178"));
+        assert_eq!(run(r#"a!isPhoneNumber("2125550142")"#), Value::Bool(false));
+        assert_eq!(run(r#"a!isPhoneNumber("+12125550142", "GB")"#), Value::Bool(false));
+        assert_eq!(run(r#"a!formatPhoneNumber("12x", "CA")"#), Value::text("12x"));
     }
 }
