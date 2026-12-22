@@ -7889,7 +7889,7 @@ def exercise_row_identity(adm, dee, sql, sql_one):
         assert c == 200, r
     save(f"""'recordType!RWX Crate'('{F}id':1,'recordType!RWX Crate.relationships.pieces':{{
         'recordType!RWX Piece'('{P}id':1,'{P}count':2,'{P}weight':5),'recordType!RWX Piece'('{P}id':2,'{P}count':3,'{P}weight':5)}})""")
-    pieces = lambda: sql_one("select string_agg(concat_ws(':',id,crate_code,cf_total),' ' order by id) from appdata.rwx_piece")
+    pieces = lambda: sql_one("select string_agg(concat_ws(':',id,cratecode,cf_total),' ' order by id) from appdata.rwx_piece")
     eq("related rows get the stored link and their custom fields", pieces(), "1:a:10 2:a:15")
     save(f"""'recordType!RWX Crate'('{F}id':1,'{F}code':"a",'recordType!RWX Crate.relationships.pieces':'recordType!RWX Piece'('{P}id':1,'{P}count':4))""")
     eq("and they are worked out again on a later save", pieces(), "1:a:20 2:a:15")
