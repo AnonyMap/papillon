@@ -420,7 +420,7 @@ When upgrading from a build without compact screen state, drain the old web node
 
 Upgrade every node before you publish or import a process whose steps wait before they start, or whose repeated steps move on before everybody has finished. An older node ignores those settings, so it starts the step at once or waits for everybody.
 
-The first new node builds four indexes concurrently on processes, tasks and assignments. Existing nodes can keep writing during the builds. Other new nodes wait for migration to finish. Allow time for two table scans and for older transactions to finish before the new node reports ready. Check `pg_stat_progress_create_index` for progress. If interrupted, restart the node. It checks all four indexes on every start and drops and rebuilds any incomplete one concurrently.
+The first new node builds four indexes concurrently on processes, tasks and assignments. Existing nodes can keep writing during the builds. Other new nodes wait for migration to finish and log which PostgreSQL process they are waiting for. Connect directly or through a pooler in session mode, because transaction pooling breaks the migration lock. Allow time for two table scans and for older transactions to finish before the new node reports ready. Check `pg_stat_progress_create_index` for progress. If interrupted, restart the node. It checks all four indexes on every start and drops and rebuilds any incomplete one concurrently.
 
 ### Preview schema 6
 

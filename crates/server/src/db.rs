@@ -47,16 +47,37 @@ pub fn background(f: impl FnOnce()) { f() }
 /// Creates or updates tables. Safe to run from several nodes at once.
 pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
     let mut c = p.get()?;
-    // Keep the migration lock across the commit and all four concurrent builds.
-    // A blocking SELECT could hold an old snapshot that the index builder needs to drain.
+    #[cfg(target_arch = "wasm32")]
+    return migrate_locked(&mut c, log);
     #[cfg(not(target_arch = "wasm32"))]
-    while !c.query_one("select pg_try_advisory_lock(7271001)", &[])?.get::<_, bool>(0) {
+    {
+        with_lock(&mut c, 7271001, log, |c| migrate_locked(c, log))?;
+        // Builds before this one wait for 7271001 inside a transaction, and an index build waits for old transactions.
+        // A lock of its own keeps the two from waiting for each other.
+        with_lock(&mut c, 7271002, log, |c| concurrent_indexes(c, log))
+    }
+}
+
+/// Runs something on one node at a time. Waits without an open transaction, and says who it's waiting for.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_lock(c: &mut Conn, key: i32, log: &crate::log::Log, f: impl FnOnce(&mut Conn) -> Result<()>) -> Result<()> {
+    let started = std::time::Instant::now();
+    let mut next = 5;
+    while !c.query_one("select pg_try_advisory_lock($1::int::bigint)", &[&key])?.get::<_, bool>(0) {
+        if started.elapsed().as_secs() >= next {
+            next += 60;
+            let pid = c.query_opt("select pid from pg_locks where locktype='advisory' and granted and classid=0 and objid=$1::int::bigint::oid and objsubid=1
+                and database=(select oid from pg_database where datname=current_database()) limit 1", &[&key])?.map_or(0, |r| r.get::<_, i32>(0));
+            log.warn(&format!("Waiting for another node to finish updating the database (PostgreSQL process {pid})"));
+        }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    let result = migrate_locked(&mut c, log);
-    #[cfg(not(target_arch = "wasm32"))]
-    c.execute("select pg_advisory_unlock(7271001)", &[])?;
-    result
+    let result = f(c);
+    // The first error says what went wrong. A lost connection has dropped the lock already.
+    let unlocked = c.execute("select pg_advisory_unlock($1::int::bigint)", &[&key]);
+    result?;
+    unlocked?;
+    Ok(())
 }
 
 // Both sides of the user-or-group filter need an index for sparse assignments.
@@ -70,6 +91,28 @@ const INDEXES: &[(&str, &str, &str)] = &[
 
 #[cfg(not(target_arch = "wasm32"))]
 fn concurrent_indexes(c: &mut Conn, log: &crate::log::Log) -> Result<()> {
+    // A time limit on the database role would cancel a long build on every start.
+    c.batch_execute("set statement_timeout=0; set lock_timeout=0")?;
+    let mut tries = 0;
+    let result = loop {
+        match build_indexes(c, log) {
+            // An older node updating the same tables can deadlock with a build. PostgreSQL stops one of them.
+            Err(e) if tries < 10 && e.downcast_ref::<postgres::Error>().and_then(|e| e.code()) == Some(&postgres::error::SqlState::T_R_DEADLOCK_DETECTED) => {
+                tries += 1;
+                log.warn("An index build met another node's update. Trying again");
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            r => break r,
+        }
+    };
+    let restored = c.batch_execute("reset statement_timeout; reset lock_timeout");
+    result?;
+    restored?;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_indexes(c: &mut Conn, log: &crate::log::Log) -> Result<()> {
     for &(name, table, definition) in INDEXES {
         // A cancelled CREATE leaves an invalid index. IF NOT EXISTS would silently keep it.
         // Check on every start, even when the schema fingerprint was already committed.
@@ -140,8 +183,6 @@ fn migrate_locked(c: &mut Conn, log: &crate::log::Log) -> Result<()> {
     t.execute("insert into pp_setting values ('schema', $1) on conflict (key) do update set value=$1", &[&serde_json::json!(SCHEMA_VERSION)])?;
     t.execute("insert into pp_setting values ('schema-sql', to_jsonb($1::text)) on conflict (key) do update set value=excluded.value", &[&fingerprint])?;
     t.commit()?;
-    #[cfg(not(target_arch = "wasm32"))]
-    concurrent_indexes(c, log)?;
     for (column, converted, skipped) in embedded {
         let line = format!("Embedded values in {column} converted {converted}, skipped {skipped}");
         if skipped > 0 { log.warn(&line) } else { log.info(&line) }

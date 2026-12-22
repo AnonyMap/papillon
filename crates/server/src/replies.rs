@@ -39,10 +39,11 @@ pub fn attach(h: &PHost, events: &mut [J]) -> Result<()> {
 }
 
 // Recheck the field as well as the row. A replaced comment starts a different thread.
-fn visible(h: &PHost, source: &J, key: &str) -> bool {
+fn visible(h: &PHost, source: &J, key: &str) -> Result<bool> {
     let field = Value::obj("recordField", source["field"].as_str().unwrap_or(""));
-    let Ok(Some(row)) = ui::row(h, source["type"].as_str().unwrap_or(""), &source["id"], vec![field.clone()]) else { return false };
-    Ctx::new(h).index(&row, &field).is_ok_and(|v| !v.is_empty() && thread(source, &v.to_text()) == key)
+    let Some(row) = ui::row(h, source["type"].as_str().unwrap_or(""), &source["id"], vec![field.clone()])? else { return Ok(false) };
+    let v = Ctx::new(h).index(&row, &field)?;
+    Ok(!v.is_empty() && thread(source, &v.to_text()) == key)
 }
 
 pub fn post(h: &PHost, page: &J, request: &J) -> Result<J> {
@@ -57,17 +58,22 @@ pub fn post(h: &PHost, page: &J, request: &J) -> Result<J> {
     // Order simultaneous replies, so the second writer sees the first participant.
     h.c.borrow_mut().execute("select pg_advisory_xact_lock(hashtextextended($1, 7312))", &[&key])?;
     let participants = h.c.borrow_mut().query("select author from pp_event_reply where thread=$1 order by id", &[&key])?;
+    // The answer to the first press may have been lost.
+    let press = request["key"].as_str().filter(|k| k.len() <= 64 && !k.contains('\0'));
+    if let Some(r) = h.c.borrow_mut().query_opt("select message,(at at time zone 'UTC')::text from pp_event_reply where thread=$1 and author=$2 and key=$3 limit 1", &[&key, me, &press])? {
+        return Ok(json!({"actor":me, "comment":r.get::<_,String>(0), "at":r.get::<_,String>(1)}))
+    }
     if participants.len() >= 100 { return deny(400, "This comment already has 100 replies") }
     let mut names: std::collections::BTreeSet<String> = participants.iter().map(|r| r.get(0)).collect();
     if let Some(name) = event["actor"].as_str().filter(|n| !n.is_empty()) { names.insert(name.into()); }
-    let row = h.c.borrow_mut().query_one("insert into pp_event_reply(thread,author,message) values ($1,$2,$3) returning id,(at at time zone 'UTC')::text",
-        &[&key, me, &message])?;
+    let row = h.c.borrow_mut().query_one("insert into pp_event_reply(thread,author,message,key) values ($1,$2,$3,$4) returning id,(at at time zone 'UTC')::text",
+        &[&key, me, &message, &press])?;
     let id: i64 = row.get(0);
     for name in names {
         if name.eq_ignore_ascii_case(me) { continue }
         let Some(user) = auth::load(&mut h.c.borrow_mut(), &name)? else { continue };
         let reader = h.scoped(h.current.clone(), user);
-        if visible(&reader, source, key) {
+        if visible(&reader, source, key).unwrap_or(false) {
             h.c.borrow_mut().execute("insert into pp_reply_alert(username,thread,source,reply) values ($1,$2,$3,$4)
                 on conflict(username,thread) do update set reply=excluded.reply,source=excluded.source", &[&reader.user.username, &key, source, &id])?;
         }
@@ -78,13 +84,22 @@ pub fn post(h: &PHost, page: &J, request: &J) -> Result<J> {
 pub fn alerts(h: &PHost) -> Result<Vec<J>> {
     let rows = h.c.borrow_mut().query("select a.reply,a.thread,a.source,r.author,r.message from pp_reply_alert a
         join pp_event_reply r on r.id=a.reply where a.username=$1 order by a.reply desc limit 200", &[&h.user.username])?;
-    let mut out = vec![];
+    let (mut out, mut gone, mut failed) = (vec![], vec![], false);
     for r in rows {
         let source: J = r.get(2);
-        if visible(h, &source, r.get(1)) {
-            out.push(json!({"id":r.get::<_,i64>(0), "actor":r.get::<_,String>(3), "comment":r.get::<_,String>(4)}));
-            if out.len() == 50 { break }
+        match visible(h, &source, r.get(1)) {
+            Ok(true) => {
+                out.push(json!({"id":r.get::<_,i64>(0), "actor":r.get::<_,String>(3), "comment":r.get::<_,String>(4)}));
+                if out.len() == 50 { break }
+            }
+            Ok(false) => gone.push(r.get::<_,String>(1)),
+            Err(_) => failed = true,
         }
+    }
+    // Alerts for comments this person can't see any more would crowd out the others.
+    // A failed check says nothing about access, and may have ended the transaction.
+    if !gone.is_empty() && !failed {
+        h.c.borrow_mut().execute("delete from pp_reply_alert where username=$1 and thread=any($2)", &[&h.user.username, &gone])?;
     }
     Ok(out)
 }

@@ -46,9 +46,11 @@ export function eventHistory(events, v = {}) {
     if (replies) draw();
     const reply = e.canReply && v.reply && h('button', { type: 'button', class: 'linkish', onclick: () => {
       const input = h('textarea', { rows: 4, maxlength: 2000, 'aria-label': 'Reply' });
+      // The same key on a second press keeps one reply when the first answer was lost.
+      const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
       dialog('Reply to comment', [h('p', {}, e.comment), input], [['Cancel', () => {}], ['Post reply', async () => {
         if (!input.value.trim()) { input.focus(); return false; }
-        const result = await v.reply(e.page, { thread: e.thread, message: input.value });
+        const result = await v.reply(e.page, { thread: e.thread, message: input.value, key });
         if (!result) return false;
         e.replies.push(result);
         draw();
@@ -2132,6 +2134,8 @@ export function runScreen(el, opened, o) {
     let started = false;
     if (body.submit) submitting = true;
     if (picking) cx.picks.set(id, body.value);
+    // Once someone uses the grid, a default filter that loads late must not replace their choice.
+    if (body.grid) cx.defaults.add(id);
     if (body.grid?.filters) cx.filters.set(id, body.grid.filters);
     const frames = [...el.querySelectorAll('iframe[data-component]:not([inert])')];
     if (frames.length) body.componentValidations = Object.fromEntries(frames.map(f => [f.dataset.field, f.nextElementSibling.textContent]));

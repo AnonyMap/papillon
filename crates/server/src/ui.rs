@@ -44,7 +44,9 @@ pub fn grid_filters(h: &PHost, body: &J) -> Result<J> {
     let grid = s(body, "grid");
     let user = &h.user.username;
     if body["username"] != *user { return deny(403, "Check the signed-in account") }
-    if grid.is_empty() || grid.len() > 1024 || grid.contains('\0') { return deny(400, "Invalid grid key") }
+    if grid.is_empty() || grid.len() > 65536 { return deny(400, "Invalid grid key") }
+    // It names every filter of the grid, so it can be too long for an index.
+    let grid = crate::auth::sha(grid);
     let mut c = h.c.borrow_mut();
     if let Some(next) = body.get("presets") {
         if !valid_presets(next) { return deny(400, "Use up to 10 named filters and 32 KiB per grid, with one default") }

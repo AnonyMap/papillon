@@ -394,6 +394,7 @@ def exercise_online_indexes(a, b, sql, sql_one):
             builder = until(lambda: sql_one("select pid from pg_stat_progress_create_index where datname=current_database() and relid='pp_process'::regclass and command='CREATE INDEX CONCURRENTLY'"))
             assert builder
             check("another writer can continue",sql("begin; set local lock_timeout='1s'; insert into pp_process(id,model,model_version,name,status,pvs,state,initiator) values (-121,'test',1,'test','completed','{}','{}','admin'); rollback"))
+            check("an older node is not held up by the build",sql("begin; set local statement_timeout='2s'; select pg_advisory_xact_lock(7271001); rollback"))
             assert sql_one(f"select pg_cancel_backend({builder})::text")=="true"
             check("interrupted build fails startup",startup.result().returncode!=0)
             eq("cancelled index is invalid",sql_one("select indisvalid::text from pg_index where indexrelid='pp_monitor_order'::regclass"),"false")
@@ -410,6 +411,8 @@ def exercise_presets(adm, ben, b):
     preset = dict(name="East", search="alpha", filters={"region":["e"]}, default=True)
     save = dict(scope, previous=[], presets=[preset])
     eq("new grid", ben("POST",path,scope), (200,[]))
+    many = dict(scope,grid=json.dumps([True,[[f"{i:036}","list",False] for i in range(60)]]))
+    eq("a grid with many filters",ben("POST",path,many),(200,[]))
     eq("import browser filters", ben("POST",path,save), (200,[preset]))
     eq("another node reads the default", ben("POST",path,scope,node=b), (200,[preset]))
     eq("other account cannot read", adm("POST",path,scope)[0], 403)
@@ -1323,9 +1326,9 @@ def exercise_generated(adm, ben, sql, sql_one, dee):
     viewers(["ben","dee"])
     comments = history.replace("eventTypeName:", "user:'recordType!FLX Journal.fields.author', comment:'recordType!FLX Journal.fields.title', eventTypeName:")
     def timeline(person, expr=comments): return Screen(person,kind="preview",expression=expr)
-    def reply(x, message, key=None):
+    def reply(x, message, thread=None, **extra):
         return x.c("POST","/suite/api/event",dict(screen=x.r["screen"],id=x.ui["#id"],historyPage=0,
-            reply=dict(thread=key or x.ui["events"][0]["thread"],message=message)))
+            reply=dict(thread=thread or x.ui["events"][0]["thread"],message=message,**extra)))
     def alerts(person): return person("GET","/suite/api/home")[1]["replyAlerts"]
     first = timeline(adm)
     assert first.ui["events"],first.r
@@ -1340,7 +1343,8 @@ def exercise_generated(adm, ben, sql, sql_one, dee):
     eq("read-only history shares replies",[m["comment"] for m in other.ui["events"][0]["replies"]],["Welcome"])
     eq("read-only enforced",reply(other,"No")[0],403)
     opened = timeline(dee)
-    eq("second participant",reply(opened,"Thanks")[0],200)
+    eq("second participant",reply(opened,"Thanks",key="press-1")[0],200)
+    eq("a repeated press keeps one reply",(reply(opened,"Thanks",key="press-1")[0],sql_one("select count(*) from pp_event_reply where key='press-1'")),(200,"1"))
     eq("first respondent notified",[m["comment"] for m in alerts(adm)],["Thanks"])
     eq("one alert per discussion",[m["comment"] for m in alerts(ben)],["Thanks"])
     aid = alerts(adm)[0]["id"]
@@ -1352,6 +1356,7 @@ def exercise_generated(adm, ben, sql, sql_one, dee):
     eq("row rule hides existing alert",alerts(ben),[])
     eq("open screen loses reply access",reply(opened,"Too late")[0],403)
     eq("another reply",reply(first,"Done")[0],200)
+    eq("the hidden alert is gone for good",sql_one("select count(*) from pp_reply_alert where username='ben'"),"0")
     eq("no new notification for removed participants",sql_one("select count(*) from pp_reply_alert where reply=(select max(id) from pp_event_reply)"),"0")
     eq("thread order across screens",[m["actor"] for m in timeline(adm).ui["events"][0]["replies"]],["admin","dee","admin"])
     assert sql("update appdata.flx_journal set title='Replaced' where id=1")

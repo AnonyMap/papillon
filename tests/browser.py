@@ -68,7 +68,10 @@ with sync_playwright() as p:
     job("Back 01").click()
     expect(job("Finish 01")).to_be_visible()
     job("Back 01").click()
+    expect(job("Print 01")).to_be_visible()
     job("Print 02").click()
+    # A press on rows that are still moving is refused
+    expect(job("Print 02")).to_have_count(0)
     job("Print 01").click()
     expect(press.get_by_text("No jobs here")).to_be_visible()
     press.reload()

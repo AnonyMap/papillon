@@ -45,3 +45,8 @@ test('failed or conflicting imports leave the local copy intact', async () => {
     assert.equal(result.errors.length, 1);
   }
 });
+
+test('using a grid cancels a default filter that loads late', () => {
+  const send = source.slice(source.indexOf('send: (id, body, picking'), source.indexOf('const frames ='));
+  assert.match(send, /if \(body\.grid\) cx\.defaults\.add\(id\);/);
+});
