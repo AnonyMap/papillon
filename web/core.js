@@ -506,9 +506,9 @@ export const visit = () => { const mine = routing; return () => { if (mine !== r
 addEventListener('pagehide', () => { leaving = true; });
 addEventListener('pageshow', () => { leaving = false; });
 export async function route() {
+  // A dialog belongs to the page that opened it. It stays when that page only refreshes, for example behind an import's result
+  if (location.href !== shown) document.querySelectorAll('dialog[open]').forEach(d => d.close());
   guard = null; shown = location.href;
-  // A dialog belongs to the page that opened it
-  document.querySelectorAll('dialog[open]').forEach(d => d.close());
   const mine = ++routing;
   if (!session.user && sessionStorage.getItem('papillonSignedOut')) history.replaceState({}, '', '/suite/signed-out');
   sessionStorage.removeItem('papillonSignedOut');
