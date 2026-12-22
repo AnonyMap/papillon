@@ -760,6 +760,46 @@ impl<'h> Ctx<'h> {
                 }
                 Ok(Value::list(out))
             }
+            "a!customfielddefaultvalue" => {
+                let value = functions::custom_input(self, env, &ev("value", 0)?)?;
+                if !value.is_empty() { return Ok(value) }
+                for (i, arg) in args.iter().enumerate() {
+                    if arg.name.as_ref().map_or(i > 0, |k| k.eq_ignore_ascii_case("default")) {
+                        let v = functions::custom_input(self, env, &self.eval(&arg.value, env)?)?;
+                        if !v.is_empty() { return Ok(v) }
+                    }
+                }
+                Ok(Value::Null)
+            }
+            "a!customfieldmatch" => {
+                if find("value", 0).is_none() { return Err(ExprError::new("a!customFieldMatch() needs a value")) }
+                let default = args.iter().find(|a| a.name.as_deref().is_some_and(|k| k.eq_ignore_ascii_case("default")))
+                    .ok_or_else(|| ExprError::new("a!customFieldMatch() needs a default"))?;
+                let v = functions::custom_input(self, env, &ev("value", 0)?)?;
+                let inner = env.child("");
+                inner.set("fv", "value", v.clone());
+                let input = |arg: &Arg| functions::custom_input(self, &inner, &self.eval(&arg.value, &inner)?);
+                let mut hit = false;
+                for arg in args {
+                    match arg.name.as_deref().map(str::to_lowercase).as_deref() {
+                        Some("equals") => {
+                            let matches = |x: &Value| match (&v, x) {
+                                (Value::Null, _) | (_, Value::Null) => v.is_null() && x.is_null(),
+                                (Value::Text(a), Value::Text(b)) => a == b,
+                                _ => compare(&v, x) == Some(Ordering::Equal),
+                            };
+                            hit = match input(arg)? {
+                                Value::List(items) => items.iter().any(matches),
+                                x => matches(&x),
+                            };
+                        }
+                        Some("whentrue") => hit = input(arg)?.truthy(),
+                        Some("then") if hit => return input(arg),
+                        _ => {}
+                    }
+                }
+                input(default)
+            }
             "a!match" => {
                 let v = ev("value", 0)?;
                 let inner = env.child("");

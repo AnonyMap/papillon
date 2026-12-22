@@ -47,10 +47,13 @@ const NAMES: &[&str] = &[
     // loops
     "apply", "reduce", "filter", "reject", "any", "all", "none", "merge",
     // text
-    "char", "clean", "code", "concat", "concatenate", "exact", "extract", "extractanswers", "find", "fixed", "dollar", "initials", "insertkey", "insertkeyval", "insertquestions", "keyval", "charat", "initcap", "cents", "midb", "replaceb", "searchb", "tohtml", "left", "leftb", "len", "lenb", "like", "lower", "mid", "padleft", "padright", "proper", "replace", "right", "rept", "search", "soundex", "split", "strip", "stripwith", "striphtml", "cleanwith", "substitute", "text", "trim", "upper", "value", "datetext", "a!currency",
+    "a!startswith", "a!endswith", "a!isintext", "a!leftb", "a!rightb", "a!midb", "a!replaceb", "a!swissfranc", "urlwithparameters",
+    "char", "clean", "code", "concat", "concatenate", "exact", "extract", "extractanswers", "find", "fixed", "dollar", "initials", "insertkey", "insertkeyval", "insertquestions", "keyval", "charat", "initcap", "cents", "midb", "replaceb", "searchb", "tohtml", "left", "leftb", "rightb", "swissfranc", "len", "lenb", "like", "lower", "mid", "padleft", "padright", "proper", "replace", "right", "rept", "search", "soundex", "split", "strip", "stripwith", "striphtml", "cleanwith", "substitute", "text", "trim", "upper", "value", "datetext", "a!currency",
     // conversion
+    "torecord",
     "toboolean", "todate", "todatetime", "todecimal", "tointeger", "tostring", "totime", "touniformstring", "touser", "togroup", "todocument", "tofolder", "toknowledgecenter", "tocommunity", "toemailaddress", "toemailrecipient", "cast", "varchar", "displayvalue", "a!tojson", "a!fromjson", "toxml", "a!toxml", "xpathsnippet",
     // dates
+    "userday", "usermonth", "useryear", "userweekday", "userweeknum", "userdayofyear", "userdaysinmonth", "usereomonth", "useredate", "userisleapyear", "userlocale", "isindaylightsavingtime",
     "date", "datetime", "time", "now", "today", "day", "month", "year", "hour", "minute", "second", "milli", "weekday", "weeknum", "isoweeknum", "dayofyear", "daysinmonth", "edate", "eomonth", "networkdays", "workday", "calisworkday", "caladddays", "calworkdays", "calisworktime", "caladdhours", "calworkhours", "isleapyear", "days360", "yearfrac", "datevalue", "userdate", "userdatetime", "userdatevalue", "usertimevalue", "timevalue", "intervalds", "tointervalds", "gmt", "local", "timezoneid", "timezone", "a!adddatetime", "a!subtractdatetime", "lastndays",
     // information
     "isnull", "null", "true", "false", "runtimetypeof", "a!automationid", "typeof", "typename", "error", "infinity", "isinfinite", "nan", "a!defaultvalue", "a!isnullorempty", "a!isnotnullorempty", "a!keys", "a!listtype", "not", "a!map",
@@ -63,6 +66,9 @@ const NAMES: &[&str] = &[
     "bin2dec", "bin2hex", "bin2oct", "dec2bin", "dec2hex", "dec2oct", "hex2bin", "hex2dec", "hex2oct", "oct2bin", "oct2dec", "oct2hex",
     "readexcelsheet", "readexcelsheetpaging",
     // platform
+    "numprocessesforprocessmodelforstatus", "numtasksforprocessmodelforstatus", "numontimetasksforprocessmodel", "numoverduetasksforprocessmodel", "averagetaskcompletiontimeforprocessmodel",
+    "a!doesuserhaveaccess", "a!groupsbytype",
+    "a!customfieldsum", "a!customfieldsubtract", "a!customfieldmultiply", "a!customfielddivide", "a!customfieldconcat", "a!customfieldcondition", "a!customfielddatediff", "a!customfielddefaultvalue", "a!customfieldmatch", "a!customfieldlogicalexpression",
     "a!translationtext", "loggedinuser", "todatasubset", "a!rtd_getdefaultsummaryviewname", "a!returnfirst", "a!util_count", "a!isnullorempty", "a!torecordidentifier", "a!applycomponents", "topaginginfo", "offsetfromgmt", "urlencode", "urldecode", "cleanwithtrim", "percentile", "quartile", "a!urlforsite", "a!urlforrecord", "a!urlforportal",
     "a!doesuserexist", "a!isuseractive", "a!doesdocumentexist", "a!groupmembers", "validateemailaddress", "folder", "a!groupsforuser", "a!doesgroupexist", "a!urlfortask",
     // the Regular Expression Functions plug-in, with Java's pattern syntax
@@ -84,7 +90,7 @@ pub fn known(n: &str) -> bool { NAMES.contains(&n) || PLUGINS.iter().any(|(_, fs
 pub fn names() -> Vec<&'static str> { let mut v = NAMES.to_vec(); for (_, fs) in PLUGINS { v.extend_from_slice(fs) } v.sort(); v.dedup(); v }
 
 fn days_in_month(y: i32, m: u32) -> u32 {
-    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    let (ny, nm) = if m == 12 { (y.saturating_add(1), 1) } else { (y, m + 1) };
     NaiveDate::from_ymd_opt(ny, nm, 1).and_then(|d| d.pred_opt()).map_or(30, |d| d.day())
 }
 fn add_months(d: NaiveDate, n: i64) -> Option<NaiveDate> {
@@ -200,9 +206,94 @@ fn has(l: &[Value], v: &Value) -> bool { l.iter().any(|x| same(x, v)) }
 fn same(a: &Value, b: &Value) -> bool { if let (Value::Text(x), Value::Text(y)) = (a, b) { x == y } else { compare(a, b) == Some(Ordering::Equal) } }
 fn dedupe(v: Vec<Value>) -> Value { let mut o: Vec<Value> = vec![]; for x in v { if !has(&o, &x) { o.push(x) } } Value::list(o) }
 
+// Both saved and live expressions bind rv!record to the row under calculation.
+pub(crate) fn custom_input(ctx: &Ctx, env: &Env, v: &Value) -> Result<Value> {
+    map1(v, &|x| {
+        let Value::Obj(field) = x else { return Ok(x.clone()) };
+        if field.kind != "recordField" { return Ok(x.clone()) }
+        if let Some(row) = env.get("rv", "record") {
+            if let Value::Typed(id, _) = &row.value {
+                if field.id.split_once('/').is_some_and(|(root, path)| root == &**id && !path.contains('/')) {
+                    return ctx.index(&row.value, x)
+                }
+            }
+        }
+        Err(ExprError::new("Choose a field from the current record"))
+    })
+}
+
+fn custom_condition(field: &Value, op: &str, value: &Value) -> Result<Value> {
+    let cmp = |v: &Value| match (field, v) {
+        (Value::Text(a), Value::Text(b)) => Some(a.cmp(b)),
+        _ => compare(field, v),
+    };
+    let op = op.to_lowercase();
+    let yes = match op.as_str() {
+        "is null" => field.is_null(), "not null" => !field.is_null(),
+        _ if field.is_null() => false,
+        "=" => cmp(value) == Some(Ordering::Equal), "<>" => cmp(value) != Some(Ordering::Equal),
+        ">" => cmp(value).is_some_and(Ordering::is_gt), ">=" => cmp(value).is_some_and(Ordering::is_ge),
+        "<" => cmp(value).is_some_and(Ordering::is_lt), "<=" => cmp(value).is_some_and(Ordering::is_le),
+        "between" => {
+            let pair = value.items();
+            if pair.len() != 2 { return Err(ExprError::new("between needs two limits")) }
+            cmp(&pair[0]).is_some_and(Ordering::is_ge) && cmp(&pair[1]).is_some_and(Ordering::is_le)
+        }
+        "in" | "not in" => value.items().iter().any(|v| cmp(v) == Some(Ordering::Equal)) != (op == "not in"),
+        _ => {
+            let (s, part) = (field.to_text(), value.to_text());
+            let hit = match op.strip_prefix("not ").unwrap_or(&op) {
+                "starts with" => s.starts_with(&part), "ends with" => s.ends_with(&part), "includes" => s.contains(&part),
+                _ => return Err(ExprError::new("Unknown custom field comparison")),
+            };
+            hit != op.starts_with("not ")
+        }
+    };
+    Ok(Value::Bool(yes))
+}
+
 pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> Result<Value> {
+    let n = match n {
+        "leftb" => "a!leftb", "midb" => "a!midb", "rightb" => "a!rightb",
+        "replaceb" => "a!replaceb", "swissfranc" => "a!swissfranc", _ => n,
+    };
     // Named arguments for functions documented with names
     let order: &[&str] = match n {
+        "numprocessesforprocessmodelforstatus" | "numtasksforprocessmodelforstatus" => &["processModelId", "status", "includeSubProcessData"],
+        "numontimetasksforprocessmodel" | "numoverduetasksforprocessmodel" => &["processModelId", "includeSubProcessData"],
+        "averagetaskcompletiontimeforprocessmodel" => &["Id", "includeSubProcessData"],
+
+        "a!doesuserhaveaccess" => &["fields"],
+        "a!groupsbytype" => &["groupType", "pagingInfo"],
+        "torecord" => &["xml", "type"],
+        "todatasubset" => &["arrayToPage", "pagingConfiguration"],
+
+        "a!customfieldsum" | "a!customfieldmultiply" | "a!customfieldconcat" => &["value"],
+        "a!customfieldsubtract" => &["value1", "value2"],
+        "a!customfielddivide" => &["numerator", "denominator"],
+        "a!customfieldcondition" => &["field", "operator", "value"],
+        "a!customfielddatediff" => &["startDate", "endDate", "interval"],
+        "a!customfieldlogicalexpression" => &["operator", "conditions"],
+
+        "userday" | "usermonth" | "useryear" | "userdayofyear" => &["date"],
+        "userweekday" => &["date", "return_type"],
+        "userweeknum" => &["date", "methodology"],
+        "userdaysinmonth" => &["month", "year"],
+        "usereomonth" => &["starting_date", "months"],
+        "useredate" => &["start_date", "months"],
+        "userisleapyear" => &["year"],
+        "userlocale" => &["user"],
+        "isindaylightsavingtime" => &["date", "timezone"],
+
+        "a!startswith" => &["text", "startsWithText"],
+        "a!endswith" => &["text", "endsWithText"],
+        "a!isintext" => &["text", "subtext"],
+        "a!leftb" | "a!rightb" => &["text", "num_bytes", "encoding"],
+        "a!midb" => &["text", "start_num", "num_bytes", "encoding"],
+        "a!replaceb" => &["old_text", "start_num", "num_chars", "new_text", "encoding"],
+        "a!swissfranc" => &["number", "decimals", "noApostrophes", "showPrefixSymbol"],
+        "urlwithparameters" => &["path", "parameterNames", "parameterValues"],
+
         "a!isbetween" => &["value", "upperLimit", "lowerLimit"],
         "a!adddatetime" | "a!subtractdatetime" => &["startDateTime", "years", "months", "days", "hours", "minutes", "seconds"],
         "a!formatphonenumber" => &["phoneNumber", "countryCode", "outputFormat"],
@@ -286,6 +377,24 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
     for (k, v) in &named {
         if let Some(i) = order.iter().position(|o| o.eq_ignore_ascii_case(k)) { while a.len() <= i { a.push(Value::Null) } a[i] = v.clone(); }
     }
+    if n.starts_with("a!customfield") {
+        for v in &mut a { *v = custom_input(ctx, env, v)? }
+    }
+    // Date values already name a calendar day. Only timestamps need conversion.
+    let user_week = n == "userweeknum";
+    let n = match n {
+        "userday" | "usermonth" | "useryear" | "userweekday" | "userweeknum" | "userdayofyear" | "useredate" | "usereomonth" => {
+            if let Some(v) = a.first_mut() {
+                *v = map1(v, &|x| match x {
+                    Value::DateTime(dt) => Ok(Value::Date(crate::zone::wall(*dt, crate::zone::parse(ctx.host.zone())?)?.date())),
+                    _ => Ok(x.clone()),
+                })?;
+            }
+            &n[4..]
+        }
+        "userdaysinmonth" | "userisleapyear" => &n[4..],
+        _ => n,
+    };
     let g = |i: usize| a.get(i).cloned().unwrap_or(Value::Null);
     let t = |i: usize| g(i).to_text();
     let zone = || crate::zone::parse(ctx.host.zone());
@@ -504,7 +613,47 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "reduce" => { let mut acc = g(1); for x in g(2).items() { let mut p = vec![acc, x]; p.extend(a.iter().skip(3).cloned()); acc = ctx.apply(&g(0), p, env)? } acc }
         "merge" => { let ls: Vec<_> = a.iter().map(|v| v.items()).collect(); let m = ls.iter().map(|l| l.len()).max().unwrap_or(0); Value::list((0..m).flat_map(|i| ls.iter().map(move |l| l.get(i).cloned().unwrap_or(Value::Null))).collect()) }
 
-        "concat" | "concatenate" => { let mut s = String::new(); for v in a.iter().flat_map(|v| v.items()) { s += &v.to_text(); fits(s.len())? } Value::text(s) }
+        "a!customfieldcondition" => custom_condition(&g(0), &t(1), &g(2))?,
+        "a!customfieldlogicalexpression" => {
+            let conditions = g(1).items();
+            Value::Bool(match t(0).to_uppercase().as_str() {
+                "AND" => conditions.iter().all(Value::truthy), "OR" => conditions.iter().any(Value::truthy),
+                _ => return Err(ExprError::new("Choose AND or OR")),
+            })
+        }
+        "a!customfielddatediff" => {
+            if g(0).is_empty() || g(1).is_empty() { return Ok(Value::Null) }
+            let (Some(start), Some(end)) = (g(0).datetime(), g(1).datetime()) else { return Err(ExprError::new("Choose two dates")) };
+            let elapsed = end - start;
+            Value::Int(match t(2).to_uppercase().as_str() {
+                "" | "DAY" => elapsed.num_days(), "HOUR" => elapsed.num_hours(),
+                "MINUTE" => elapsed.num_minutes(), "SECOND" => elapsed.num_seconds(),
+                _ => return Err(ExprError::new("Choose DAY, HOUR, MINUTE or SECOND")),
+            })
+        }
+        "a!customfieldsum" | "a!customfieldmultiply" | "a!customfieldsubtract" | "a!customfielddivide" => {
+            // items() would turn a null operand into an empty list.
+            if a.iter().any(Value::is_null) { return Ok(Value::Null) }
+            let values: Vec<_> = a.iter().flat_map(Value::items).collect();
+            if matches!(n, "a!customfieldsubtract" | "a!customfielddivide") && values.len() != 2 {
+                return Err(ExprError::new("Choose two numbers"))
+            }
+            if values.len() < 2 { return Err(ExprError::new("Choose at least two values")) }
+            if values.iter().any(Value::is_null) { return Ok(Value::Null) }
+            let mut result = num(&values[0])?;
+            for v in &values[1..] {
+                let x = num(v)?;
+                result = match n {
+                    "a!customfieldsum" => result + x, "a!customfieldmultiply" => result * x,
+                    "a!customfieldsubtract" => result - x,
+                    _ if x == 0.0 => return Ok(Value::Null),
+                    _ => result / x,
+                };
+                if !result.is_finite() { return Err(ExprError::new("Custom field number out of range")) }
+            }
+            n2v(result)
+        }
+        "a!customfieldconcat" | "concat" | "concatenate" => { let mut s = String::new(); for v in a.iter().flat_map(|v| v.items()) { s += &v.to_text(); fits(s.len())? } Value::text(s) }
         "len" | "lenb" => t1(&|s| Value::Int(if n == "len" { s.chars().count() } else { s.len() } as i64))?,
         "upper" => t1(&|s| Value::text(s.to_uppercase()))?, "lower" => t1(&|s| Value::text(s.to_lowercase()))?,
         "trim" => t1(&|s| Value::text(s.split(' ').filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")))?,
@@ -512,10 +661,69 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "clean" => t1(&|s| Value::text(s.chars().filter(|c| !c.is_control()).collect::<String>()))?,
         "proper" => t1(&|s| { let mut up = true; Value::text(s.chars().map(|c| { let r = if up { c.to_uppercase().to_string() } else { c.to_lowercase().to_string() }; up = !c.is_alphanumeric(); r }).collect::<String>()) })?,
         "initials" => Value::text(t(0).split_whitespace().filter_map(|w| w.chars().next()).collect::<String>()),
-        "left" | "leftb" => map1(&g(0), &|v| Ok(Value::text(sub(&v.to_text(), 0, int(1, 1).max(0) as usize))))?,
+        "a!startswith" | "a!endswith" | "a!isintext" => {
+            let needle = t(1);
+            map1(&g(0), &|v| {
+                let s = v.to_text();
+                Ok(Value::Bool(match n {
+                    "a!startswith" => s.starts_with(&needle), "a!endswith" => s.ends_with(&needle),
+                    _ => s.contains(&needle),
+                }))
+            })?
+        }
+        "a!leftb" | "a!rightb" | "a!midb" | "a!replaceb" => {
+            let encoding = t(order.len()-1);
+            if !encoding.is_empty() && !encoding.eq_ignore_ascii_case("UTF-8") { return Err(ExprError::new("Only UTF-8 byte offsets are supported")) }
+            map1(&g(0), &|v| {
+                let s = v.to_text();
+                let size = int(1, 1).max(0) as usize;
+                let (start, end) = match n {
+                    "a!leftb" => (0, size.min(s.len())),
+                    "a!rightb" => (s.len().saturating_sub(size), s.len()),
+                    _ => {
+                        let start = size.saturating_sub(1).min(s.len());
+                        (start, start.saturating_add(int(2, 0).max(0) as usize).min(s.len()))
+                    }
+                };
+                if n == "a!replaceb" {
+                    if !s.is_char_boundary(start) || !s.is_char_boundary(end) { return Err(ExprError::new("Replacement splits a UTF-8 character")) }
+                    let replacement = t(3);
+                    fits(s.len() - (end-start) + replacement.len())?;
+                    Ok(Value::text(format!("{}{}{}", &s[..start], replacement, &s[end..])))
+                } else {
+                    Ok(Value::text(s.get(s.ceil_char_boundary(start)..s.floor_char_boundary(end)).unwrap_or("")))
+                }
+            })?
+        }
+        "a!swissfranc" => {
+            if a.is_empty() { return Ok(Value::text("CHF")) }
+            if g(0).is_null() { return Ok(Value::Null) }
+            let places = int(1, 2).clamp(0, 15);
+            let amount = format!("{:.*}", places as usize, round_to(f(0)?, places as i32, f64::round));
+            let amount = if g(2).truthy() { amount } else { group_thousands(&amount).replace(',', "'") };
+            Value::text(if g(3).truthy() { format!("CHF {amount}") } else { amount })
+        }
+        "urlwithparameters" => {
+            let (keys, values) = (g(1).items(), g(2).items());
+            if !values.is_empty() && keys.len() != values.len() { return Err(ExprError::new("Each URL parameter needs a value")) }
+            let path = t(0);
+            let (base, fragment) = path.split_at(path.find('#').unwrap_or(path.len()));
+            let mut url = base.to_owned();
+            let mut sep = if base.ends_with(['?', '&']) { "" } else if base.contains('?') { "&" } else { "?" };
+            for (i, key) in keys.iter().enumerate() {
+                url.push_str(sep);
+                url.push_str(&url_encode(&key.to_text()));
+                url.push('=');
+                if let Some(value) = values.get(i) { url.push_str(&url_encode(&value.to_text())) }
+                fits(url.len() + fragment.len())?;
+                sep = "&";
+            }
+            Value::text(url + fragment)
+        }
+        "left" => map1(&g(0), &|v| Ok(Value::text(sub(&v.to_text(), 0, int(1, 1).max(0) as usize))))?,
         "right" => map1(&g(0), &|v| { let s = v.to_text(); let c = s.chars().count(); Ok(Value::text(sub(&s, c.saturating_sub(int(1, 1).max(0) as usize), c))) })?,
-        "mid" | "midb" => Value::text(sub(&t(0), int(1, 1).max(1) as usize - 1, int(2, 0).max(0) as usize)),
-        "replace" | "replaceb" => { let s = t(0); let at = int(1, 1).max(1) as usize - 1; Value::text(sub(&s, 0, at) + &t(3) + &sub(&s, at + int(2, 0).max(0) as usize, usize::MAX)) }
+        "mid" => Value::text(sub(&t(0), int(1, 1).max(1) as usize - 1, int(2, 0).max(0) as usize)),
+        "replace" => { let s = t(0); let at = int(1, 1).max(1) as usize - 1; Value::text(sub(&s, 0, at) + &t(3) + &sub(&s, at + int(2, 0).max(0) as usize, usize::MAX)) }
         "find" | "search" | "searchb" => { let (x, y) = if n == "find" { (t(0), t(1)) } else { (t(0).to_lowercase(), t(1).to_lowercase()) }; let from = int(2, 1).max(1) as usize - 1; let hay = sub(&y, from, usize::MAX); Value::Int(hay.find(&x).map_or(0, |b| (hay[..b].chars().count() + from + 1) as i64)) }
         "substitute" => {
             let (x, y, occurrence) = (t(1), t(2), int(3, 0));
@@ -648,9 +856,11 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         "weeknum" | "isoweeknum" => {
             let mode = int(1, 1);
             d1(&|d| {
-                if n == "isoweeknum" || mode == 21 { return Value::Int(d.iso_week().week() as i64) }
+                if n == "isoweeknum" || !user_week && mode == 21 { return Value::Int(d.iso_week().week() as i64) }
                 let jan = d.with_ordinal(1).unwrap().weekday();
-                let offset = if mode == 2 { jan.num_days_from_monday() } else { jan.num_days_from_sunday() };
+                let offset = if user_week {
+                    (jan.num_days_from_sunday() + 8 - mode.clamp(1,7) as u32) % 7
+                } else if mode == 2 { jan.num_days_from_monday() } else { jan.num_days_from_sunday() };
                 Value::Int(((d.ordinal0() + offset) / 7 + 1) as i64)
             })?
         }
@@ -689,6 +899,14 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
                     _ => return Err(ExprError::new("Choose E164, NATIONAL, INTERNATIONAL or RFC3966")),
                 })
             } else { g(0) }
+        }
+        "isindaylightsavingtime" => {
+            let z = if g(1).is_empty() { zone()? } else { crate::zone::parse(&t(1))? };
+            map1(&g(0), &|v| {
+                let Some(dt) = v.datetime() else { return Ok(Value::Null) };
+                let instant = if matches!(v, Value::Date(_)) { crate::zone::utc_lenient(dt, z)? } else { dt };
+                Ok(Value::Bool(crate::zone::minutes(instant, z, true) != crate::zone::minutes(instant, z, false)))
+            })?
         }
         "timezoneid" | "usertimezone" => Value::text(ctx.host.zone()),
         "timezone" => Value::Int(crate::zone::minutes(ctx.host.now(), zone()?, true)),
@@ -772,11 +990,30 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         }
         "loggedinuser" => Value::obj("user", ctx.host.user()),
         "todatasubset" => {
-            let l = g(0).items(); let p = g(1);
+            let mut l = g(0).items(); let p = g(1);
             let (s, b) = (p.field("startIndex").and_then(|v| v.int()).unwrap_or(1).max(1), p.field("batchSize").and_then(|v| v.int()).unwrap_or(-1));
             let total = l.len() as i64;
-            let mut l = l;
-            if let Some(k) = p.field("sort").map(|s| s.items()).and_then(|s| s.into_iter().next()) { let (k, asc) = (k.field("field").map(|v| v.to_text()).unwrap_or_default(), k.field("ascending").is_some_and(|v| v.truthy())); l.sort_by(|x, y| { let o = crate::value::order(&soft_field(x, &k), &soft_field(y, &k)); if asc { o } else { o.reverse() } }) }
+            let sorts = p.field("sort").map(Value::items).unwrap_or_default();
+            ctx.charge((sorts.len() as u64).saturating_mul(l.len() as u64))?;
+            let mut keys = vec![];
+            for sort in sorts {
+                let path = match sort.field("field") {
+                    Some(Value::Obj(o)) if o.kind == "recordField" => ctx.host.field_path(&o.id).ok_or_else(|| ExprError::new("Unknown sort field"))?,
+                    Some(v) => vec![v.to_text()],
+                    None => continue,
+                };
+                keys.push((path, sort.field("ascending").is_some_and(Value::truthy)));
+            }
+            if !keys.is_empty() {
+                l.sort_by(|x, y| {
+                    for (path, asc) in &keys {
+                        let field = |v: &Value| path.iter().fold(v.clone(), |row, k| soft_field(&row, k));
+                        let order = crate::value::order(&field(x), &field(y));
+                        if !order.is_eq() { return if *asc { order } else { order.reverse() } }
+                    }
+                    Ordering::Equal
+                });
+            }
             let rows: Vec<_> = l.into_iter().skip(s as usize - 1).take(if b < 0 { usize::MAX } else { b as usize }).collect();
             crate::eval::subset(crate::QueryResult { columns: vec![], rows, total, start: s, batch: b, ids: vec![], sort: p.field("sort").cloned().unwrap_or(Value::Null) })
         }
@@ -950,12 +1187,65 @@ mod helpers {
     fn run(s: &str) -> Value { Ctx::new(&NullHost).run(s, &Env::root()).unwrap() }
 
     #[test]
+    fn sort_before_paging() {
+        let page = run(r#"todatasubset(arrayToPage:{
+            a!map(g:2,k:4,id:1),a!map(g:1,k:2,id:2),a!map(g:1,k:3,id:3),a!map(g:1,k:3,id:4)},
+            pagingConfiguration:a!pagingInfo(2,2,{a!sortInfo("g",true),a!sortInfo("k",false),a!sortInfo("id",false)}))"#);
+        let tied = run(r#"todatasubset({a!map(g:1,id:3),a!map(g:1,id:1)},a!pagingInfo(1,1,a!sortInfo("g",true))).data[1].id"#);
+        assert_eq!(tied, Value::Int(3));
+        assert_eq!(page.field("totalCount"), Some(&Value::Int(4)));
+        assert_eq!(page.field("data").unwrap().items().iter().map(|v| v.field("id").unwrap().int().unwrap()).collect::<Vec<_>>(), [3,2]);
+    }
+    #[test]
+    fn null_custom_operands() {
+        assert_eq!(run("a!customFieldSubtract(null,2)"), Value::Null);
+        assert_eq!(run("a!customFieldDivide(2,null)"), Value::Null);
+        assert_eq!(run("a!customFieldSum({1,null,3})"), Value::Null);
+    }
+    #[test]
+    fn null_match() {
+        assert_eq!(run("a!customFieldMatch(value:null,equals:null,then:7,default:0)"), Value::Int(7));
+    }
+    #[test]
+    fn custom_fields() {
+        assert_eq!(run("a!customFieldDivide(a!customFieldSubtract(a!customFieldMultiply({3,5}),2),2)"), Value::Dec(6.5));
+        assert_eq!(run("a!customFieldDivide(3,0)"), Value::Null);
+        assert_eq!(run(r#"a!customFieldDateDiff(datetime(2028,2,28,22),datetime(2028,3,1,1,30),"HOUR")"#), Value::Int(27));
+        assert_eq!(run(r#"a!customFieldMatch(value:"Red", equals:"red",then:0,
+            whenTrue:a!customFieldLogicalExpression(operator:"AND",conditions:{
+                a!customFieldCondition(fv!value,"starts with","R"),a!customFieldCondition(4,"between",{3,5})}),
+            then:a!customFieldConcat({"a",a!customFieldDefaultValue(value:null,default:"",default:"b")}),
+            default:1/0)"#), Value::text("ab"));
+    }
+    #[test]
+    fn text_and_bytes() {
+        assert_eq!(run(r#"{a!startsWith("Ab","a"),a!endsWith("Ab","b"),a!isInText("abc","b")}"#), run("{false,true,true}"));
+        assert_eq!(run(r#"{leftb("aé",2),a!midb("aéb",2,2),rightb("éz",2),replaceb("aéb",2,2,"x")}"#), run(r#"{"a","é","z","axb"}"#));
+        assert!(Ctx::new(&NullHost).run(r#"a!replaceb("é",1,1,"x")"#, &Env::root()).is_err());
+        assert_eq!(run("a!swissFranc()"), Value::text("CHF"));
+        assert_eq!(run("a!swissFranc(-1234.67,1,1)"), Value::text("-1234.7"));
+        assert_eq!(run("a!swissFranc(showPrefixSymbol:1,number:12345)"), Value::text("CHF 12'345.00"));
+        assert_eq!(run(r#"urlwithparameters("/p",{"x","y"},{})"#), Value::text("/p?x=&y="));
+        assert_eq!(run(r#"urlwithparameters("/p?q=1#top",{"a b","c"},{"&","z"})"#), Value::text("/p?q=1&a%20b=%26&c=z#top"));
+    }
+    #[test]
     fn strict_limits() {
         assert_eq!(run("a!isBetween(7.5, 8, 7)"), Value::Bool(true));
         assert_eq!(run("a!isBetween(lowerLimit: 7, value: 7, upperLimit: 8)"), Value::Bool(false));
         assert_eq!(run("a!isBetween(date(2030,1,2), date(2030,1,2), date(2030,1,1))"), Value::Bool(false));
         assert_eq!(run("a!isBetween(date(2030,1,2), date(2030,1,3), date(2030,1,1))"), Value::Bool(true));
         assert!(Ctx::new(&NullHost).run("a!isBetween(value:3, maximum:5)", &Env::root()).unwrap_err().message.contains("maximum"));
+    }
+    #[test]
+    fn local_calendar() {
+        struct West;
+        impl crate::Host for West { fn zone(&self) -> &str { "America/Los_Angeles" } }
+        let local = |s| Ctx::new(&West).run(s, &Env::root()).unwrap();
+        assert_eq!(local("a!localVariables(local!d:datetime(2025,1,1,1),{userday(local!d),usermonth(local!d),useryear(local!d),userdayofyear(local!d),userweekday(local!d,2)})"), run("{31,12,2024,366,2}"));
+        assert_eq!(local("{userweeknum(date(2025,1,4),7),userdaysinmonth(2,2024),userisleapyear(2100),useredate(date(2024,1,31),1),usereomonth(datetime(2025,1,1,1),0)}"), run("{2,29,false,date(2024,2,29),date(2024,12,31)}"));
+        assert_eq!(local(r#"isInDaylightSavingTime(date(2025,3,30),"Europe/Paris")"#), Value::Bool(false));
+        assert_eq!(local(r#"isInDaylightSavingTime(date(2025,10,5),"Australia/Sydney")"#), Value::Bool(false));
+        assert_eq!(local("{isInDaylightSavingTime(datetime(2025,3,9,9,59)),isInDaylightSavingTime(datetime(2025,3,9,10))}"), run("{false,true}"));
     }
     #[test]
     fn calendar_offsets() {

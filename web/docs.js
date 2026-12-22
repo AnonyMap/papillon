@@ -1,5 +1,50 @@
 // Short help for the functions designers use most: "group | inputs | what it does".
 const T = `
+numprocessesforprocessmodelforstatus|Process|processModelId, status, includeSubProcessData|Counts instances with a given status
+numtasksforprocessmodelforstatus|Process|processModelId, status, includeSubProcessData|Counts tasks with a given status
+numontimetasksforprocessmodel|Process|processModelId, includeSubProcessData|Counts open or completed tasks within deadline or without one
+numoverduetasksforprocessmodel|Process|processModelId, includeSubProcessData|Counts late tasks including late completions
+averagetaskcompletiontimeforprocessmodel|Process|Id, includeSubProcessData|Average days from assignment to completion or now
+a!doesUserHaveAccess|People|fields|Checks whether all selected fields are readable
+a!groupsByType|People|groupType, pagingInfo|Pages through groups of one type
+torecord|Text|xml, type|Reads flat XML into a custom data type
+todatasubset|Lists|arrayToPage, pagingConfiguration|Applies all sort keys before selecting a page
+a!customFieldSum|Records|value|Adds numbers from the row
+a!customFieldSubtract|Records|value1, value2|Subtracts the second number from the first
+a!customFieldMultiply|Records|value|Multiplies numbers from the row
+a!customFieldDivide|Records|numerator, denominator|Divides two numbers
+a!customFieldConcat|Records|value|Joins values as text
+a!customFieldCondition|Records|field, operator, value|Tests a field against a value
+a!customFieldDateDiff|Records|startDate, endDate, interval|Counts whole elapsed days, hours, minutes or seconds
+a!customFieldDefaultValue|Records|value, default|Uses the first nonempty fallback
+a!customFieldMatch|Records|value, equals, whenTrue, then, default|Chooses the first matching result
+a!customFieldLogicalExpression|Records|operator, conditions|Combines tests using AND or OR
+userday|Dates|date|Day of the month in the user’s zone
+usermonth|Dates|date|Month in the user’s zone
+useryear|Dates|date|Year in the user’s zone
+userweekday|Dates|date, return_type|Local weekday with Sunday or Monday first
+userweeknum|Dates|date, methodology|Local week number with a chosen first weekday
+userdayofyear|Dates|date|Local day number starting at one
+userdaysinmonth|Dates|month, year|Number of days in a Gregorian month
+usereomonth|Dates|starting_date, months|Last day of the shifted local month
+useredate|Dates|start_date, months|Shifts the local date by whole months
+userisleapyear|Dates|year|Checks a Gregorian year for a leap day
+userlocale|Dates|user|Preferred language and region
+isInDaylightSavingTime|Dates|date, timezone|Checks the daylight offset at an instant
+a!startsWith|Text|text, startsWithText|Checks the beginning, including case
+a!endsWith|Text|text, endsWithText|Checks the ending, including case
+a!isInText|Text|text, subtext|Looks for a substring
+a!leftb|Text|text, num_bytes, encoding|Takes whole characters from the first UTF-8 bytes
+leftb|Text|text, num_bytes, encoding|Takes whole characters from the first UTF-8 bytes
+a!rightb|Text|text, num_bytes, encoding|Takes whole characters from the last UTF-8 bytes
+rightb|Text|text, num_bytes, encoding|Takes whole characters from the last UTF-8 bytes
+a!midb|Text|text, start_num, num_bytes, encoding|Reads a range of UTF-8 bytes starting at one
+midb|Text|text, start_num, num_bytes, encoding|Reads a range of UTF-8 bytes starting at one
+a!replaceb|Text|old_text, start_num, num_chars, new_text, encoding|Replaces a range of UTF-8 bytes
+replaceb|Text|old_text, start_num, num_chars, new_text, encoding|Replaces a range of UTF-8 bytes
+a!swissFranc|Text|number, decimals, noApostrophes, showPrefixSymbol|Formats francs with optional CHF prefix
+swissFranc|Text|number, decimals, noApostrophes, showPrefixSymbol|Formats francs with optional CHF prefix
+urlwithparameters|Text|path, parameterNames, parameterValues|Adds encoded query parameters to a URL
 append|Lists|array, value|Adds a value to the end of a list
 index|Lists|data, index, default|Reads an item by position or a field by name, with a fallback when it isn’t there
 insert|Lists|array, value, index|Adds a value at a position
