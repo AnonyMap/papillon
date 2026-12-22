@@ -42,7 +42,9 @@ pub struct Timer { pub amounts: Vec<(String, String)>, pub to: Option<i64>, pub 
 pub struct Sub { pub model: String, pub asynchronous: bool, pub inputs: Vec<Output>, pub outputs: Vec<Output> }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct Multi { pub kind: i64, pub expr: String, pub sequential: bool }
+pub struct Multi { pub kind: i64, pub expr: String, pub sequential: bool,
+    /// When the process moves on: empty once every instance is done, `each` after every one, `first`, or `count` of them.
+    pub after: String, pub count: String }
 /// When a task is due. `amount` is a number or expression in `unit`s (minutes, hours or days) after the task starts,
 /// or `absolute` is an expression giving the date and time.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -52,7 +54,9 @@ pub struct Deadline { pub amount: String, pub unit: String, pub absolute: String
 /// Appian keeps these in `<escalations>`; no export with one was available, so the format is Papillon's own.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct Escalation { pub amounts: Vec<(String, String)>, pub reassign: Vec<Assignee>, pub email: Vec<Assignee>, pub message: String }
+pub struct Escalation { pub amounts: Vec<(String, String)>, pub reassign: Vec<Assignee>, pub email: Vec<Assignee>, pub message: String,
+    /// `raise` or `lower` by one level, or `high`, `normal` or `low`
+    pub priority: String }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -89,6 +93,17 @@ pub struct Node {
     pub run_as_designer: bool,
     /// Which lane the step is in, and whether its own assignees win over the lane's
     pub lane: Option<i64>, pub own_assignees: bool, pub deadline: Option<Deadline>, pub escalations: Vec<Escalation>,
+    /// Appian's code for a task's priority. Nothing means normal
+    pub priority: Option<i64>,
+    /// An imported step that starts again on a schedule. Papillon starts it once.
+    #[serde(skip)] pub recurring: bool,
+}
+pub const NORMAL: i64 = 1;
+/// Papillon takes the codes in the order Appian lists the priorities: high, normal, low. New models carry 1.
+pub fn priority_name(p: i64) -> &'static str { match p { 0 => "High", 2 => "Low", _ => "Normal" } }
+impl Node {
+    /// Any ordinary step can wait before it starts. In events the timer is what they wait for.
+    pub fn delays(&self) -> bool { !self.timers.is_empty() && !self.kind.starts_with("core.") && self.kind != "papillon.receive-message" }
 }
 
 fn notify_default() -> bool { true }
@@ -187,6 +202,7 @@ fn split_output(t: &str) -> Option<Output> {
     Some(Output { target: t[..at].trim().into(), expr: t[at + 1..].trim().into() })
 }
 
+fn o_start(ac: Option<X>) -> bool { ac.is_some_and(|a| a.txt("local-id") == "core.0") }
 fn node(n: X) -> Node {
     let ac = n.child("ac");
     let int = |s: String| s.trim().parse::<f64>().unwrap_or(0.0) as i64;
@@ -207,6 +223,7 @@ fn node(n: X) -> Node {
                 });
             }
         }
+        o.recurring = !o_start(ac) && p.kids("timer-trigger").iter().any(|t| t.child("schedule").and_then(|s| s.attr("isRecurring")).as_deref() == Some("true"));
         o.timers = p.kids("timer-trigger").iter().filter(|t| !scheduled(**t)).map(|t| timer(*t, None)).collect();
         o.conditions = p.kids("rule-trigger").iter().flat_map(|t| t.child("rules").map(|r| r.kids("rule")).unwrap_or_default()).map(|r| r.txt("expression")).filter(|s| !s.is_empty()).collect();
     }
@@ -214,7 +231,10 @@ fn node(n: X) -> Node {
         let conns = x.kids("connection");
         o.exceptions = x.kids("timer-trigger").iter().enumerate().map(|(i, t)| timer(*t, conns.get(i).or(conns.first()).map(|c| int(c.txt("to"))))).collect();
     }
-    if let Some(s) = n.path(&["multiple-instance", "spawning", "instances"]) { o.multi = Some(Multi { kind: s.attr("id").and_then(|v| v.parse().ok()).unwrap_or(0), expr: s.txt("expression"), sequential: n.path(&["multiple-instance", "spawning"]).is_some_and(|x| x.txt("execute-in-parallel") == "false") }).filter(|m| !m.expr.trim().is_empty()); }
+    if let Some(s) = n.path(&["multiple-instance", "spawning", "instances"]) { o.multi = Some(Multi { kind: s.attr("id").and_then(|v| v.parse().ok()).unwrap_or(0), expr: s.txt("expression"), sequential: n.path(&["multiple-instance", "spawning"]).is_some_and(|x| x.txt("execute-in-parallel") == "false"),
+        // Codes follow the order of the choices in Appian's documentation. 2, every instance, is the only one seen in an export
+        after: n.path(&["multiple-instance", "spawning"]).map_or("", |x| match x.txt("parallel-merge-type").trim() { "0" => "each", "1" => "first", "3" => "count", _ => "" }).into(),
+        count: n.path(&["multiple-instance", "spawning"]).map(|x| x.txt("complexnode-merge-expression")).unwrap_or_default() }).filter(|m| !m.expr.trim().is_empty()); }
     o.assignees = assignees_of(n.child("assignments"));
     o.join = match n.txt("papillonJoin").as_str() { "all" => Join::All, "first" => Join::First, _ => Join::Each };
     o.run_as_designer = n.txt("papillonRunAsDesigner") == "true";
@@ -222,12 +242,13 @@ fn node(n: X) -> Node {
     o.notify = n.txt("notify") != "false";
     o.lane = n.txt("lane").trim().parse().ok();
     o.own_assignees = n.txt("overrideLaneAssignment") == "true";
+    o.priority = n.child("priority").and_then(|p| p.attr("id")).and_then(|v| v.parse().ok()).filter(|p| *p != NORMAL);
     if let Some(d) = n.child("deadline").filter(|d| d.txt("enabled") == "true") {
         o.deadline = Some(if d.txt("type") == "1" { Deadline { absolute: d.txt("aex"), ..Default::default() } } else { Deadline { amount: d.txt("rex"), unit: match d.txt("units").as_str() { "1" => "hours", "2" => "days", _ => "minutes" }.into(), absolute: String::new() } });
     }
     o.escalations = n.child("escalations").map(|e| e.kids("escalation")).unwrap_or_default().iter().map(|e| Escalation {
         amounts: e.child("interval").map(|i| i.children().filter(|c| c.is_element()).map(|c| (c.tag_name().name().trim_end_matches("Expr").to_string(), c.all_text())).collect()).unwrap_or_default(),
-        reassign: assignees_of(e.child("reassign")), email: assignees_of(e.child("email")), message: e.txt("message"),
+        reassign: assignees_of(e.child("reassign")), email: assignees_of(e.child("email")), message: e.txt("message"), priority: e.txt("priority"),
     }).collect();
     let Some(ac) = ac else { return o };
     o.kind = ac.txt("local-id");
@@ -414,7 +435,8 @@ fn deadline_xml(d: &Option<Deadline>) -> String {
     }
 }
 fn escalations_xml(n: &Node) -> String {
-    n.escalations.iter().map(|e| format!("<escalation><interval>{}</interval><reassign>{}</reassign><email>{}</email><message>{}</message></escalation>", interval(&e.amounts), assignees_xml(&e.reassign), assignees_xml(&e.email), esc(&e.message))).collect()
+    n.escalations.iter().map(|e| format!("<escalation><interval>{}</interval><reassign>{}</reassign><email>{}</email><message>{}</message>{}</escalation>", interval(&e.amounts), assignees_xml(&e.reassign), assignees_xml(&e.email), esc(&e.message),
+        if e.priority.is_empty() { String::new() } else { format!("<priority>{}</priority>", esc(&e.priority)) })).collect()
 }
 fn lanes_xml(m: &Model) -> String {
     m.lanes.iter().map(|l| format!("\n        <lane><laneLabel>{}</laneLabel><dimension>{}</dimension><color>{}</color><isVertical>false</isVertical><isLaneAssignment>{}</isLaneAssignment><assignments><assignment-function/><position>0</position><accept-mode>1</accept-mode>{}</assignments><unattended>0</unattended><runAs>0</runAs><label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>true</bold><italics>false</italics><underline>false</underline></label></lane>",
@@ -434,11 +456,12 @@ fn new_node(n: &Node) -> String {
     let filter = if n.message_filter.is_empty() { String::new() } else { format!("<papillonMessageFilter>{}</papillonMessageFilter>", esc(&n.message_filter)) };
     let actor = if n.run_as_designer { "<papillonRunAsDesigner>true</papillonRunAsDesigner>" } else { "" };
     let handoff = if n.disable_reassignment { "<papillonDisableReassignment>true</papillonDisableReassignment>" } else { "" };
+    let priority = n.priority.map(|p| format!("<priority id=\"{p}\"/>")).unwrap_or_default();
     let nm = loc(&n.name);
-    format!("<node uuid=\"{}\">\n          <guiId>{}</guiId><owner/><icon id=\"{ic}\"/><picon id=\"{ic}\"/><fname>{nm}</fname><x>{}</x><y>{}</y><display>{nm}</display><desc>{}</desc><notify>{notify}</notify>{join}{handoff}{actor}{start}{filter}<confirmation-url/><lane>{lane}</lane><overrideLaneAssignment>{own}</overrideLaneAssignment>{}\n          <ac><local-id>{}</local-id><name>{}</name><acps>{a}</acps><custom-params>{c}</custom-params><output-exprs>{}</output-exprs><requires-user-interaction>{}</requires-user-interaction><run-as><performer id=\"0\"/></run-as><form-map>{}</form-map><helper-class/></ac>\n          <multiple-instance>{multi}</multiple-instance><escalations>{escal}</escalations><connections>{}</connections><associations/><target-completion>5.0</target-completion><target-lag>1.0</target-lag><attachments/><notes/><lingering>false</lingering><on-create-ignore-if-active>false</on-create-ignore-if-active><on-create-delete-previous-active>false</on-create-delete-previous-active><on-complete-delete-previous-completed>false</on-complete-delete-previous-completed><pre-triggers>{}</pre-triggers><post-triggers/><event-producers>{}</event-producers><exception-flow>{excf}</exception-flow><label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label><deadline>{dl}</deadline><allowsBack>false</allowsBack><refreshDefaultValues>false</refreshDefaultValues><on-complete-keep-form-data>false</on-complete-keep-form-data><skipNotification>false</skipNotification>\n        </node>",
+    format!("<node uuid=\"{}\">\n          <guiId>{}</guiId><owner/><icon id=\"{ic}\"/><picon id=\"{ic}\"/><fname>{nm}</fname><x>{}</x><y>{}</y><display>{nm}</display><desc>{}</desc><notify>{notify}</notify>{join}{handoff}{priority}{actor}{start}{filter}<confirmation-url/><lane>{lane}</lane><overrideLaneAssignment>{own}</overrideLaneAssignment>{}\n          <ac><local-id>{}</local-id><name>{}</name><acps>{a}</acps><custom-params>{c}</custom-params><output-exprs>{}</output-exprs><requires-user-interaction>{}</requires-user-interaction><run-as><performer id=\"0\"/></run-as><form-map>{}</form-map><helper-class/></ac>\n          <multiple-instance>{multi}</multiple-instance><escalations>{escal}</escalations><connections>{}</connections><associations/><target-completion>5.0</target-completion><target-lag>1.0</target-lag><attachments/><notes/><lingering>false</lingering><on-create-ignore-if-active>false</on-create-ignore-if-active><on-create-delete-previous-active>false</on-create-delete-previous-active><on-complete-delete-previous-completed>false</on-complete-delete-previous-completed><pre-triggers>{}</pre-triggers><post-triggers/><event-producers>{}</event-producers><exception-flow>{excf}</exception-flow><label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label><deadline>{dl}</deadline><allowsBack>false</allowsBack><refreshDefaultValues>false</refreshDefaultValues><on-complete-keep-form-data>false</on-complete-keep-form-data><skipNotification>false</skipNotification>\n        </node>",
         if n.uuid.is_empty() { papillon_package::new::id() } else { n.uuid.clone() }, n.id, n.x, n.y, loc(""), if n.kind == "internal.17" { format!("<assignments>{}</assignments>", assignments(n)) } else { String::new() }, esc(&n.kind), esc(kind_label(&n.kind)), outputs(n), n.kind != "internal.16", n.form.as_ref().map(form_xml).unwrap_or_default(), conns(n), timers(n), if n.terminate { "<terminate-producer index=\"0\"/>" } else { "" }, ic = icon(&n.kind), notify = n.notify, escal = escalations_xml(n), excf = exception_xml(n), dl = deadline_xml(&n.deadline), lane = n.lane.map(|l| l.to_string()).unwrap_or_default(), own = n.own_assignees)
 }
-fn multi_xml(m: &Multi) -> String { format!("<spawning><instances id=\"{}\"><next-spawn-new>false</next-spawn-new><expression>{}</expression></instances><execute-in-parallel>{}</execute-in-parallel><allow-mni-batching>false</allow-mni-batching><parallel-merge-type>2</parallel-merge-type><complexnode-merge-expression/></spawning>", m.kind, esc(&m.expr), !m.sequential) }
+fn multi_xml(m: &Multi) -> String { format!("<spawning><instances id=\"{}\"><next-spawn-new>false</next-spawn-new><expression>{}</expression></instances><execute-in-parallel>{}</execute-in-parallel><allow-mni-batching>false</allow-mni-batching><parallel-merge-type>{}</parallel-merge-type><complexnode-merge-expression>{}</complexnode-merge-expression></spawning>", m.kind, esc(&m.expr), !m.sequential, match m.after.as_str() { "each" => 0, "first" => 1, "count" => 3, _ => 2 }, if m.after == "count" { esc(&m.count) } else { String::new() }) }
 fn plain(j: &serde_json::Value) -> String { match Value::from_json(j) { Value::Null => String::new(), Value::Bool(b) => b.to_string(), v => esc(&v.to_text()) } }
 fn same<T: Serialize>(a: &T, b: &T) -> bool { serde_json::to_value(a).ok() == serde_json::to_value(b).ok() }
 
@@ -531,6 +554,10 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
             else if let Some(c) = x.child("ac") { e.insert(c.range().start, "<papillonDisableReassignment>true</papillonDisableReassignment>".into()) }
         }
         if n.notify != o.notify { if let Some(c) = x.child("notify") { e.text(c, &n.notify.to_string()) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<notify>{}</notify>", n.notify)) } }
+        if n.priority != o.priority {
+            let tag = format!("<priority id=\"{}\"/>", n.priority.unwrap_or(NORMAL));
+            if let Some(c) = x.child("priority") { e.replace(c, tag) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, tag) }
+        }
         if n.lane != o.lane { put(&mut e, "lane", n.lane.map(|l| l.to_string()).unwrap_or_default()) }
         if n.own_assignees != o.own_assignees { put(&mut e, "overrideLaneAssignment", n.own_assignees.to_string()) }
         if !same(&n.multi, &o.multi) { put(&mut e, "multiple-instance", n.multi.as_ref().map(multi_xml).unwrap_or_default()) }

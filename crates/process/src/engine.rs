@@ -33,6 +33,12 @@ pub struct Token {
     #[serde(default)] pub message: String,
     #[serde(default, skip_serializing_if = "String::is_empty")] pub correlation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub deadline: Option<NaiveDateTime>,
+    /// The wait before this step starts is over, or a person cut it short.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub delayed: bool,
+    /// Of a repeated step, how many instances have to finish before the process moves on. 0: it moves on after each
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub quota: Option<i64>,
+    /// Set once an escalation changed it
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub priority: Option<i64>,
     #[serde(default)] pub item: serde_json::Value,
     /// What the step waited for came, but its outputs failed. Retrying uses this instead of waiting or starting a subprocess again.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub results: Option<serde_json::Value>,
@@ -54,7 +60,7 @@ pub struct State {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow { Active, Completed, Failed }
 
-pub struct TaskSpec { pub token: i64, pub node: i64, pub name: String, pub assignees: Vec<Value>, pub inputs: Fields, pub deadline: Option<NaiveDateTime>, pub notify: bool }
+pub struct TaskSpec { pub token: i64, pub node: i64, pub name: String, pub assignees: Vec<Value>, pub inputs: Fields, pub deadline: Option<NaiveDateTime>, pub notify: bool, pub priority: i64 }
 pub struct Started { pub id: i64, pub finished: Option<Fields> }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,8 +85,8 @@ pub trait ProcHost: Host + RecordCheck {
     fn set_timer(&self, token: i64, due: NaiveDateTime) -> R<()>;
     /// Schedules escalation `index` of the task waiting at `token`.
     fn set_escalation(&self, _token: i64, _index: usize, _due: NaiveDateTime) -> R<()> { Ok(()) }
-    /// The task at `token` was left too long: give it to `reassign` if that isn't empty, and email `email`.
-    fn escalate(&self, _token: i64, _reassign: Vec<Value>, _email: Vec<Value>, _message: String) -> R<()> { Ok(()) }
+    /// The task at `token` was left too long: give it to `reassign` if that isn't empty, email `email`, and set its priority.
+    fn escalate(&self, _token: i64, _reassign: Vec<Value>, _email: Vec<Value>, _message: String, _priority: Option<i64>) -> R<()> { Ok(()) }
     fn start_sub(&self, model: &str, inputs: Fields, asynchronous: bool, token: i64) -> R<Started>;
     /// Runs a smart service node and returns its results by name.
     fn smart_service(&self, kind: &str, inputs: &Fields) -> R<Fields>;
@@ -109,7 +115,7 @@ impl<'a> Engine<'a> {
         self.push(&mut s, node, -1);
         s
     }
-    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, chain: None, entered: Some(self.millis()), waiting: None, join_started: None, joined: false, alerted: false, deadline: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null, results: None }) }
+    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, chain: None, entered: Some(self.millis()), waiting: None, join_started: None, joined: false, alerted: false, deadline: None, delayed: false, quota: None, priority: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null, results: None }) }
     fn millis(&self) -> i64 { self.host.now().and_utc().timestamp_millis() }
     fn arrival(times: &mut BTreeMap<i64, VecDeque<i64>>, have: &[i64], t: &Token) {
         let round = have.iter().filter(|&&from| from == t.from).count();
@@ -144,6 +150,10 @@ impl<'a> Engine<'a> {
         for (k, v) in vec![("id", Value::text(&self.model.uuid)), ("uuid", Value::text(&self.model.uuid)), ("name", Value::text(&self.model.name)), ("description", Value::text(&self.model.description)), ("creator", Value::obj("user", &self.initiator))] { e.set("pm", k, v); }
         if let Some(t) = t {
             e.set("tp", "id", Value::Int(t.id));
+            if let Ok(n) = self.node(t.node) {
+                e.set("tp", "name", Value::text(&n.name));
+                e.set("tp", "priority", Value::text(crate::model::priority_name(t.priority.or(n.priority).unwrap_or(crate::model::NORMAL))));
+            }
             e.set("tp", "instanceindex", Value::Int(t.instance.map_or(1, |i| i.0)));
             e.set("tp", "starttime", Value::DateTime(self.host.now()));
             if t.instance.is_some() { e.set("tp", "instanceitem", Value::from_storage(&t.item)); }
@@ -225,6 +235,14 @@ impl<'a> Engine<'a> {
         let n = self.node(t.node)?;
         if let Some(r) = &t.results { return self.outputs(s, pvs, t, &self.host.user(), Value::from_storage(r).fields().cloned().unwrap_or_default()) }
         let ctx = Ctx::new(self.host);
+        if n.delays() && !t.delayed && t.instance.is_none() {
+            let env = self.env(pvs, None);
+            let mut due = None;
+            for tm in &n.timers { let at = self.due(&ctx, tm, &env)?; due = Some(due.map_or(at, |d: NaiveDateTime| d.min(at))); }
+            self.host.set_timer(t.id, due.unwrap_or_else(|| self.host.now()))?;
+            if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.delayed = true; x.waiting = Some(self.millis()); x.state = "timer".into() }
+            return Ok(false)
+        }
         if t.instance.is_none() {
             if let Some(m) = &n.multi {
                 let v = self.eval(&ctx, &m.expr, &self.env(pvs, None))?;
@@ -238,6 +256,13 @@ impl<'a> Engine<'a> {
                     if items.len() > 1000 { return Err(too_many()) }
                     items
                 };
+                let quota = match m.after.as_str() {
+                    _ if m.sequential => None,
+                    "each" => Some(0),
+                    "first" => Some(1),
+                    "count" => Some(self.eval(&ctx, &m.count, &self.env(pvs, None))?.int().filter(|n| *n > 0).ok_or_else(|| ExprError::new("Say how many instances have to finish before the process moves on"))?),
+                    _ => None,
+                };
                 s.tokens.retain(|x| x.id != t.id);
                 if items.is_empty() { return self.leave(s, n, t) }
                 let count = items.len() as i64;
@@ -247,6 +272,7 @@ impl<'a> Engine<'a> {
                     k.join_started = t.join_started;
                     k.batch = Some(t.id);
                     k.instance = Some((i as i64 + 1, count));
+                    k.quota = quota;
                     k.item = it.to_storage();
                     if m.sequential && i > 0 { k.waiting = k.entered; k.state = "queued".into() }
                 }
@@ -337,7 +363,7 @@ impl<'a> Engine<'a> {
                     Some(d) => Some(self.due(&ctx, &Timer { amounts: vec![(d.unit.clone(), d.amount.clone())], ..Default::default() }, &env)?),
                     None => None,
                 };
-                self.host.create_task(TaskSpec { token: t.id, node: n.id, name, assignees: who, inputs, deadline, notify: n.notify })?;
+                self.host.create_task(TaskSpec { token: t.id, node: n.id, name, assignees: who, inputs, deadline, notify: n.notify, priority: t.priority.or(n.priority).unwrap_or(crate::model::NORMAL) })?;
                 self.limit(s, n, t, &ctx, &env)?;
                 for (i, e) in n.escalations.iter().enumerate() { self.host.set_escalation(t.id, i, self.due(&ctx, &Timer { amounts: e.amounts.clone(), ..Default::default() }, &env)?)?; }
                 wait(s, "task");
@@ -557,12 +583,15 @@ impl<'a> Engine<'a> {
     fn depart(&self, s: &mut State, t: &Token, n: &Node, skipped: bool) -> R<bool> {
         let repeated = t.instance.is_some();
         s.tokens.retain(|x| x.id != t.id);
-        // Repeated steps leave together, once the last one finishes
+        // Repeated steps leave together, once the last one finishes, unless the step moves on earlier
         if repeated {
-            if let Some(next) = s.tokens.iter_mut().find(|x| x.node == t.node && x.batch == t.batch && x.instance.is_some()) {
-                if next.state == "queued" { next.state = "ready".into() }
-                return Ok(false)
+            let mut left = 0;
+            for x in s.tokens.iter_mut().filter(|x| x.node == t.node && x.batch == t.batch && x.instance.is_some()) {
+                if left == 0 && x.state == "queued" { x.state = "ready".into() }
+                left += 1;
             }
+            let total = t.instance.map_or(1, |i| i.1);
+            if !match t.quota { None => left == 0, Some(0) => true, Some(n) => total - left == n.min(total) } { return Ok(false) }
         }
         if skipped {
             for c in &n.to { self.push(s, c.to, n.id) }
@@ -622,6 +651,7 @@ impl<'a> Engine<'a> {
         let Some(t) = s.tokens.iter().find(|t| t.id == token).cloned() else { return Ok(false) };
         let n = self.node(t.node)?;
         match t.state.as_str() {
+            "timer" if n.kind != "core.7" => if let Some(x) = s.tokens.iter_mut().find(|x| x.id == token) { x.state = "ready".into() },
             "timer" => if let Some(to) = t.exception_to { self.timeout(s, &t, n, to) }
                 else { self.arrive(s, pvs, &t, Fields::new())? },
             "rule" => if let Some(x) = s.tokens.iter_mut().find(|x| x.id == token) { x.state = "ready".into() },
@@ -655,7 +685,10 @@ impl<'a> Engine<'a> {
         let people = |l: &[crate::model::Assignee]| -> R<Vec<Value>> { let mut v = vec![]; for a in l { match a.kind.as_str() { "expression" => v.extend(self.eval(&ctx, &a.value, &env)?.items()), k => v.push(Value::obj(k, &a.value)) } } v.retain(|x| !x.is_empty()); Ok(v) };
         let (reassign, email) = (people(&e.reassign)?, people(&e.email)?);
         let message = if e.message.trim_start().starts_with('=') { self.eval(&ctx, &e.message, &env)?.to_text() } else { e.message.clone() };
-        self.host.escalate(t.id, reassign, email, message)?;
+        let now = t.priority.or(n.priority).unwrap_or(crate::model::NORMAL);
+        let priority = match e.priority.as_str() { "raise" => Some((now - 1).max(0)), "lower" => Some((now + 1).min(2)), "high" => Some(0), "normal" => Some(1), "low" => Some(2), _ => None };
+        self.host.escalate(t.id, reassign, email, message, priority)?;
+        if priority.is_some() { if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.priority = priority } }
         self.log(s, n.id, "escalated", &n.name);
         Ok(true)
     }

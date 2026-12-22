@@ -676,7 +676,7 @@ impl<'a> PHost<'a> {
                 self.c.borrow_mut().query("with targets as (select lower(n) as name from unnest($1::text[]) n)
                 select p.id,p.name,p.initiator,p.started_at,p.model,case when $11 then '{}'::jsonb else p.pvs end,p.status,p.ended_at,
                 t.id,t.name,t.status,t.created_at,t.deadline,t.owner,t.completed_at,
-                (select coalesce(array_agg(x.kind||':'||x.id), '{}') from pp_task_assignee x where x.task=t.id)
+                (select coalesce(array_agg(x.kind||':'||x.id), '{}') from pp_task_assignee x where x.task=t.id),t.priority
                 from pp_task t join pp_process p on p.id=t.process
                 where ($3 or t.status in ('assigned','accepted')) and (cardinality($4::text[]) = 0 or p.model = any($4))
                 and ((not $11 and lower(t.owner) in (select name from targets)) or exists (select 1 from pp_task_assignee x where x.task=t.id
@@ -697,7 +697,7 @@ impl<'a> PHost<'a> {
                     let status = match r.get::<_, String>(10).as_str() { "accepted" => 1, "completed" => 2, "cancelled" => 3, _ => 0 };
                     let people: Vec<Value> = r.get::<_, Vec<String>>(15).iter().filter_map(|x| x.split_once(':')).map(|(k, i)| Value::obj(k, i)).collect();
                     let owner = r.get::<_, Option<String>>(13).map_or(Value::Null, |u| Value::obj("user", u));
-                    for (k, v) in [("id", Value::Int(r.get(8))), ("name", Value::text(r.get::<_, String>(9))), ("status", Value::Int(status)), ("starttime", at(r.get(11))), ("deadline", r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(12).map_or(Value::Null, at)), ("owner", owner), ("assignees", Value::list(people)), ("completedtime", r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(14).map_or(Value::Null, at)), ("priority", Value::Int(1))] { env.set("tp", k, v); }
+                    for (k, v) in [("id", Value::Int(r.get(8))), ("name", Value::text(r.get::<_, String>(9))), ("status", Value::Int(status)), ("starttime", at(r.get(11))), ("deadline", r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(12).map_or(Value::Null, at)), ("owner", owner), ("assignees", Value::list(people)), ("completedtime", r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(14).map_or(Value::Null, at)), ("priority", Value::Int(r.get::<_, i32>(16).into()))] { env.set("tp", k, v); }
                 }
                 for (k, v) in [("id", Value::Int(r.get(0))), ("name", Value::text(r.get::<_, String>(1))), ("initiator", Value::obj("user", r.get::<_, String>(2))), ("starttime", at(r.get(3))), ("pm", Value::obj("processModel", r.get::<_, String>(4))), ("status", Value::text(r.get::<_, String>(6))), ("endtime", r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(7).map_or(Value::Null, at))] { env.set("pp", k, v); }
                 if let Some(m) = r.get::<_, serde_json::Value>(5).as_object() { for (k, v) in m { env.set("pv", k, Value::from_json(v)); } }
@@ -2404,7 +2404,7 @@ impl ProcHost for PHost<'_> {
     }
     fn create_task(&self, t: TaskSpec) -> R<()> {
         let mut c = self.c.borrow_mut();
-        let id: i64 = c.query_one("insert into pp_task(process,token,node,name,inputs,deadline,notify) values ($1,$2,$3,$4,$5,$6,$7) returning id", &[&self.pid.get(), &t.token, &t.node, &t.name, &Value::map(t.inputs).to_storage(), &t.deadline.map(|d| d.and_utc()), &t.notify]).map_err(records::db)?.get(0);
+        let id: i64 = c.query_one("insert into pp_task(process,token,node,name,inputs,deadline,notify,priority) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id", &[&self.pid.get(), &t.token, &t.node, &t.name, &Value::map(t.inputs).to_storage(), &t.deadline.map(|d| d.and_utc()), &t.notify, &(t.priority as i32)]).map_err(records::db)?.get(0);
         for a in t.assignees {
             // Plain text can name a user or a group
             let (k, i) = match &a { Value::Obj(o) => (o.kind.clone(), o.id.clone()), v => { let s = v.to_text(); (if self.reg.get(&s).is_some_and(|o| o.kind == "group") { "group" } else { "user" }.into(), s) } };
@@ -2414,10 +2414,11 @@ impl ProcHost for PHost<'_> {
         self.assignment_mail(id, &t.name)
     }
     fn set_escalation(&self, token: i64, index: usize, due: chrono::NaiveDateTime) -> R<()> { self.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values ('escalation',$1,$2)", &[&json!({ "process": self.pid.get(), "token": token, "index": index }), &due.and_utc()]).map_err(records::db)?; Ok(()) }
-    fn escalate(&self, token: i64, reassign: Vec<Value>, email: Vec<Value>, message: String) -> R<()> {
+    fn escalate(&self, token: i64, reassign: Vec<Value>, email: Vec<Value>, message: String, priority: Option<i64>) -> R<()> {
         let r = self.c.borrow_mut().query_opt("select id,name,coalesce(deadline <= now(), false) from pp_task where process=$1 and token=$2 and status in ('assigned','accepted') order by id desc limit 1 for update", &[&self.pid.get(), &token]).map_err(records::db)?;
         let Some(r) = r else { return Ok(()) };
         let (id, name): (i64, String) = (r.get(0), r.get(1));
+        if let Some(p) = priority { self.c.borrow_mut().execute("update pp_task set priority=$2 where id=$1", &[&id, &(p as i32)]).map_err(records::db)?; }
         if !reassign.is_empty() {
             let mut c = self.c.borrow_mut();
             c.execute("delete from pp_task_assignee where task=$1", &[&id]).map_err(records::db)?;

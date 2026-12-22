@@ -54,6 +54,7 @@ pub fn gaps_with(objects: &[Object], covered: &HashSet<String>) -> Vec<(Object, 
                     if n.rules.iter().any(|r| r.to == -1) {
                         miss.insert(if m.implicit_end(n).is_some() { "has an implicit end path" } else { "has an unset gateway destination" }.into());
                     }
+                    if n.recurring { miss.insert("has a step that starts again on a schedule. Papillon starts it once, so move the schedule to a process that starts by itself".into()); }
                     if crate::plugins::step(&n.kind).is_none() && !STEPS.contains(&n.kind.as_str()) && !covered.contains(&n.kind) { miss.insert(format!("uses the “{}” step ({})", papillon_process::model::kind_label(&n.kind), n.kind)); }
                     src.extend(n.params.iter().map(|p| p.expr.clone()).chain(n.outputs.iter().map(|x| x.expr.clone())).chain(n.form.iter().map(|f| f.expression.clone())));
                 },

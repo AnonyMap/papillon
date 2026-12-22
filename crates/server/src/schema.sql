@@ -394,3 +394,5 @@ create table if not exists pp_table_maker (name text primary key, id oid not nul
 alter table pp_outbox add column if not exists remaining text[] not null default '{}';
 -- The node running a deployment, so one cut off by a restart doesn't stay in progress
 alter table pp_deployment add column if not exists node text;
+-- 0 high, 1 normal, 2 low
+alter table pp_task add column if not exists priority int not null default 1;

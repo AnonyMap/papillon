@@ -461,7 +461,7 @@ def exercise_model_functions(adm, dee, sql, sql_one):
     eq("nested saved calculation",sql_one("select cf_savedlabel from appdata.bfr_boxes"),"Box 6")
     assert sql("update appdata.bfr_boxes set units=5")
     x = Screen(adm, kind="preview", expression="""a!localVariables(local!out,{a!textField(label:"Out",value:local!out,readOnly:true),a!buttonWidget(label:"Sync",
-        saveInto:a!syncRecords(recordType:'recordType!BFR Boxes',identifiers:{1,77},onSuccess:a!save(local!out,fv!recordsUpdated.twice)))})""")
+        saveInto:a!syncRecords(recordType:'recordType!BFR Boxes',identifiers:{1,77},onSuccess:a!save(local!out,fv!recordsUpdated[1].twice)))})""")
     assert x.send("Sync")[0] == 200
     eq("syncing works out saved fields again", (str(find(x.ui, labelled("Out"))["value"]), sql_one("select cf_twice from appdata.bfr_boxes")), ("10", "10"))
     assert sql("update appdata.bfr_boxes set units=4,cf_twice=8")
@@ -4756,7 +4756,7 @@ def main():
     check("run as survives publication", adm("GET", actor_path)[1]["model"]["nodes"][1]["runAsDesigner"])
     actor_pid = adm("POST", actor_path+"/start", {"inputs":{}})[1]["id"]
     eq("designer affects one step and leaves the initiator alone", adm("GET", S+"process/"+str(actor_pid))[1]["variables"]["actors"], "dee/admin/admin")
-    c, r = adm("POST", S+"objects", {"kind":"processModel", "name":"SBX Heard", "app":sand["uuid"]}); assert c == 200, r
+    c, r = dee("POST", S+"objects", {"kind":"processModel", "name":"SBX Heard", "app":sand["uuid"]}); assert c == 200, r
     heard_id = r["uuid"]; o = adm("GET", S+"objects/"+heard_id)[1]
     o["model"]["nodes"] = [step(0,"core.0","Start",[1],messageStart=True,messageFilter='ac!Correlation="sbx"'),step(1,"core.1","End",[])]
     c, r = adm("PUT", S+"objects/"+heard_id, {"version":o["version"],"model":o["model"]}); assert c == 200, r
@@ -7507,7 +7507,7 @@ if __name__ == "__main__":
         # pg_dump comes from the same image, so nothing needs installing
         (TMP / "bin").mkdir()
         for t in ("pg_dump", "pg_restore", "psql"):
-            f = TMP / "bin" / t; f.write_text(f'#!/bin/sh\nexec "{ENGINE}" run --rm --network host --security-opt label=disable -e PGPASSWORD -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE -v "{TMP}:{TMP}" {IMAGE} {t} "$@"\n'); f.chmod(0o755)
+            f = TMP / "bin" / t; f.write_text(f'#!/bin/sh\nexec "{ENGINE}" run --rm {"-i " if t == "psql" else ""}--network host --security-opt label=disable -e PGPASSWORD -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE -v "{TMP}:{TMP}" {IMAGE} {t} "$@"\n'); f.chmod(0o755)
         main()
     except AssertionError as e: check("the scenario ran to the end", False, e); import traceback; traceback.print_exc()
     finally:

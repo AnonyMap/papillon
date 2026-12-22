@@ -110,7 +110,7 @@ fn waiting_joins_cannot_supply_each_other() {
 }
 #[test] fn repeated_step_count_is_not_truncated() {
     for count in [1000, 1001] {
-        let mut x = n(1, "service", &[2]); x.multi = Some(Multi { sequential: false, kind: 4, expr: format!("={count}") });
+        let mut x = n(1, "service", &[2]); x.multi = Some(Multi { kind: 4, expr: format!("={count}"), ..Default::default() });
         let m = Model { nodes: vec![n(0, "core.0", &[1]), x, n(2, "core.1", &[])], ..Default::default() };
         let h = H::default(); let (s, _, f) = go(&m, &h, &[]);
         if count == 1000 { assert_eq!(f, Flow::Completed); assert_eq!(h.services.borrow().len(), 1000); }
@@ -121,7 +121,7 @@ fn waiting_joins_cannot_supply_each_other() {
     }
 }
 #[test] fn subprocess_per_item_with_outputs() {
-    let mut x = n(1, "internal.38", &[2]); x.multi = Some(Multi { sequential: false, kind: 2, expr: "=items".into() }); x.sub = Some(Sub { model: "child".into(), inputs: vec![out("one", "=pv!items")], outputs: vec![out("answers", "answer")], ..Default::default() });
+    let mut x = n(1, "internal.38", &[2]); x.multi = Some(Multi { kind: 2, expr: "=items".into(), ..Default::default() }); x.sub = Some(Sub { model: "child".into(), inputs: vec![out("one", "=pv!items")], outputs: vec![out("answers", "answer")], ..Default::default() });
     let m = Model { pvs: vec![pv("items", "Text?list"), pv("answers", "Integer?list")], nodes: vec![n(0, "core.0", &[1]), x, n(2, "core.1", &[])], ..Default::default() };
     let h = H::default(); let (_, p, f) = go(&m, &h, &[("items", Value::list(vec![Value::text("a"), Value::text("b")]))]);
     assert_eq!(f, Flow::Completed); assert_eq!(h.subs.borrow().iter().map(|s| s.1["one"].to_text()).collect::<Vec<_>>(), ["a", "b"]); assert_eq!(p["answers"].to_text(), "42; 42");
@@ -181,7 +181,7 @@ fn at_step_limit(last: Node) -> Flow {
     let mut m = parse(&x).unwrap(); assert_eq!((m.name.as_str(), m.nodes.len()), ("Order & ship", 2)); assert_eq!(write(&x, &m).unwrap(), x);
     let mut g = n(2, "core.4", &[3, 4]); g.rules = vec![Rule { expr: "=pv!n<3".into(), to: 3 }]; g.default_to = Some(4);
     let mut u = n(3, "internal.17", &[1]); u.assignees = vec![Assignee { kind: "expression".into(), value: "=pp!initiator".into() }, Assignee { kind: "group".into(), value: "g1".into() }]; u.form = Some(Form { expression: "rule!F(a: ac!a)".into(), interface: Some("i1".into()), inputs: vec![("a".into(), "ac!a".into())] }); u.params = vec![Param { name: "a".into(), ty: "{http://www.w3.org/2001/XMLSchema}string".into(), expr: "=pv!n & \"<b>\"".into(), save_to: "t".into(), custom: true, ..Default::default() }];
-    let mut sp = n(4, "internal.38", &[5]); sp.sub = Some(Sub { model: "m2".into(), asynchronous: true, inputs: vec![out("x", "=pv!n")], outputs: vec![out("n", "total")] }); sp.multi = Some(Multi { sequential: true, kind: 2, expr: "=pv!l".into() });
+    let mut sp = n(4, "internal.38", &[5]); sp.sub = Some(Sub { model: "m2".into(), asynchronous: true, inputs: vec![out("x", "=pv!n")], outputs: vec![out("n", "total")] }); sp.multi = Some(Multi { sequential: true, kind: 2, expr: "=pv!l".into(), ..Default::default() });
     let mut tm = n(5, "core.7", &[1]); tm.timers = vec![Timer { amounts: vec![("hours".into(), "2".into())], ..Default::default() }];
     m.nodes.extend([g, u, sp, tm]); m.nodes[0].to[0].to = 2; m.nodes[0].x = 5; m.pvs = vec![Pv { name: "n".into(), ty: "{http://www.w3.org/2001/XMLSchema}int".into(), parameter: true, value: serde_json::json!(7), ..Default::default() }, Pv { name: "c".into(), ty: "{urn:x}Thing?list".into(), ..Default::default() }];
     let y = write(&x, &m).unwrap(); let r = parse(&y).unwrap();
@@ -212,7 +212,7 @@ fn time_limits_survive_editing_a_saved_task() {
     let t = m.nodes.iter_mut().find(|n| n.id == 2).unwrap();
     t.notify = true;
     t.deadline = Some(Deadline { amount: "3".into(), unit: "hours".into(), absolute: String::new() });
-    t.escalations = vec![Escalation { amounts: vec![("days".into(), "pv!wait".into())], reassign: vec![Assignee { kind: "group".into(), value: "g-1".into() }], email: vec![], message: "Late & lost".into() }];
+    t.escalations = vec![Escalation { amounts: vec![("days".into(), "pv!wait".into())], reassign: vec![Assignee { kind: "group".into(), value: "g-1".into() }], email: vec![], message: "Late & lost".into(), ..Default::default() }];
     t.exceptions = vec![Timer { amounts: vec![("days".into(), "7".into())], to: Some(1), absolute: String::new() }];
     let y = parse(&write(&x, &m).unwrap()).unwrap();
     let t = y.nodes.iter().find(|n| n.id == 2).unwrap();
@@ -333,7 +333,7 @@ fn a_subprocess_never_runs_as_the_designer() {
 #[test]
 fn sequential_tasks_keep_the_snapshot_across_waits() {
     let mut task = n(1, "internal.17", &[2]);
-    task.multi = Some(Multi { sequential: true, kind: 2, expr: r#"={"ana","ben"}"#.into() });
+    task.multi = Some(Multi { sequential: true, kind: 2, expr: r#"={"ana","ben"}"#.into(), ..Default::default() });
     task.assignees.push(Assignee { kind: "expression".into(), value: "=tp!instanceItem".into() });
     task.outputs.push(out("owners", "tp!instanceItem"));
     let m = Model { pvs: vec![pv("owners", "Text?list")], nodes: vec![n(0,"core.0",&[1]),task,n(2,"core.1",&[])], ..Default::default() };
@@ -359,7 +359,7 @@ fn earliest_exception_interrupts_one_activity_and_stale_timers_do_nothing() {
     for kind in ["internal.17", "core.7"] {
         let mut x = n(1,kind,&[2]);
         x.assignees.push(Assignee { kind:"user".into(),value:"ana".into() });
-        if kind == "internal.17" { x.multi = Some(Multi { kind:4,expr:"3".into(),sequential:false }); }
+        if kind == "internal.17" { x.multi = Some(Multi { kind:4,expr:"3".into(), ..Default::default() }); }
         else { x.timers.push(limit(90,None)); }
         x.exceptions = vec![limit(60,Some(3)),limit(30,Some(4))];
         let m = Model { nodes: vec![n(0,"core.0",&[1]),x,n(2,"core.1",&[]),n(3,"core.1",&[]),n(4,"core.1",&[])], ..Default::default() };
@@ -739,4 +739,79 @@ fn first_gateway_rule_keeps_the_empty_list_settings() {
     assert!(e.fail(&mut s, token, "message", "gone"));
     assert_eq!((e.run(&mut s, &mut p), s.tokens[0].message.as_str()), (Flow::Failed, "gone"));
     assert!(!e.timer(&mut s, &mut p, token).unwrap());
+}
+#[test] fn a_step_can_wait_before_it_starts() {
+    let mut late = n(1, "internal.16", &[2]); late.timers = vec![Timer { amounts: vec![("hours".into(), "2".into())], ..Default::default() }];
+    late.outputs = vec![out("done", "\"yes\"")];
+    let m = Model { pvs: vec![pv("done", "Text")], nodes: vec![n(0, "core.0", &[1]), late, n(2, "core.1", &[])], ..Default::default() };
+    let h = H::default(); let (mut s, mut p, f) = go(&m, &h, &[]);
+    assert_eq!((f, s.tokens[0].state.as_str(), h.timers.borrow().len()), (Flow::Active, "timer", 1));
+    assert!(p["done"].is_null());
+    let (e, id) = (eng(&m, &h), s.tokens[0].id);
+    assert!(e.timer(&mut s, &mut p, id).unwrap());
+    assert_eq!(e.run(&mut s, &mut p), Flow::Completed);
+    assert_eq!((p["done"].to_text().as_str(), h.timers.borrow().len()), ("yes", 1), "it waits once");
+    // Starting it by hand doesn't wait again
+    let (mut s, mut p, _) = go(&m, &h, &[]);
+    let id = s.tokens[0].id;
+    e.repair(&mut s, id, "restart", None).unwrap();
+    assert_eq!(e.run(&mut s, &mut p), Flow::Completed);
+    assert!(!e.timer(&mut s, &mut p, id).unwrap());
+}
+#[test] fn a_repeated_step_moves_on_when_enough_instances_are_done() {
+    // How often the next step ran after each of three instances finished
+    for (after, count, want) in [("", "", [0, 0, 1]), ("first", "", [1, 1, 1]), ("count", "1 + 1", [0, 1, 1]), ("count", "9", [0, 0, 1]), ("each", "", [1, 2, 3])] {
+        let mut vote = n(1, "internal.17", &[2]);
+        vote.assignees = vec![Assignee { kind: "user".into(), value: "ana".into() }];
+        vote.multi = Some(Multi { kind: 4, expr: "3".into(), after: after.into(), count: count.into(), ..Default::default() });
+        let m = Model { nodes: vec![n(0, "core.0", &[1]), vote, n(2, "internal.16", &[3]), n(3, "core.1", &[])], ..Default::default() };
+        let h = H::default(); let (mut s, mut p, _) = go(&m, &h, &[]); let e = eng(&m, &h);
+        for (i, want) in want.into_iter().enumerate() {
+            let t = s.tokens.iter().find(|t| t.state == "task").unwrap().clone();
+            e.finish(&mut s, &mut p, &t, Fields::new()).unwrap();
+            let flow = e.run(&mut s, &mut p);
+            assert_eq!(s.done.get(&2).copied().unwrap_or(0), want, "{after} {count}, instance {}", i + 1);
+            assert_eq!(flow, if i == 2 { Flow::Completed } else { Flow::Active });
+        }
+    }
+    let mut bad = n(1, "internal.16", &[]); bad.multi = Some(Multi { kind: 4, expr: "3".into(), after: "count".into(), ..Default::default() });
+    let m = Model { nodes: vec![n(0, "core.0", &[1]), bad], ..Default::default() };
+    assert_eq!(go(&m, &H::default(), &[]).2, Flow::Failed);
+}
+#[test] fn priorities_change_one_level_at_a_time() {
+    let mut t = n(1, "internal.17", &[]); t.assignees = vec![Assignee { kind: "user".into(), value: "ana".into() }];
+    t.escalations = ["raise", "raise", "low", "lower", ""].map(|p| Escalation { priority: p.into(), ..Default::default() }).into();
+    let m = Model { nodes: vec![n(0, "core.0", &[1]), t], ..Default::default() };
+    let h = H::default(); let (mut s, mut p, _) = go(&m, &h, &[]); let (e, id) = (eng(&m, &h), s.tokens[0].id);
+    for (i, want) in [0, 0, 2, 2, 2].into_iter().enumerate() { assert!(e.escalate(&mut s, &mut p, id, i).unwrap()); assert_eq!(s.tokens[0].priority, Some(want)); }
+}
+#[test] fn start_repeat_and_priority_settings_round_trip() {
+    let (_, xml) = blank("Rota", "", "");
+    let mut m = parse(&xml).unwrap();
+    let mut t = n(5, "internal.17", &[]);
+    t.assignees = vec![Assignee { kind: "user".into(), value: "ana".into() }];
+    t.priority = Some(0);
+    t.timers = vec![Timer { amounts: vec![("days".into(), "2".into())], ..Default::default() }];
+    t.multi = Some(Multi { kind: 4, expr: "5".into(), after: "count".into(), count: "pv!need < 3".into(), ..Default::default() });
+    t.escalations = vec![Escalation { amounts: vec![("hours".into(), "1".into())], priority: "raise".into(), ..Default::default() }];
+    m.nodes.push(t);
+    let xml = write(&xml, &m).unwrap();
+    let mut m = parse(&xml).unwrap();
+    let t = m.nodes.last_mut().unwrap();
+    assert_eq!((t.priority, t.timers[0].amounts[0].1.as_str(), t.escalations[0].priority.as_str()), (Some(0), "2", "raise"));
+    let mu = t.multi.as_mut().unwrap();
+    assert_eq!((mu.after.as_str(), mu.count.as_str()), ("count", "pv!need < 3"));
+    mu.after = "each".into(); t.priority = None; t.timers.clear();
+    let again = parse(&write(&xml, &m).unwrap()).unwrap();
+    let t = again.nodes.last().unwrap();
+    assert_eq!((t.priority, t.timers.len(), t.multi.as_ref().unwrap().after.as_str()), (None, 0, "each"));
+}
+#[test] fn a_step_scheduled_to_start_again_is_noticed() {
+    let (_, xml) = blank("Rota", "", "");
+    let mut m = parse(&xml).unwrap();
+    let mut t = n(5, "internal.16", &[]); t.timers = vec![Timer { amounts: vec![("days".into(), "2".into())], ..Default::default() }];
+    m.nodes.push(t);
+    let xml = write(&xml, &m).unwrap();
+    assert!(!parse(&xml).unwrap().nodes.last().unwrap().recurring);
+    assert!(parse(&xml.replace("isRecurring=\"false\"", "isRecurring=\"true\"")).unwrap().nodes.last().unwrap().recurring);
 }
