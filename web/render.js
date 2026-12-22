@@ -242,7 +242,8 @@ function toggle(v, cx) {
 }
 function upload(v, cx) {
   const cur = list(v.value);
-  const names = h('ul', { class: 'files' }, cur.map(d => h('li', {}, icon('file'), cx.go?.portalPage ? 'Uploaded file' : h('a', { href: '/suite/api/documents/' + encodeURIComponent(d.id) }, d.label || 'Document'))));
+  const names = h('ul', { class: 'files' }, cur.map(d => h('li', {}, icon('file'), cx.go?.portalPage ? 'Uploaded file' : h('a', { href: '/suite/api/documents/' + encodeURIComponent(d.id) }, d.label || 'Document'),
+    !v.readOnly && !v.disabled && (!cx.go?.portalPage || cx.go.upload) && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + (d.label || 'file'), title: 'Remove', onclick: () => change(v, cx, cur.filter(x => x !== d).map(x => x.id)) }, icon('times')))));
   if (v.readOnly || cx.go?.portalPage && !cx.go.upload) return wrap(v, cx, names);
   const e = h('input', { type: 'file', accept: cx.go?.portalPage ? '.pdf,.png,.jpg,.jpeg' : null, multiple: v.maxSelections !== 1, disabled: v.disabled, onchange: async () => { const f = new FormData(); for (const x of e.files) f.append('file', x); try { const r = cx.go?.portalPage ? await cx.go.upload(f) : await api('POST', 'documents', f); change(v, cx, [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)]); } catch (x) { toast(x.message, true); } } });
   return wrap(v, cx, h('div', {}, names, e));
@@ -307,12 +308,23 @@ function cards(v, cx) {
   return wrap(v, cx, h('div', { class: 'choice-cards' }, d.map((x, i) => { const t = x.cardTemplate || x, sel = cur.some(c => same(c, x.id ?? x)); return h('button', { type: 'button', disabled: v.disabled, 'aria-pressed': String(sel), onclick: () => change(v, cx, i + 1) }, t.icon && icon(text(t.icon)), h('strong', {}, text(t.primaryText ?? x.label ?? x)), t.secondaryText && h('span', { class: 'muted' }, text(t.secondaryText))); })), { group: 'group' });
 }
 
+/** Asks before a button or link that has a confirmation. The usual answers are Yes and No, as in Appian. */
+function confirmed(v, cx) {
+  const title = text(v.confirmHeader), body = text(v.confirmMessage);
+  if (!title && !body || cx.design) return true;
+  return new Promise(done => {
+    const d = dialog(title || 'Confirm', body && h('p', { class: 'pre' }, body), [
+      [text(v.cancelButtonLabel) || 'No', () => done(false)],
+      [text(v.confirmButtonLabel) || 'Yes', () => done(true), text(v.confirmButtonStyle).toUpperCase() === 'DESTRUCTIVE' ? 'danger' : 'primary']]);
+    d.el.addEventListener('close', () => done(false));
+  });
+}
 function button(v, cx) {
   const st = (v.style || 'OUTLINE').toUpperCase(), c = v.color && color(v.color);
   const id = v['#id'];
   const el = h('button', { type: 'button', class: `btn ${({ SOLID: 'primary', PRIMARY: 'primary', LINK: 'ghost', GHOST: '', DESTRUCTIVE: 'danger' })[st] ?? ''} ${v.color === 'NEGATIVE' ? 'danger' : ''} ${v.width === 'FILL' ? 'wide' : ''}`, style: c && v.color !== 'NEGATIVE' && st === 'SOLID' ? { background: c, borderColor: c, color: on(c) } : null, disabled: v.disabled, title: v.tooltip,
     onclick: async () => {
-      if ((v.confirmHeader || v.confirmMessage) && !cx.design && !confirm([text(v.confirmHeader), text(v.confirmMessage)].filter(Boolean).join('\n\n'))) return;
+      if (!await confirmed(v, cx)) return;
       const body = { value: null, submit: !!v.submit, validate: v.validate };
       if (!v.loadingIndicator) return cx.send(id, body);
       busy(true);
@@ -321,7 +333,7 @@ function button(v, cx) {
         (cx.loading?.get(id) ?? busy)(false);
         cx.loading?.delete(id);
       }
-    } }, v.icon && icon(text(v.icon)), text(v.label));
+    } }, ...(v.iconPosition === 'END' ? [text(v.label), v.icon && icon(text(v.icon))] : [v.icon && icon(text(v.icon)), text(v.label)]));
   // A field save queued before the click can redraw this button while it waits.
   function busy(on) {
     el.disabled = on || !!v.disabled;
@@ -359,7 +371,7 @@ function anchor(v, cx, ...content) {
     }
     case 'documentDownloadLink': return h('a', { href: '/suite/api/documents/' + encodeURIComponent(v.document?.id ?? '') }, content);
     case 'safeLink': { const u = SAFE(text(v.uri)); return u ? h('a', { href: u, target: v.openLinkIn === 'SAME_TAB' ? null : '_blank', rel: 'noopener noreferrer' }, content) : h('span', {}, content); }
-    case 'dynamicLink': case 'submitLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: e => { e.stopPropagation(); cx.send(v['#id'], { value: null, submit: v['#t'] === 'submitLink' }); } }, content);
+    case 'dynamicLink': case 'submitLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: async e => { e.stopPropagation(); if (await confirmed(v, cx)) cx.send(v['#id'], { value: null, submit: v['#t'] === 'submitLink' }); } }, content);
     default: return h('span', {}, content);
   }
 }
@@ -625,10 +637,11 @@ function tabs(v, cx) {
 const walk = (x, f) => { if (Array.isArray(x)) x.forEach(y => walk(y, f)); else if (x && typeof x === 'object') { if (x['#id']) f(x); for (const [k, y] of Object.entries(x)) if (k !== 'validations' && typeof y === 'object') walk(y, f); } };
 const blank = x => x == null || x === '' || (Array.isArray(x) && !x.length);
 const LABEL = { EXTRA_SMALL: '.85rem', SMALL: '.95rem', STANDARD: '1rem', MEDIUM: '1.15rem', MEDIUM_PLUS: '1.3rem', LARGE: '1.5rem', LARGE_PLUS: '1.8rem', EXTRA_LARGE: '2.2rem' };
+const WEIGHT = { LIGHT: 300, REGULAR: 400, SEMI_BOLD: 600, BOLD: 700 }, THICK = { THIN: '1px', MEDIUM: '2px', THICK: '4px' };
 function section(v, cx) {
   const fold = v.isCollapsible, rule = text(v.divider).toUpperCase(), tag = /^H[1-6]$/.test(v.labelHeadingTag) ? v.labelHeadingTag.toLowerCase() : 'h2';
-  const label = [v.labelIcon && icon(text(v.labelIcon)), text(v.label)], style = { color: color(v.labelColor), fontSize: LABEL[v.labelSize], borderBottom: rule ? 'none' : null };
-  const line = '1px solid var(--line)', issues = notices(v, cx);
+  const label = [v.labelIcon && icon(text(v.labelIcon), text(v.iconAltText)), text(v.label)], style = { color: color(v.labelColor), fontSize: LABEL[v.labelSize], borderBottom: rule ? 'none' : null, fontWeight: WEIGHT[v.labelFontWeight] };
+  const line = `${THICK[v.dividerWeight] || '1px'} solid ${v.dividerColor && !['SECONDARY', 'STANDARD'].includes(v.dividerColor) && color(v.dividerColor) || 'var(--line)'}`, issues = notices(v, cx);
   // A folded section would hide the reason a form can't be submitted
   return h(fold ? 'details' : 'section', { class: 'section', open: fold && (!v.isInitiallyCollapsed || issues.length > 0), style: { borderTop: rule === 'ABOVE' ? line : null, paddingTop: rule === 'ABOVE' ? '12px' : null, borderBottom: rule === 'BELOW' ? line : null, paddingBottom: rule === 'BELOW' ? '12px' : null } },
     v.label && h(fold ? 'summary' : tag, { class: 'section-title', style }, label), kids(v.contents, cx), issues);
@@ -647,7 +660,8 @@ function wizard(v, cx) {
     to(cur + 1)();
   };
   const steps = v.style !== 'MINIMAL' && h('ol', { class: 'steps' }, st.map((s, i) => h('li', { class: i < cur ? 'done' : '', 'aria-current': i === cur ? 'step' : null }, text(s.label))));
-  return form(v, cx, steps, kids(st[cur]?.contents, cx), h('div', { class: 'buttons' + (v.showButtonDivider ? ' divider' : '') }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', disabled: st[cur]?.disableNextButton, onclick: next }, 'Next') : kids(v.primaryButtons, cx))));
+  const heading = v.showStepHeadings !== false && text(st[cur]?.label) && h('h2', { class: 'step-title' }, text(st[cur].label));
+  return form(v, cx, steps, heading, kids(st[cur]?.contents, cx), h('div', { class: 'buttons' }, h('div', {}, cur > 0 && h('button', { type: 'button', class: 'btn', onclick: to(cur - 1) }, 'Back'), kids(v.secondaryButtons, cx)), h('div', {}, cur < st.length - 1 ? h('button', { type: 'button', class: 'btn primary', disabled: st[cur]?.disableNextButton, onclick: next }, 'Next') : kids(v.primaryButtons, cx))));
 }
 const WIDTH = { AUTO: null, EXTRA_NARROW: 1, NARROW: 2, NARROW_PLUS: 2.5, MEDIUM: 3, MEDIUM_PLUS: 4, WIDE: 5, WIDE_PLUS: 6, MINIMIZE: 0 };
 const progress = (v, cx) => { const p = Math.max(0, Math.min(100, +plain(v.percentage) || 0)); return wrap(v, cx, h('div', { class: 'bar' }, h('div', { role: 'progressbar', 'aria-valuenow': p, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': text(v.label) || 'Progress' }, h('i', { style: { width: p + '%', background: color(v.color) } })), v.showPercentage !== false && h('span', {}, Math.round(p) + '%'))); };
@@ -683,7 +697,7 @@ function surface(name) {
 function card(v, cx) {
   const edge = { TOP: 'borderTop', BOTTOM: 'borderBottom', START: 'borderInlineStart', END: 'borderInlineEnd' }[v.decorativeBarPosition];
   const style = { ...surface(v.style || 'NONE'), padding: SPACE[v.padding], borderRadius: RADIUS[v.shape || 'SQUARED'],
-    border: v.showBorder === false ? 'none' : null, height: HEIGHT[v.height], overflow: HEIGHT[v.height] && 'auto' };
+    border: v.showBorder === false ? 'none' : null, borderWidth: v.showBorder === false ? null : THICK[v.borderWeight], height: HEIGHT[v.height], overflow: HEIGHT[v.height] && 'auto' };
   if (edge) style[edge] = '5px solid ' + (color(v.decorativeBarColor) || 'var(--accent)');
   const e = h('div', { class: 'card-l' + (v.link ? ' click' : '') + (v.showShadow ? ' shadow' : ''), style }, kids(v.contents, cx));
   if (v.link) { const a = anchor(v.link, cx, text(v.link.label) || 'Open'); a.classList.add('cover'); e.append(a); }
@@ -910,12 +924,13 @@ function sidebar(v, cx) {
 }
 function form(v, cx, steps, ...body) {
   const bar = v.titleBar ? render(v.titleBar, cx) : v.label && h('h1', {}, text(v.label));
-  if (!bar?.classList?.contains('sidebar-header')) return h('div', { class: 'form' }, bar, steps, body);
+  const set = [bar && v.isTitleBarFixed && 'fix-title', bar && v.showTitleBarDivider && 'title-line', v.isButtonFooterFixed && 'fix-buttons', v.showButtonDivider === false && 'no-button-line'].filter(Boolean).join(' ');
+  if (!bar?.classList?.contains('sidebar-header')) return h('div', { class: 'form ' + set }, bar, steps, body);
   const vertical = steps && ['DOT_VERTICAL', 'CHEVRON_VERTICAL', 'LINE_VERTICAL'].includes(v.style || 'DOT_VERTICAL');
   if (vertical) bar.insertBefore(steps, bar.querySelector(':scope > .sidebar-extra'));
   const width = { NARROW_PLUS: '200px', MEDIUM_PLUS: '300px' }[v.titleBar.width] || '240px';
   return h('div', { class: 'sidebar-form', style: { '--sidebar-width': width } }, bar,
-    h('div', { class: 'form' }, !vertical && steps, body));
+    h('div', { class: 'form ' + set }, !vertical && steps, body));
 }
 
 const C = {
@@ -929,8 +944,8 @@ const C = {
   columnsLayout: columns,
   columnLayout: (v, cx) => h('div', { class: 'col', style: width(v.width) }, kids(v.contents, cx)),
   sectionLayout: section,
-  boxLayout: (v, cx) => h(v.isCollapsible ? 'details' : 'section', { class: 'box', open: v.isCollapsible && !v.isInitiallyCollapsed, style: { borderRadius: RADIUS[v.shape] } },
-    v.label && h(v.isCollapsible ? 'summary' : 'h2', { style: surface(v.style || 'STANDARD') }, text(v.label)),
+  boxLayout: (v, cx) => h(v.isCollapsible ? 'details' : 'section', { class: 'box', open: v.isCollapsible && !v.isInitiallyCollapsed, style: { borderRadius: RADIUS[v.shape], borderWidth: THICK[v.borderWeight] } },
+    v.label && h(v.isCollapsible ? 'summary' : 'h2', { style: { ...surface(v.style || 'STANDARD'), fontWeight: WEIGHT[v.labelFontWeight] } }, text(v.label)),
     h('div', { style: { padding: SPACE[v.padding] } }, kids(v.contents, cx))),
   cardLayout: card,
   cardGroupLayout: (v, cx) => h('div', { class: 'cards card-group', style: { gap: GAP[v.spacing], '--card-width': { NARROW: '160px', MEDIUM: '230px', WIDE: '320px' }[v.cardWidth] } }, kids(v.cards, cx)),

@@ -511,6 +511,44 @@ with sync_playwright() as p:
     expect(history.locator("strong")).to_have_text(["Visit 1","Visit 2","Visit 3"])
     history.evaluate("el => el.remove()")
     done("event pages merge by time and preserve search and order")
+    adm.evaluate("""async () => {
+      const {runScreen} = await import('/suite/static/render.js');
+      const {api} = await import('/suite/static/core.js');
+      const el = document.createElement('div');
+      el.id = 'settings-test';
+      document.body.append(el);
+      const expression = `a!localVariables(local!n: 0, local!code: "x", a!formLayout(
+        titleBar: "Order", isTitleBarFixed: true, isButtonFooterFixed: true,
+        contents: {
+          a!textField(label: "Code", helpTooltip: "Printed on the box", value: local!code, saveInto: local!code),
+          a!textField(label: "Saved", readOnly: true, value: "Times " & local!n),
+          a!sectionLayout(label: "Parts", labelSize: "SMALL", labelHeadingTag: "H4", divider: "ABOVE", isCollapsible: true, isInitiallyCollapsed: true,
+            contents: a!textField(label: "Part", readOnly: true, value: "Lid"),
+            validations: a!validationMessage(message: "Add a part first", validateAfter: "SUBMIT"))
+        },
+        buttons: a!buttonLayout(primaryButtons: {
+          a!buttonWidget(label: "Count", confirmMessage: "Count it?", confirmButtonLabel: "Do it", cancelButtonLabel: "Leave it", value: local!n + 1, saveInto: local!n),
+          a!buttonWidget(label: "Check", validate: true, saveInto: a!save(local!n, 9))
+        })))`;
+      runScreen(el, await api('POST', 'screen', {kind: 'preview', expression}), {});
+    }""")
+    form = adm.locator("#settings-test")
+    help_icon = form.get_by_role("button", name="Help", exact=True)
+    expect(form.get_by_role("tooltip")).to_be_hidden()
+    help_icon.focus(); expect(form.get_by_role("tooltip")).to_have_text("Printed on the box")
+    adm.keyboard.press("Escape"); expect(form.get_by_role("tooltip")).to_be_hidden()
+    ask = adm.get_by_role("dialog", name="Confirm")
+    form.get_by_role("button", name="Count").click(); ask.get_by_role("button", name="Leave it").click(); expect(ask).to_have_count(0)
+    expect(form.get_by_text("Times 0")).to_be_visible()
+    form.get_by_role("button", name="Count").click(); ask.get_by_role("button", name="Do it").click()
+    expect(form.get_by_text("Times 1")).to_be_visible()
+    done("a button asks with its own words, and a help icon explains a field")
+    expect(form.get_by_text("Add a part first")).to_have_count(0)
+    form.get_by_role("button", name="Check").click()
+    expect(form.get_by_text("Add a part first")).to_be_visible()
+    expect(form.get_by_text("Times 1")).to_be_visible()
+    done("a folded section opens to show why the form can't go on")
+    form.evaluate("el => el.remove()")
     # Use the real event queue with a held response, including a repeatable submit.
     adm.evaluate("""async () => {
       const {runScreen} = await import('/suite/static/render.js');

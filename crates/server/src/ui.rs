@@ -1203,7 +1203,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         // validate: false (for example Cancel) takes precedence over the group.
         let button = matches!(kind(&c).as_str(), "buttonWidget" | "submitLink");
         let group = if button { c.field("validationGroup").map(|g| g.to_text()).unwrap_or_default().trim().to_string() } else { String::new() };
-        let check = (button || submit) && c.field("validate").filter(|v| !v.is_null()).map_or(submit || !group.is_empty(), Value::truthy);
+        let check = (button || submit) && !(kind(&c) == "submitLink" && on(&c, "skipValidation")) && c.field("validate").filter(|v| !v.is_null()).map_or(submit || !group.is_empty(), Value::truthy);
         if check { let mut p = vec![]; problems(&tree, &group, &ev["componentValidations"], &mut p); if !p.is_empty() { return Ok(json!({ "problems": p })) } }
         // A record action may start another process inside saveInto, before the
         // start form itself submits. Serialize the comparison with that write.
