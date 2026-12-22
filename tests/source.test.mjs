@@ -175,3 +175,42 @@ test('editing a computed value preserves the record grid and other arguments', (
   const expression = "upper(fv!row[recordType!Job.relationships.team.relationships.site.fields.code])";
   assert.equal(S.setArgs(src, col.span, { value: expression }), src.replace('"x"', expression));
 });
+
+test('keep the selected call through edits before it and inside it', () => {
+  const src = '{a!textField(label:"First"),a!textField(label:"Second")}';
+  const span = at(src, 'a!textField(label:"Second"');
+  for (const next of [src.replace('First', '🍐'), src.replace('Second', 'New name'), S.format(src, 25)]) {
+    const s = S.follow(src, next, span);
+    assert.equal(next.slice(...s).replace(/\s/g, ''), next.includes('Second') ? 'a!textField(label:"Second")' : 'a!textField(label:"Newname")');
+  }
+  assert.equal(S.follow(src, '{}', span), null);
+});
+
+test('cut prefers the next sibling and falls back to the previous one', () => {
+  const src = '{a!textField(),a!paragraphField(),a!integerField()}';
+  for (const [i, name] of ['paragraphField', 'integerField', 'paragraphField'].entries()) {
+    const { s, e } = S.components(src)[i], next = S.remove(src, [s, e]);
+    assert.equal(S.callName(next, [S.neighbor(src, [s, e])]), name);
+  }
+});
+
+test('comment whole lines, leaving blank lines and the next line alone', () => {
+  const src = '\n  first\n\n  second  \nthird';
+  const span = S.selectedLines(src, 4, src.indexOf('third'));
+  const lines = src.slice(...span), out = S.toggleComments(lines);
+  assert.equal(out, '  /* first */\n\n  /* second   */');
+  assert.equal(S.toggleComments(out), lines);
+  assert.deepEqual(S.selectedLines(src, 0, 0), [0, 0]);
+  assert.equal(S.toggleComments('  /* one,\n  two */'), '  one,\n  two');
+  assert.equal(S.toggleComments('x /* nested */'), null);
+  assert.equal(S.toggleComments('/* a */ + /* b */'), null);
+});
+
+test('dragging never mistakes a label for the moving component', () => {
+  const src = '{a!textField(label:"a!papillonMoving()"),a!integerField(),a!paragraphField()}';
+  const [, from, to] = S.components(src);
+  const moved = S.relocate(src, [from.s, from.e], [to.s, to.e], 'after');
+  assert.deepEqual(S.components(moved.src).map(x => x.name), ['textField', 'paragraphField', 'integerField']);
+  assert.equal(moved.src.slice(moved.at, moved.at + 16), 'a!integerField()');
+  assert.ok(moved.src.includes('label:"a!papillonMoving()"'));
+});

@@ -538,3 +538,47 @@ button[aria-disabled=true] { opacity: .65; cursor: progress; }
 .head > h1, .news .entry, .grid-head > h3 { overflow-wrap: anywhere; }
 .head > select, .guidance .row > select.slim { min-width: 0; max-width: 100%; }
 .record-views [role=tab] { max-width: 100%; flex-shrink: 0; white-space: normal; overflow-wrap: anywhere; }
+
+.editor .hl-k.matched { background: #d4edfb; color: #17385b; outline: 1px solid #4682ab; }
+.editor .hl-k.unmatched { background: #ffe3de; color: #8f2013; }
+
+/* Print the open view and the rows on the current page, including those below a scroll bar. */
+.print-value { display: none; }
+@media print {
+  @page { margin: 14mm; }
+  :root, body, #app, .site-root .site, .site-body, .site-body > main, main {
+    display: block !important;
+    min-height: 0 !important;
+    height: auto !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+  }
+  .top, .site-bar, nav, #toasts, .ctx, .pop, [role=menu], [role=tablist],
+  button, .btn, .buttons, .btn-row, .pager, .user-filters, [role=search],
+  .char-count, .screen input[type=file], .screen input[type=password],
+  main > details:not([open]), .site-body .screen.busy::before { display: none !important; }
+  .screen, .screen .chart { container-type: normal; }
+  .screen :is(.cols, .sbs, .cards, .field.side, .grid-head), .head { display: block; }
+  .screen :is(.col, .sbs > *, .box, .card-l, .scroll, .field, .ctl, .form, .pad) {
+    height: auto !important;
+    max-height: none !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    overflow: visible !important;
+    box-shadow: none;
+  }
+  .screen .fixed-header, .screen .form.fix-title > :first-child, .screen .grid-fixed > .table > thead { position: static; }
+  main, .screen, .screen .table :is(th, td) { overflow-wrap: anywhere; color: black !important; }
+  .head > h1, .screen :is(h1, h2, h3, .lbl, .section-title) { color: black !important; break-after: avoid; }
+  .screen :is(pre, .pre, .ro), .screen .print-value { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .screen .print-value { display: inline; }
+  .screen :is(input, textarea, select):has(+ .print-value) { display: none !important; }
+  .screen img, .screen svg { max-width: 100% !important; }
+  .screen .chart, .event-history > li, tr { break-inside: avoid; page-break-inside: avoid; }
+  .screen .table { width: 100%; table-layout: fixed; font-size: 10pt; }
+  .screen .table thead { display: table-header-group; }
+  .screen .table :is(th, td) { width: auto !important; padding: 4pt !important; white-space: normal; }
+  .screen .table th[data-heading]::before { content: attr(data-heading); }
+}

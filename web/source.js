@@ -90,7 +90,9 @@ export const copy = dedent;
 export function relocate(src, from, to, how, into) {
   if (to[0] >= from[0] && to[1] <= from[1]) return null;
   // A marker holds the old place while the code goes to the new one
-  const code = dedent(src, from), mark = 'a!papillonMoving()', cut = splice(src, from[0], from[1], mark), by = mark.length - (from[1] - from[0]);
+  let mark = 'a!papillonMoving()';
+  while (src.includes(mark)) mark = mark.replace('()', '_()');
+  const code = dedent(src, from), cut = splice(src, from[0], from[1], mark), by = mark.length - (from[1] - from[0]);
   const t = [to[0] > from[0] ? to[0] + by : to[0], to[1] > from[0] ? to[1] + by : to[1]];
   const r = how === 'in' ? insertInto(cut, t, into, code) : insertBeside(cut, t, code, how !== 'before'); if (!r) return null;
   const m = r.src.indexOf(mark), out = remove(r.src, [m, m + mark.length]);
@@ -366,4 +368,45 @@ export function relatedOptions(data, path = []) {
   }));
   const more = path.length < 6 ? (data.relationships || []).filter(r => r.uuid).map(r => [...path, r]) : [];
   return { fields, more };
+}
+
+/** Follow a selection across an expression edit or a variable rename. */
+export function follow(src, next, span) {
+  if (!span || !next) return null;
+  const [s, e] = span, name = callName(src, span), all = components(next);
+  const shifted = s + next.length - src.length;
+  const at = shifted >= 0 && src.slice(s) === next.slice(shifted) ? shifted : s;
+  let c = all.find(x => x.s === at && x.name === name);
+  if (!c) {
+    const same = all.filter(x => x.name === name), old = components(src).filter(x => x.name === name);
+    if (old.length === same.length) c = same[old.findIndex(x => x.s === s)];
+    else c = all.find(x => next.slice(x.s, x.e) === src.slice(s, e));
+  }
+  return c ? [c.s, c.e] : null;
+}
+
+/** After removal the next item slides into this position. Otherwise select the previous one. */
+export function neighbor(src, span) {
+  const p = place(src, span);
+  if (p?.g.ch !== '{') return;
+  return p.g.items[p.k + 1] ? span[0] : p.g.items[p.k - 1]?.s;
+}
+
+/** Whole lines touched by a selection. Ending at column one excludes that line. */
+export function selectedLines(src, start, end) {
+  const a = src.slice(0, start).lastIndexOf('\n') + 1;
+  const last = end > start && src[end - 1] === '\n' ? end - 1 : end;
+  const newline = src.indexOf('\n', last);
+  return [a, newline < 0 ? src.length : newline];
+}
+
+/** Block comments cannot nest. Keep indentation and blank lines on a round trip. */
+export function toggleComments(lines) {
+  const rows = lines.split('\n'), comment = /^([ \t]*)\/\* ?(.*?) ?\*\/(\s*)$/;
+  const whole = row => comment.test(row) && row.indexOf('*/') === row.lastIndexOf('*/');
+  if (rows.every(row => !row.trim() || whole(row))) return rows.map(row => row.replace(comment, '$1$2$3')).join('\n');
+  const block = /^([ \t]*)\/\* ?([\s\S]*?) ?\*\/([ \t]*)$/;
+  if (block.test(lines) && lines.indexOf('*/') === lines.lastIndexOf('*/')) return lines.replace(block, '$1$2$3');
+  if (lines.includes('*/')) return null;
+  return rows.map(row => row.trim() ? row.replace(/^([ \t]*)(.*)$/, '$1/* $2 */') : row).join('\n');
 }
