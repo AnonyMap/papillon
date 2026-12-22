@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct Model { pub cleanup: Option<Cleanup>, pub alerts: Vec<Assignee>, pub uuid: String, pub name: String, pub description: String, pub process_name: String, pub pvs: Vec<Pv>, pub nodes: Vec<Node>, pub start_form: Option<Form>, pub lanes: Vec<Lane> }
+pub struct Model { pub cleanup: Option<Cleanup>, pub alerts: Vec<Assignee>, pub uuid: String, pub name: String, pub description: String, pub process_name: String, pub pvs: Vec<Pv>, pub nodes: Vec<Node>, pub start_form: Option<Form>, pub lanes: Vec<Lane>,
+    /// As on a step: Appian's code, or nothing for normal
+    pub priority: Option<i64> }
 /// A swim lane: a band across the model, top to bottom in order. With `assign` on, tasks in it go to its assignees.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -105,6 +107,7 @@ pub struct Node {
 }
 pub const NORMAL: i64 = 1;
 /// Papillon takes the codes in the order Appian lists the priorities: high, normal, low. New models carry 1.
+fn priority(n: X) -> Option<i64> { n.child("priority").and_then(|p| p.attr("id")).and_then(|v| v.parse().ok()).filter(|p| *p != NORMAL) }
 pub fn priority_name(p: i64) -> &'static str { match p { 0 => "High", 2 => "Low", _ => "Normal" } }
 impl Node {
     /// Any ordinary step can wait before it starts. In events the timer is what they wait for.
@@ -249,7 +252,7 @@ fn node(n: X) -> Node {
     o.own_assignees = n.txt("overrideLaneAssignment") == "true";
     o.reentry = if n.txt("on-create-ignore-if-active").trim() == "true" { "keep" } else if n.txt("on-create-delete-previous-active").trim() == "true" { "replace" } else { "" }.into();
     o.refresh = n.txt("refreshDefaultValues").trim() == "true";
-    o.priority = n.child("priority").and_then(|p| p.attr("id")).and_then(|v| v.parse().ok()).filter(|p| *p != NORMAL);
+    o.priority = priority(n);
     if let Some(d) = n.child("deadline").filter(|d| d.txt("enabled") == "true") {
         o.deadline = Some(if d.txt("type") == "1" { Deadline { absolute: d.txt("aex"), ..Default::default() } } else { Deadline { amount: d.txt("rex"), unit: match d.txt("units").as_str() { "1" => "hours", "2" => "days", _ => "minutes" }.into(), absolute: String::new() } });
     }
@@ -287,6 +290,7 @@ pub fn parse(xml: &str) -> Result<Model> {
         pvs: pm.child("pvs").map(|p| p.kids("pv")).unwrap_or_default().iter().map(|p| { let ty = type_name(p.child("value")); let v = p.child("value").map_or(Value::Null, |v| if ty.ends_with("?list") { Value::list(v.children().filter(|c| c.is_element()).map(|e| scalar(&ty, e)).collect()) } else { scalar(&ty, v) }); Pv { name: p.attr("name").unwrap_or_default(), ty, parameter: p.txt("parameter") == "true", required: p.txt("required") == "true", hidden: p.txt("hidden") == "true", value: v.to_json() } }).collect(),
         nodes: pm.child("nodes").map(|n| n.kids("node")).unwrap_or_default().into_iter().map(node).collect(),
         start_form: form(pm.child("form-map")),
+        priority: priority(pm),
         lanes: pm.child("lanes").map(|l| l.kids("lane")).unwrap_or_default().iter().map(|l| Lane {
             label: l.txt("laneLabel"), size: l.txt("dimension").trim().parse().unwrap_or(200), color: l.txt("color"), assign: l.txt("isLaneAssignment") == "true", assignees: assignees_of(l.child("assignments")),
         }).collect(),
@@ -503,6 +507,10 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
     if m.nodes.iter().any(|n| !ids.insert(n.id)) { bail!("Two steps have the same id") }
     let local = |x: Option<X>, v: &str, e: &mut Edits| if let Some(x) = x { if localized(Some(x)) != v { let pair = x.child("string-map").and_then(|s| { let p = s.kids("pair"); p.iter().find(|p| !p.txt("value").trim().is_empty()).or(p.first()).copied() }).and_then(|p| p.child("value")); match pair { Some(p) => e.text(p, v), None => e.content(x, loc(v)) } } };
     if let Some(meta) = pm.child("meta") { local(meta.child("name"), &m.name, &mut e); local(meta.child("desc"), &m.description, &mut e); local(meta.child("process-name"), &m.process_name, &mut e); }
+    if m.priority != old.priority {
+        let tag = format!("<priority id=\"{}\"/>", m.priority.unwrap_or(NORMAL));
+        if let Some(c) = pm.child("priority") { e.replace(c, tag) } else if let Some(c) = pm.child("form-map") { e.insert(c.range().start, tag) }
+    }
     if let Some(p) = pm.child("pvs") {
         if !same(&m.pvs, &old.pvs) {
             let body: String = m.pvs.iter().map(|v| match old.pvs.iter().position(|o| same(o, v)) { Some(i) => xml[p.kids("pv")[i].range()].to_string(), None => { let val = plain(&v.value); format!("<pv name=\"{}\">{}<parameter>{}</parameter><required>{}</required><hidden>{}</hidden></pv>", esc_attr(&v.name), if val.is_empty() { format!("<a:value {} xsi:nil=\"true\"/>", xtype(&v.ty)) } else { format!("<a:value xmlns=\"\" {}>{val}</a:value>", xtype(&v.ty)) }, v.parameter, v.required, v.hidden) } }).map(|s| format!("\n        {s}")).collect();

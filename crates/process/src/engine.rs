@@ -94,7 +94,7 @@ pub trait ProcHost: Host + RecordCheck {
     fn checkpoint(&self, _s: &State, _pvs: &Fields) {}
 }
 
-pub struct Engine<'a> { pub model: &'a Model, pub host: &'a dyn ProcHost, pub pid: i64, pub initiator: String, pub started: NaiveDateTime }
+pub struct Engine<'a> { pub model: &'a Model, pub host: &'a dyn ProcHost, pub pid: i64, pub initiator: String, pub started: NaiveDateTime, /** What this process is called. The model's name until that is worked out */ pub name: String }
 pub const VISIT_LIMIT: usize = 500;
 const MAX_STEPS: usize = 10_000;
 
@@ -146,7 +146,7 @@ impl<'a> Engine<'a> {
     pub fn env(&self, pvs: &Fields, t: Option<&Token>) -> Env {
         let e = Env::root();
         for (k, v) in pvs { e.set("pv", k, v.clone()); }
-        for (k, v) in vec![("id", Value::Int(self.pid)), ("initiator", Value::obj("user", &self.initiator)), ("name", Value::text(&self.model.name)), ("starttime", Value::DateTime(self.started)), ("priority", Value::text("Normal"))] { e.set("pp", k, v); }
+        for (k, v) in vec![("id", Value::Int(self.pid)), ("initiator", Value::obj("user", &self.initiator)), ("name", Value::text(if self.name.is_empty() { &self.model.name } else { &self.name })), ("starttime", Value::DateTime(self.started)), ("priority", Value::text(crate::model::priority_name(self.model.priority.unwrap_or(crate::model::NORMAL))))] { e.set("pp", k, v); }
         for (k, v) in vec![("id", Value::text(&self.model.uuid)), ("uuid", Value::text(&self.model.uuid)), ("name", Value::text(&self.model.name)), ("description", Value::text(&self.model.description)), ("creator", Value::obj("user", &self.initiator))] { e.set("pm", k, v); }
         if let Some(t) = t {
             e.set("tp", "id", Value::Int(t.id));
@@ -170,7 +170,7 @@ impl<'a> Engine<'a> {
         // otherwise whoever can edit the other model would act with this designer's rights
         if !n.run_as_designer || n.kind == "internal.38" || n.kind.contains("start-process") || n.kind.contains("complete-task") { return run(self) }
         let actor = self.host.designer()?;
-        run(&Engine { host: &*actor, model: self.model, pid: self.pid, initiator: self.initiator.clone(), started: self.started })
+        run(&Engine { host: &*actor, model: self.model, pid: self.pid, initiator: self.initiator.clone(), started: self.started, name: self.name.clone() })
     }
     /// Runs every step that can run now. Stops when all tokens wait or the process ends.
     pub fn run(&self, s: &mut State, pvs: &mut Fields) -> Flow {

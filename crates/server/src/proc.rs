@@ -51,9 +51,10 @@ fn start_at(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>, entr
     let id: i64 = h.c.borrow_mut().query_one("insert into pp_process(model,model_version,name,status,pvs,state,initiator,parent,parent_token,portal_screen,type_versions) values ($1,$2,$3,'active','{}','{}',$4,$5,$6,case when $7::bigint=0 then $8::text else (select portal_screen from pp_process where id=$7) end,$9) returning id", &[&o.uuid, &o.version, &o.name, &initiator, &parent.map(|p| p.0), &parent.map(|p| p.1), &h.pid.get(), &*h.portal_screen.borrow(), &versions])?.get(0);
     let outer = h.pid.replace(id);
     let _waits = h.nested(outer);
-    let e = Engine { model: &m, host: h, pid: id, initiator, started: chrono::Utc::now().naive_utc() };
+    let mut e = Engine { model: &m, host: h, pid: id, initiator, started: chrono::Utc::now().naive_utc(), name: String::new() };
     let name = if m.process_name.is_empty() { o.name.clone() } else if m.process_name.trim_start().starts_with('=') { Ctx::new(h).run(&m.process_name, &e.env(&pvs, None)).map(|v| v.to_text()).unwrap_or_else(|_| o.name.clone()) } else { m.process_name.clone() };
-    h.c.borrow_mut().execute("update pp_process set name=$2 where id=$1", &[&id, &name.chars().take(500).collect::<String>()])?;
+    e.name = name.chars().take(500).collect();
+    h.c.borrow_mut().execute("update pp_process set name=$2 where id=$1", &[&id, &e.name])?;
     let mut s = match entry {
         Entry::Timer(node) => e.event_entry(node),
         Entry::Message(node, ac) => {
@@ -119,7 +120,7 @@ fn match_message(h: &PHost, model: &str, key: &str, body: &Value, sent: Option<&
     if serde_json::to_vec(&body)?.len() > 65536 { bail!("A message is limited to 64 KiB") }
     let inputs: Fields = [("Body".into(), Value::from_json(&body)), ("Correlation".into(), Value::text(key)),
         ("Sender".into(), Value::obj("user", &h.user.username))].into_iter().collect();
-    let candidates = h.c.borrow_mut().query("select p.id,p.model_version,p.initiator,p.started_at,p.pvs,p.type_versions,t
+    let candidates = h.c.borrow_mut().query("select p.id,p.model_version,p.initiator,p.started_at,p.pvs,p.type_versions,t,p.name
         from pp_process p cross join lateral jsonb_array_elements(p.state->'tokens') t
         where p.model=$1 and p.status='active' and ($2 or lower(p.initiator)=lower($3))
           and t->>'state'='message' and t->>'correlation'=$4 and ($5::text is null or p.started_at <= $5::text::timestamptz)
@@ -136,7 +137,7 @@ fn match_message(h: &PHost, model: &str, key: &str, body: &Value, sent: Option<&
         if !n.message_filter.trim().is_empty() {
             let scoped = with_types(&taker(), &r.get(5))?;
             scoped.pid.set(pid);
-            let e = Engine { model: &m, host: &scoped, pid, initiator: r.get(2), started: r.get::<_, chrono::DateTime<chrono::Utc>>(3).naive_utc() };
+            let e = Engine { model: &m, host: &scoped, pid, initiator: r.get(2), started: r.get::<_, chrono::DateTime<chrono::Utc>>(3).naive_utc(), name: r.get(7) };
             let env = e.env(&fields(&r.get(4)), Some(&t));
             for (k, v) in &inputs { env.set("ac", k, v.clone()) }
             // A listener whose filter fails just doesn't match: it mustn't stop the message reaching the others
@@ -211,7 +212,7 @@ pub(crate) fn lock_tree(h: &PHost, id: i64) -> Result<()> {
 /// Locks a process, lets `act` move it, runs it on, and passes results to a waiting parent.
 fn resume(h: &PHost, id: i64, act: &dyn Fn(&Engine, &mut State, &mut Fields) -> Result<bool>) -> Result<bool> {
     lock_tree(h, id)?;
-    let r = h.c.borrow_mut().query_opt("select model,model_version,state,pvs,initiator,parent,parent_token,status,started_at,type_versions from pp_process where id=$1 for update", &[&id])?;
+    let r = h.c.borrow_mut().query_opt("select model,model_version,state,pvs,initiator,parent,parent_token,status,started_at,type_versions,name from pp_process where id=$1 for update", &[&id])?;
     let Some(r) = r else { return Ok(false) };
     if matches!(r.get::<_, String>(7).as_str(), "completed" | "cancelled") { return Ok(false) }
     let scoped = with_types(h, &r.get(9))?;
@@ -222,7 +223,7 @@ fn resume(h: &PHost, id: i64, act: &dyn Fn(&Engine, &mut State, &mut Fields) -> 
     let mut pvs = fields(&r.get(3));
     let outer = h.pid.replace(id);
     let waits = h.nested(outer);
-    let e = Engine { model: &m, host: h, pid: id, initiator: r.get(4), started: r.get::<_, chrono::DateTime<chrono::Utc>>(8).naive_utc() };
+    let e = Engine { model: &m, host: h, pid: id, initiator: r.get(4), started: r.get::<_, chrono::DateTime<chrono::Utc>>(8).naive_utc(), name: r.get(10) };
     if !act(&e, &mut s, &mut pvs)? { h.pid.set(outer); return Ok(false) }
     let f = e.run(&mut s, &mut pvs);
     persist(h, &e, &mut s, &pvs, f)?;
@@ -290,7 +291,7 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     crate::store::audit(&mut **c, &h.user.username, "process-upgrade", &id.to_string(), &format!("Version {version} to {target}"))
 }
 
-pub struct Task { pub priority: i32, pub instance: Option<J>, pub types: J, pub version: i32, pub shared: bool, pub can_return: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
+pub struct Task { pub process_name: String, pub started: chrono::NaiveDateTime, pub priority: i32, pub instance: Option<J>, pub types: J, pub version: i32, pub shared: bool, pub can_return: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
 impl Task {
     pub fn can_reassign(&self, user: &User) -> bool {
         (!self.shared || user.admin()) && self.model.nodes.iter().any(|n| n.id == self.node && !n.disable_reassignment)
@@ -312,11 +313,11 @@ fn task_with(h: &PHost, id: i64, lock: bool) -> Result<Task> {
     let r = h.c.borrow_mut().query_opt("select t.process,t.token,t.node,t.name,t.inputs,t.status,p.model,p.model_version,p.pvs,p.initiator,
         (select count(*)>1 or coalesce(bool_or(kind='group'),false) from pp_task_assignee where task=t.id),
         cardinality(t.return_groups)>0,p.type_versions,
-        (select tok from jsonb_array_elements(p.state->'tokens') tok where tok->>'id'=t.token::text and tok->'instance' <> 'null'::jsonb),t.priority
+        (select tok from jsonb_array_elements(p.state->'tokens') tok where tok->>'id'=t.token::text and tok->'instance' <> 'null'::jsonb),t.priority,p.name,p.started_at
         from pp_task t join pp_process p on p.id=t.process where t.id=$1 and (exists(select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($2)) or (a.kind='group' and a.id=any($3)))) or $4)", &[&id, &h.user.username, &groups, &h.user.admin()])?;
     let Some(r) = r else { bail!("This task doesn't exist or isn't assigned to you") };
     if !matches!(r.get::<_, String>(5).as_str(), "assigned" | "accepted") { return crate::http::deny(409, "This task is already finished") }
-    Ok(Task { priority: r.get(14), instance: r.get(13), types: r.get(12), version: r.get(7), shared: r.get(10), can_return: r.get(11), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
+    Ok(Task { process_name: r.get(15), started: r.get::<_, chrono::DateTime<chrono::Utc>>(16).naive_utc(), priority: r.get(14), instance: r.get(13), types: r.get(12), version: r.get(7), shared: r.get(10), can_return: r.get(11), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
 }
 pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
     use crate::http::deny;

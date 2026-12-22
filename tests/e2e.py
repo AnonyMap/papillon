@@ -4134,7 +4134,7 @@ def main():
         eq("starting values "+("follow the process" if fresh else "stay as they were"),find(s_.ui,labelled("Note"))["value"],want)
         s_.send("Note","typed"); eq("and typing stays",(s_.send("Done")[0],sql_one(f"select pvs->>'note' from pp_process where model='{ask}'")),(200,"typed"))
     votes = model("PRI Votes", [], [step(0,"core.0","Start",[1]),step(1,"internal.17","PRI Vote",[2],priority=0,
-        form={"expression":'a!formLayout(label:tp!priority,buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',"interface":None,"inputs":[]},
+        form={"expression":'a!formLayout(label:tp!priority,instructions:pp!name & "/" & pp!priority & "/" & (year(pp!starttime) > 2000) & "/" & pm!name,buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',"interface":None,"inputs":[]},
         multi={"kind":4,"expr":"3","after":"count","count":"2"},assignees=[{"kind":"user","value":"ben"}],
         escalations=[{"amounts":[["days","1"]],"reassign":[],"email":[],"message":"","priority":"low"}]),
         step(2,"internal.16","Count",[3]),step(3,"core.1","End",[])])
@@ -4143,6 +4143,7 @@ def main():
     eq("three high priority tasks",[t["priority"] for t in mine()],[0,0,0])
     passed_on = lambda: sql_one(f"select coalesce(state->'done'->>'2','0')||status from pp_process where model='{votes}'")
     first = Screen(ben,kind="task",id=mine()[0]["id"]); check("a form can show its priority","High" in first.text(),first.r)
+    check("and its process", "PRI Votes/Normal/" in first.text() and "/PRI Votes" in first.text(), first.r)
     eq("one vote isn't enough",(first.send("Done")[0],passed_on()),(200,"0active"))
     eq("two are, and the third stays open",(Screen(ben,kind="task",id=mine()[0]["id"]).send("Done")[0],passed_on(),len(mine())),(200,"1active",1))
     assert sql(f"update pp_job set run_at=now() where kind='escalation' and payload->>'process'=(select id::text from pp_process where model='{votes}')")

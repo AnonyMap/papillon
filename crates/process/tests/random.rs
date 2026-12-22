@@ -74,7 +74,7 @@ fn random_models_always_have_a_way_on() {
         let r = &mut (0x9E37_79B9_7F4A_7C15u64.wrapping_mul(case + 1) | 1);
         let m = model(r);
         let h = H { seed: RefCell::new(*r), ..Default::default() };
-        let e = Engine { model: &m, host: &h, pid: 1, initiator: "ana".into(), started: Default::default() };
+        let e = Engine { model: &m, host: &h, pid: 1, initiator: "ana".into(), started: Default::default(), name: String::new() };
         let mut p = Engine::initial_pvs(&m, &Fields::new()).unwrap();
         let mut s = e.start();
         let mut flow = e.run(&mut s, &mut p);

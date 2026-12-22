@@ -28,7 +28,7 @@ pub(super) fn failed_start(h: &PHost, p: &J) -> Result<()> {
     let model = o.model()?;
     let node = p["node"].as_i64().context("Missing start node")?;
     let e = Engine { model: &model, host: h, pid: 0, initiator: p["runAs"].as_str().unwrap_or_default().into(),
-        started: chrono::Utc::now().naive_utc() };
+        started: chrono::Utc::now().naive_utc(), name: String::new() };
     notify(h, &e, None, node, &Engine::initial_pvs(&model, &Fields::new())?)
 }
 

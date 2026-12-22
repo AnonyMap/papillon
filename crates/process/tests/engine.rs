@@ -28,7 +28,7 @@ fn go(m: &Model, h: &H, given: &[(&str, Value)]) -> (State, Fields, Flow) {
     let e = eng(m, h); let g = given.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
     let mut p = Engine::initial_pvs(m, &g).unwrap(); let mut s = e.start(); let f = e.run(&mut s, &mut p); (s, p, f)
 }
-fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, pid: 1, initiator: "ana".into(), started: Default::default() } }
+fn eng<'a>(m: &'a Model, h: &'a H) -> Engine<'a> { Engine { model: m, host: h, pid: 1, initiator: "ana".into(), started: Default::default(), name: String::new() } }
 
 #[test] fn xor_takes_one_path_and_scripts_save() {
     let mut x = n(1, "core.4", &[2, 3]); x.rules = vec![Rule { expr: "=pv!amount>100".into(), to: 2 }]; x.default_to = Some(3);
@@ -838,4 +838,21 @@ fn first_gateway_rule_keeps_the_empty_list_settings() {
     assert!(m.nodes.last().unwrap().refresh);
     m.nodes.last_mut().unwrap().reentry = "replace".into();
     assert_eq!(parse(&write(&xml, &m).unwrap()).unwrap().nodes.last().unwrap().reentry, "replace");
+}
+
+#[test]
+fn process_name_and_priority_reach_steps_and_exports() {
+    let (_, xml) = model::blank("Orders", "", "folder");
+    let mut m = model::parse(&xml).unwrap();
+    assert_eq!(m.priority, None);
+    m.priority = Some(0);
+    let edited = model::write(&xml, &m).unwrap();
+    assert!(edited.contains("<priority id=\"0\"/><form-map/>"), "{edited}");
+    let m = model::parse(&edited).unwrap();
+    let h = H::default();
+    let mut e = eng(&m, &h);
+    let shown = |e: &Engine| ["name", "priority"].map(|k| e.env(&Fields::new(), None).get("pp", k).unwrap().value.to_text());
+    assert_eq!(shown(&e), ["Orders", "High"]);
+    e.name = "Order 7".into();
+    assert_eq!(shown(&e), ["Order 7", "High"]);
 }

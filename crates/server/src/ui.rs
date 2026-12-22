@@ -87,6 +87,10 @@ fn screen(h: &PHost, ctx: &Ctx, src: &J) -> Result<Screen> {
             for (k, v) in &t.pvs { env.set("pv", k, v.clone()) }
             env.set("pp", "initiator", Value::obj("user", &t.initiator));
             env.set("pp", "id", Value::Int(t.process));
+            env.set("pp", "name", Value::text(&t.process_name));
+            env.set("pp", "starttime", Value::DateTime(t.started));
+            env.set("pp", "priority", Value::text(papillon_process::model::priority_name(t.model.priority.unwrap_or(papillon_process::model::NORMAL))));
+            env.set("pm", "name", Value::text(&t.model.name));
             env.set("tp", "id", Value::Int(t.id));
             env.set("tp", "name", Value::text(&t.name));
             env.set("tp", "priority", Value::text(papillon_process::model::priority_name(t.priority.into())));
