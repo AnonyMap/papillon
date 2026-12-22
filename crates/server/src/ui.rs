@@ -564,7 +564,7 @@ pub fn nav(h: &PHost, list: &J) -> Vec<J> {
 // Resolve history at display time. A component kept in screen state must never cache an
 // earlier viewer's history or bypass a later change to the record's access rules.
 /// Event records use the same row and field guards as a record grid.
-fn record_events(h: &PHost, sources: &Value, page: i64) -> Result<(J, bool)> {
+fn record_events(h: &PHost, sources: &Value, page: i64, size: usize) -> Result<(J, bool)> {
     struct Stream {
         source: Value,
         query: Fields,
@@ -599,7 +599,7 @@ fn record_events(h: &PHost, sources: &Value, page: i64) -> Result<(J, bool)> {
         streams.push(Stream { source, query: q, sort, start: 1, pending: Default::default() });
     }
     // Merge ordered streams. Ties keep source order, then the query's key order.
-    let mut skip = page * PAGE as i64;
+    let mut skip = page * size as i64;
     loop {
         let mut next = None;
         for (i, Stream { source, query, sort, start, pending }) in streams.iter_mut().enumerate() {
@@ -622,7 +622,7 @@ fn record_events(h: &PHost, sources: &Value, page: i64) -> Result<(J, bool)> {
             }
         }
         let Some((i, at)) = next else { return Ok((J::Array(events), false)) };
-        if events.len() == PAGE { return Ok((J::Array(events), true)) }
+        if events.len() == size { return Ok((J::Array(events), true)) }
         let Stream { source, pending, .. } = &mut streams[i];
         let (_, row) = pending.pop_front().unwrap();
         if skip > 0 { skip -= 1; continue }
@@ -646,16 +646,37 @@ fn record_events(h: &PHost, sources: &Value, page: i64) -> Result<(J, bool)> {
     }
 }
 
+// Older history expressions use batches of 100. Explicit pagingInfo still owns tracked-change paging.
+fn event_size(fields: &Fields) -> usize {
+    let default = if fields.contains_key("eventStyle") || fields.contains_key("previewListPageSize") { 10 } else { 100 };
+    fields.get("pageSize").and_then(Value::int).unwrap_or(default).clamp(1, 100) as usize
+}
+
+#[test]
+fn event_sizes_keep_old_batches_and_bound_explicit_requests() {
+    let mut fields = Fields::new();
+    assert_eq!(event_size(&fields), 100);
+    fields.insert("eventStyle".into(), Value::text("TIMELINE"));
+    assert_eq!(event_size(&fields), 10);
+    for (requested, expected) in [(0, 1), (4, 4), (300, 100)] {
+        fields.insert("pageSize".into(), Value::Int(requested));
+        assert_eq!(event_size(&fields), expected);
+    }
+}
+
 fn event_list(h: &PHost, fields: &Fields, page: i64) -> Result<J> {
     let mut out = J::Object(fields.iter()
-        .filter(|(k, _)| matches!(k.as_str(), "#t" | "#id" | "#span" | "label" | "labelPosition" | "instructions" | "marginAbove" | "marginBelow" | "showSearchBox" | "showReverseSortButton"))
+        .filter(|(k, _)| matches!(k.as_str(), "#t" | "#id" | "#span" | "label" | "labelPosition" | "instructions" | "marginAbove" | "marginBelow" | "showSearchBox" | "showReverseSortButton"
+            | "helpTooltip" | "accessibilityText" | "emptyListMessage" | "eventStyle" | "formatTimestamp" | "displayUser" | "displayUserColorScheme"
+            | "previewListPageSize" | "collapseDetailsByDefault"))
         .map(|(k, v)| Ok((k.clone(), view(h, v, false)?))).collect::<Result<_>>()?);
     out["events"] = json!([]);
     // A portal's visitors are anonymous: its service account never shows record history, which holds every field and the staff who changed it
     if h.reg.of("portal").iter().any(|p| p.data["serviceAccount"].as_str().is_some_and(|a| a.eq_ignore_ascii_case(&h.user.username))) { return Ok(out) }
+    let size = event_size(fields);
     if let Some(sources) = fields.get("eventData") {
         // One source this person can't read mustn't take the whole screen down
-        match h.step(|| record_events(h, sources, page).map_err(|e| papillon_expr::ExprError::new(format!("{e:#}")))) {
+        match h.step(|| record_events(h, sources, page, size).map_err(|e| papillon_expr::ExprError::new(format!("{e:#}")))) {
             Ok((events, more)) => { out["events"] = events; out["more"] = json!(more); }
             Err(_) => out["unavailable"] = json!(true),
         }
@@ -666,7 +687,9 @@ fn event_list(h: &PHost, fields: &Fields, page: i64) -> Result<J> {
     let Ok(table) = h.record_table(rt) else { return Ok(out) };
     let events = h.step(|| {
         let guards = h.guards()?;
-        table.history(&mut **h.c.borrow_mut(), id, &h.reg, &guards, fields, &h.reader(), page)
+        let mut options = fields.clone();
+        options.entry("pagingInfo".to_string()).or_insert_with(|| Value::map([("batchSize".into(), Value::Int(size as i64))].into()));
+        table.history(&mut **h.c.borrow_mut(), id, &h.reg, &guards, &options, &h.reader(), page)
     });
     match events {
         Ok((events, more)) if events.is_array() => { out["events"] = events; out["more"] = json!(more); }
@@ -699,6 +722,7 @@ fn action_item(h: &PHost, m: &Fields, out: &mut serde_json::Map<String, J>) -> R
         if shown && named { out.insert("label".into(), json!(ctx.run(s(&a, "title"), &env).map(|v| v.to_text()).unwrap_or_default())); }
     }
     if !shown { out.insert("showWhen".into(), J::Bool(false)); }
+    else if let Some(icon) = a["icon"].as_str() { out.insert("icon".into(), json!(icon)); }
     Ok(())
 }
 fn view(h: &PHost, v: &Value, interactive: bool) -> Result<J> {
@@ -716,6 +740,13 @@ fn view(h: &PHost, v: &Value, interactive: bool) -> Result<J> {
                     _ => view(h, item, interactive)?,
                 };
                 out.insert(k.clone(), field);
+            }
+            let description = if kind(v) == "signatureField" { "fileDescription" } else { "fileDescriptions" };
+            if matches!(kind(v).as_str(), "fileUploadField" | "signatureField") && m.contains_key(description) && h.portal_screen.borrow().is_none() {
+                let descriptions = m.get("value").map(Value::items).unwrap_or_default().into_iter().map(|d| {
+                    papillon_expr::Host::system(h, "document", &[d, Value::text("description")]).transpose().map(|v| v.unwrap_or(Value::Null).to_text())
+                }).collect::<Result<Vec<_>, _>>()?;
+                out.insert(description.into(), json!(descriptions));
             }
             if kind(v) == "recordLink" {
                 if let Some(page) = m.get("targetLocation").filter(|p| !p.is_empty() && !p.to_text().eq_ignore_ascii_case("SAME_PAGE")) {
@@ -867,7 +898,7 @@ fn picked(c: &Value, people: bool, v: &J) -> Result<Vec<(&'static str, Value)>> 
     Ok(out)
 }
 /// Reads a browser value as the component's type, refusing choices that weren't offered.
-fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> {
+fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J, pending: &mut J) -> Result<Value> {
     let k = kind(c);
     if k == "encryptedTextField" {
         if v.is_null() { return Ok(Value::Null) }
@@ -932,7 +963,8 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
     }
     let ty = match k.as_str() { "integerField" => "Integer", "floatingPointField" => "Decimal", "dateField" => "Date", "dateTimeField" => "DateTime", "toggleField" | "booleanCheckboxField" => "Boolean", "textField" | "paragraphField" | "barcodeField" => "Text", _ => "" };
     if !ty.is_empty() { let x = Value::from_json(v); return Ok(if x.is_empty() { Value::Null } else { x.cast(ty)? }) }
-    if k.contains("dropdownField") || k.contains("DropdownField") || k.starts_with("radioButtonField") || k.starts_with("checkboxField") || k == "cardChoiceField" {
+    if k == "cardChoiceField" { return card_selection(c, v) }
+    if k.contains("dropdownField") || k.contains("DropdownField") || k.starts_with("radioButtonField") || k.starts_with("checkboxField") {
         let n = c.field("choiceValues").or(c.field("data")).map(|v| v.items()).unwrap_or_default();
         let many = k.starts_with("checkbox") || k.starts_with("multiple");
         if c.field("choiceValue").is_some() && !v.is_null() {
@@ -949,7 +981,7 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
         let ix: Vec<i64> = match v { J::Array(a) => a.iter().filter_map(|x| x.as_i64()).collect(), J::Null => vec![], x => x.as_i64().into_iter().collect() };
         if k.ends_with("ByIndex") { let l = ix.into_iter().map(Value::Int).collect::<Vec<_>>(); return Ok(if many { Value::list(l) } else { l.into_iter().next().unwrap_or(Value::Null) }) }
         let mut l = vec![];
-        for i in ix { let x = n.get((i - 1).max(0) as usize).cloned().context("That isn't one of the choices")?; l.push(if k == "cardChoiceField" { x.field("id").cloned().unwrap_or(x) } else { x }) }
+        for i in ix { let x = n.get((i - 1).max(0) as usize).cloned().context("That isn't one of the choices")?; l.push(x) }
         return Ok(if many { if l.is_empty() { Value::Null } else { Value::list(l) } } else { l.into_iter().next().unwrap_or(Value::Null) });
     }
     if crate::pick::by_label(&k) { return crate::pick::chosen(h, ctx, env, c, v) }
@@ -988,7 +1020,13 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
         // fileNames names what this person just uploaded, never a document that was already here or filed
         let had: std::collections::HashSet<String> = c.field("value").map(Value::items).unwrap_or_default().into_iter().filter_map(|x| match x { Value::Obj(o) => Some(o.id.clone()), _ => None }).collect();
         let new: Vec<Value> = ids.iter().filter(|id| !had.contains(*id)).map(|id| Value::obj("document", id)).collect();
-        for (doc, name) in new.iter().zip(ctx.file_names(c, &new)?) {
+        // Keep descriptions private to the screen until a successful submit. Removal drops the draft.
+        let field = c.field("#id").context("Missing upload ID")?.to_text();
+        if let Some(drafts) = pending.get_mut(&field).and_then(J::as_object_mut) { drafts.retain(|id, _| ids.contains(id)); }
+        for (doc, (name, description)) in new.iter().zip(ctx.file_metadata(c, &new)?) {
+            if let (Value::Obj(o), Some(description)) = (doc, description) {
+                pending[&field][&o.id] = json!(description);
+            }
             if let (Value::Obj(o), Some(name)) = (doc, name) {
                 h.c.borrow_mut().execute("update pp_document set name=$2 where id=$1 and folder is null and lower(created_by)=lower($3) and portal_screen is not distinct from $4
                     and not exists(select 1 from pp_object where uuid=$1)", &[&o.id, &name, &h.user.username, &*h.portal_screen.borrow()])?;
@@ -999,6 +1037,37 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
     }
     if matches!(k.as_str(), "gridField" | "gridLayout") { return grid_selection(c, v) }
     Ok(c.field("value").cloned().unwrap_or(Value::Null))
+}
+
+// Match IDs again after re-evaluation. A newly sorted card must not inherit another card's click.
+fn card_selection(c: &Value, v: &J) -> Result<Value> {
+    let ids: Vec<_> = c.field("data").map(Value::items).unwrap_or_default().iter().filter_map(|x| x.field("id").cloned()).collect();
+    let max = c.field("maxSelections").and_then(Value::int).filter(|n| *n > 0);
+    let choices = match v { J::Null => &[][..], J::Array(a) => a.as_slice(), _ => std::slice::from_ref(v) };
+    if max.is_some_and(|n| choices.len() > n as usize) { bail!("Too many cards selected") }
+    let mut selected = vec![];
+    for choice in choices {
+        let key = if let Some(id) = choice.get("cardChoice") {
+            let value = Value::from_json(id);
+            ids.iter().find(|x| **x == value)
+        } else {
+            // Older screens send one-based positions.
+            choice.as_u64().and_then(|i| i.checked_sub(1)).and_then(|i| ids.get(i as usize))
+        }.context("That card is no longer available")?;
+        if selected.contains(key) { bail!("Choose each card only once") }
+        selected.push(key.clone());
+    }
+    Ok(if selected.is_empty() { Value::Null } else if max == Some(1) || !v.is_array() { selected.remove(0) } else { Value::list(selected) })
+}
+
+#[test]
+fn card_selection_checks_keys_count_and_legacy_positions() {
+    let field = Value::from_json(&json!({"data":[{"id":5},{"id":8}],"maxSelections":2}));
+    assert_eq!(card_selection(&field, &json!([{"cardChoice":8},{"cardChoice":5}])).unwrap().to_json(), json!([8,5]));
+    assert_eq!(card_selection(&field, &json!(2)).unwrap().to_json(), json!(8));
+    for bad in [json!(0), json!(-1), json!(3), json!({"cardChoice":1}), json!([1,1]), json!([1,2,1])] {
+        assert!(card_selection(&field, &bad).is_err());
+    }
 }
 
 fn grid_selection(c: &Value, v: &J) -> Result<Value> {
@@ -1177,6 +1246,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     // together so later events are validated against the same component tree.
     let resize = ev["refresh"] == true && ev["pageWidth"].as_u64().is_some_and(|w| w > 0 && Some(w) != src["pageWidth"].as_u64());
     if resize { src["pageWidth"] = ev["pageWidth"].clone() }
+    let mut pending = st.as_object_mut().and_then(|m| m.remove("#descriptions")).unwrap_or(J::Null);
     let mut ctx = Ctx::with_state(h, UiState::from_json(&st));
     ctx.page_width = src["pageWidth"].as_u64();
     // Validate edits against the tree the user saw. Only a queued refresh advances timers.
@@ -1218,6 +1288,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         if let Some(m) = st.as_object_mut() { m.remove("#revision"); }
         let changed = resize || state != st;
         if changed {
+            if !pending.is_null() { state["#descriptions"] = pending; }
             state["#revision"] = json!(revision + 1);
             h.c.borrow_mut().execute("update pp_ui set source=$2,state=$3 where id=$1", &[&id, &src, &state])?;
         }
@@ -1250,7 +1321,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         if kind(&c) == "recordActionItem" {
             h.c.borrow_mut().execute("update pp_ui set source=jsonb_set(source,'{#recordActionsOpened}',to_jsonb(least(coalesce((source->>'#recordActionsOpened')::int,0)+1,20))) where id=$1", &[&id])?;
         }
-        return Ok(json!({"start": opened, "recordAction": kind(&c) == "recordActionItem"}))
+        let banner = c.field("bannerMessage").map(Value::to_text);
+        return Ok(json!({"start": opened, "recordAction": kind(&c) == "recordActionItem", "bannerMessage": banner}))
     }
     let mut submit = false;
     let mut untouched = false;
@@ -1304,7 +1376,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         }
         if submit && once && spent { return crate::http::deny(409, SENT) }
         let browsed = papillon_expr::eval::browses(&kind(&c)).map(|(people, _)| picked(&c, people, &ev["value"])).transpose()?;
-        let v = if browsed.is_some() { Value::Null } else { incoming(h, &ctx, &scr.env, &c, &ev["value"])? };
+        let v = if browsed.is_some() { Value::Null } else { incoming(h, &ctx, &scr.env, &c, &ev["value"], &mut pending)? };
         let target;
         let which = match kind(&c).as_str() {
             "pluginField" => {
@@ -1342,6 +1414,21 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     if submit {
         // The submit button's own saves may change an upload's target or files: file against the form as it is now
         let (now, _) = show(h, &ctx, &scr)?;
+        if let Some(fields) = pending.as_object() {
+            for (id, drafts) in fields {
+                let Some(field) = find(&now, id) else { continue };
+                for doc in field.field("value").map(Value::items).unwrap_or_default() {
+                    let Value::Obj(o) = doc else { continue };
+                    if o.kind != "document" { continue }
+                    if let Some(description) = drafts[&o.id].as_str() {
+                        h.c.borrow_mut().execute("update pp_document set description=$2 where id=$1 and folder is null and version_of is null
+                            and created_by=$3 and portal_screen is not distinct from $4 and not exists(select 1 from pp_object where uuid=$1)",
+                            &[&o.id, &description, &h.user.username, &*h.portal_screen.borrow()])?;
+                    }
+                }
+            }
+            pending = J::Null;
+        }
         file_uploads(h, &uploads(&now), None)?;
         let mut next = None;
         if let Some(t) = &scr.task {
@@ -1385,6 +1472,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     let (_, j) = show(h, &ctx, &scr)?;
     let performance = ctx.finish_profile();
     let mut state = ctx.ui.borrow().to_json();
+    if !pending.is_null() { state["#descriptions"] = pending; }
     state["#revision"] = json!(revision + 1);
     h.c.borrow_mut().execute("update pp_ui set state=$2 where id=$1", &[&id, &state])?;
     let record = if src["kind"] == "record" { record_meta(h, &ctx, &src, &scr.env)? } else { J::Null };

@@ -328,7 +328,8 @@ fn positional(name: &str) -> &'static [&'static str] {
         "hierarchybrowserfieldcolumnsnode" => &["id", "label", "image", "link", "isSelectable", "isDrillable", "nextColumnCount", "showWhen"],
         "hierarchybrowserfieldtree" => &["label", "labelPosition", "instructions", "helpTooltip", "pathValue", "pathSaveInto", "nodeConfigs", "nextLevelValues"],
         "hierarchybrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "firstColumnValues", "nodeConfigs", "pathValue", "pathSaveInto", "nextColumnValues", "selectionValue", "selectionSaveInto"],
-        "eventhistorylist" | "eventhistorylistfield" => &["recordType", "identifier", "label", "labelPosition", "instructions", "showWhen", "recordIdentifier", "operations", "actors", "pagingInfo", "changedFields", "eventData"],
+        "eventhistorylistfield" => &["label", "labelPosition", "instructions", "helpTooltip", "emptyListMessage", "eventData", "eventStyle", "formatTimestamp", "displayUser", "displayUserColorScheme", "previewListPageSize", "pageSize", "showWhen", "refreshAlways", "refreshAfter", "refreshInterval", "refreshOnReferencedVarChange", "refreshOnVarChange", "userFilters", "eventFilters", "collapseDetailsByDefault", "showSearchBox", "showReverseSortButton"],
+        "eventhistorylist" => &["recordType", "identifier", "label", "labelPosition", "instructions", "showWhen", "recordIdentifier", "operations", "actors", "pagingInfo", "changedFields", "eventData"],
         "documentbrowserfieldcolumns" | "documentandfolderbrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "rootFolder", "navigationValue", "navigationSaveInto", "selectionValue", "selectionSaveInto", "showWhen", "readOnly", "height", "accessibilityText"],
         "folderbrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "rootFolder", "navigationValue", "navigationSaveInto", "selectionValue", "selectionSaveInto", "readOnly", "showWhen", "height", "accessibilityText"],
         "userbrowserfieldcolumns" | "userandgroupbrowserfieldcolumns" => &["label", "labelPosition", "instructions", "helpTooltip", "rootGroup", "pathValue", "pathSaveInto", "selectionValue", "selectionSaveInto", "readOnly", "height", "accessibilityText", "showWhen"],
@@ -340,7 +341,10 @@ fn positional(name: &str) -> &'static [&'static str] {
         "richtextitem" => &["text", "style", "size", "color", "link"],
         "columnslayout" => &["columns", "alignVertical", "showWhen", "marginBelow", "stackWhen", "showDividers", "spacing", "marginAbove"],
         "sidebysidelayout" => &["items", "alignVertical", "showWhen", "spacing", "marginBelow", "stackWhen", "marginAbove"],
-        "headercontentlayout" => &["header", "contents", "contentsWidth", "showWhen", "backgroundColor", "contentsPadding", "isHeaderFixed", "footer"],
+        "formlayout" => &["titleBar", "isTitleBarFixed", "showTitleBarDivider", "backgroundColor", "showWhen", "contents", "contentsWidth", "focusOnFirstInput", "buttons", "isButtonFooterFixed", "showButtonDivider", "validations", "validationGroup"],
+        "panelayout" => &["panes", "showWhen", "showPaneDividers", "focusOnFirstInput"],
+        "pane" => &["contents", "width", "backgroundColor", "showWhen", "padding", "accessibilityText", "focusOnFirstInput"],
+        "headercontentlayout" => &["header", "contents", "contentsWidth", "showWhen", "backgroundColor", "contentsPadding", "isHeaderFixed", "footer", "focusOnFirstInput"],
         "wizardlayout" => &["titleBar", "isTitleBarFixed", "showTitleBarDivider", "backgroundColor", "style", "showWhen", "steps", "contentsWidth", "showStepHeadings", "focusOnFirstInput", "primaryButtons", "secondaryButtons", "showButtonDivider", "isButtonFooterFixed"],
         "sidebartemplate" | "headertemplatesidebar" => &["title", "secondaryText", "titleColor", "secondaryTextColor", "backgroundColor", "image", "imageSize", "width", "additionalContents"],
         "headertemplatesimple" => &["title", "secondaryText"],
@@ -354,7 +358,7 @@ fn positional(name: &str) -> &'static [&'static str] {
         "columnlayout" => &["contents", "width", "showWhen"],
         "richtextimage" => &["image", "altText", "caption", "size", "link"],
         "webimage" => &["source", "altText", "caption", "link", "showWhen"],
-        "userimage" => &["user", "altText", "caption", "link", "showWhen"],
+        "userimage" => &["user", "altText", "caption", "link", "showWhen", "backgroundColor"],
         "iconindicator" => &["icon"],
         "iconnewsevent" => &["icon", "color"],
         "richtexticon" => &["icon", "altText", "caption", "size", "color", "link", "linkStyle", "showWhen"],
@@ -363,17 +367,37 @@ fn positional(name: &str) -> &'static [&'static str] {
         "headertemplateimage" => &["title", "secondaryText", "titleColor", "secondaryTextColor", "backgroundColor", "image", "imageSize"],
         "webvideo" => &["source", "altText", "caption", "showWhen"],
         "videofield" => &["label", "labelPosition", "instructions", "videos", "size", "align", "showWhen"],
-        "documentviewerfield" => &["label", "labelPosition", "instructions", "document", "height", "showWhen"],
+        "fileuploadfield" => &["label", "labelPosition", "helpTooltip", "placeholder", "instructions", "value", "saveInto", "target", "fileNames", "fileDescriptions", "showWhen", "required", "requiredMessage", "validations", "validationGroup", "maxSelections", "disabled", "showVirusScanMessage", "documentActions", "uploadMethods", "accessibilityText", "marginAbove", "marginBelow", "showBorder", "dropZoneStyle", "buttonDisplay", "buttonStyle", "buttonColor", "buttonSize"],
+        "signaturefield" => &["label", "labelPosition", "helpTooltip", "instructions", "value", "saveInto", "target", "fileName", "fileDescription", "showWhen", "required", "requiredMessage", "validationGroup", "disabled", "readOnly", "accessibilityText", "marginAbove", "marginBelow", "buttonStyle", "buttonColor", "buttonSize"],
+        "datefield" => &["label", "instructions", "required", "readOnly", "disabled", "value", "validations", "saveInto", "validationGroup", "requiredMessage", "align", "labelPosition", "helpTooltip", "accessibilityText", "showWhen", "marginAbove", "marginBelow"],
+        "datetimefield" => &["label", "instructions", "required", "readOnly", "disabled", "value", "validations", "saveInto", "validationGroup", "requiredMessage", "labelPosition", "helpTooltip", "accessibilityText", "showWhen", "marginAbove", "marginBelow"],
+        "dropdownfield" => &["label", "labelPosition", "instructions", "required", "disabled", "choiceLabels", "choiceValues", "placeholder", "value", "validations", "saveInto", "validationGroup", "requiredMessage", "helpTooltip", "accessibilityText", "showWhen", "searchDisplay", "data", "sort", "marginAbove", "marginBelow"],
+        "multipledropdownfield" => &["label", "instructions", "required", "disabled", "placeholder", "choiceLabels", "choiceValues", "value", "validations", "saveInto", "validationGroup", "requiredMessage", "labelPosition", "helpTooltip", "accessibilityText", "showWhen", "searchDisplay", "data", "sort", "marginAbove", "marginBelow"],
+        "tagfield" => &["label", "labelPosition", "instructions", "helpTooltip", "tags", "align", "accessibilityText", "size", "showWhen", "marginAbove", "marginBelow"],
+        "tagitem" => &["text", "backgroundColor", "textColor", "tooltip", "showWhen", "link", "showBorder", "borderColor", "icon", "iconPosition"],
+        "stampfield" => &["label", "labelPosition", "instructions", "helpTooltip", "icon", "text", "backgroundColor", "contentColor", "size", "align", "tooltip", "showWhen", "accessibilityText", "link", "marginAbove", "marginBelow", "shape"],
+        "progressbarfield" => &["label", "instructions", "percentage", "labelPosition", "helpTooltip", "accessibilityText", "color", "showWhen", "style", "showPercentage", "marginAbove", "marginBelow"],
+        "milestonefield" => &["label", "instructions", "steps", "links", "active", "labelPosition", "helpTooltip", "showWhen", "orientation", "accessibilityText", "color", "marginAbove", "marginBelow", "stepStyle"],
+        "gaugefield" => &["label", "labelPosition", "instructions", "helpTooltip", "percentage", "primaryText", "secondaryText", "color", "size", "align", "accessibilityText", "showWhen", "tooltip", "marginAbove", "marginBelow"],
+        "gaugefraction" => &["denominator"],
+        "gaugeicon" => &["icon", "altText", "color"],
+        "sidebysideitem" => &["item", "width", "showWhen"],
+        "cardlayout" => &["contents", "link", "height", "style", "showBorder", "showShadow", "tooltip", "showWhen", "marginBelow", "accessibilityText", "padding", "shape", "marginAbove", "decorativeBarPosition", "decorativeBarColor", "borderColor", "borderWeight"],
+        "imagefield" => &["label", "labelPosition", "instructions", "helpTooltip", "images", "showWhen", "size", "isThumbnail", "style", "align", "accessibilityText", "marginAbove", "marginBelow"],
+        "documentviewerfield" => &["label", "labelPosition", "instructions", "helpTooltip", "document", "showWhen", "height", "altText", "disabled", "accessibilityText", "marginAbove", "marginBelow", "initialPageDisplay", "highlightedText"],
         "recordactionitem" => &["action", "identifier", "showWhen"],
-        "recordactionfield" => &["actions", "style", "display", "align", "showWhen"],
+        "recordactionfield" => &["actions", "style", "display", "openActionsIn", "align", "accessibilityText", "showWhen", "securityOnDemand"],
         "submitlink" => &["label", "value", "saveInto", "validate", "validationGroup", "showWhen"],
-        "startprocesslink" => &["label", "processModel", "processParameters", "showWhen"],
+        "startprocesslink" => &["label", "processModel", "processParameters", "bannerMessage", "showWhen"],
         "documentimage" => &["document", "altText", "caption", "link", "showWhen"],
-        "documentdownloadlink" => &["document"],
+        "documentdownloadlink" => &["label", "document", "showWhen"],
         "validationmessage" => &["message", "validateAfter"],
         "safelink" => &["uri", "label"],
-        "userrecordlink" => &["label", "user", "showWhen"],
+        "userrecordlink" => &["label", "user", "view", "showWhen", "openLinkIn", "targetLocation"],
         "dynamiclink" => &["label", "value", "saveInto"],
+        "cardchoicefield" => &["label", "labelPosition", "instructions", "helpTooltip", "data", "sort", "cardTemplate", "value", "saveInto", "maxSelections", "align", "showShadow", "required", "requiredMessage", "disabled", "validations", "validationGroup", "showWhen", "accessibilityText", "spacing", "marginAbove", "marginBelow"],
+        "cardtemplatetile" | "cardtemplatebartextstacked" | "cardtemplatebartextjustified" => &["id", "primaryText", "secondaryText", "icon", "iconColor", "iconAltText", "tooltip", "showWhen"],
+        "timedisplayfield" => &["label", "instructions", "value", "labelPosition", "helpTooltip", "accessibilityText", "showWhen"],
         "textfield" => &["label", "instructions", "required", "readOnly", "disabled", "value", "validations", "saveInto"],
         _ => &["label"],
     }
@@ -1058,24 +1082,45 @@ impl<'h> Ctx<'h> {
         }
         Ok(Value::map(f))
     }
-    /// The names a file upload's fileNames gives newly uploaded files: one name for all, or a list by position.
-    pub fn file_names(&self, field: &Value, docs: &[Value]) -> Result<Vec<Option<String>>> {
-        let names = field.fields().and_then(|f| f.iter().find(|(k, _)| k.eq_ignore_ascii_case("fileNames"))).map(|(_, v)| v.clone());
-        let Some(Value::Func(l)) = names else { return Ok(vec![None; docs.len()]) };
-        let Closure::Lazy(e, en) = &*l else { return Ok(vec![None; docs.len()]) };
+    /// Evaluate both expressions against the original upload, before the server renames it.
+    pub fn file_metadata(&self, field: &Value, docs: &[Value]) -> Result<Vec<(Option<String>, Option<String>)>> {
+        let signature = field.field("#t").is_some_and(|v| v.to_text() == "signatureField");
+        let get = |key: &str| field.fields()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v);
+        let names = get(if signature { "fileName" } else { "fileNames" });
+        let descriptions = get(if signature { "fileDescription" } else { "fileDescriptions" });
+        if names.is_none() && descriptions.is_none() { return Ok(vec![(None, None); docs.len()]) }
         docs.iter().enumerate().map(|(i, d)| {
-            let inner = en.child("");
-            inner.set("fv", "file", self.file_info(d)?);
-            let v = match self.eval(e, &inner)? { Value::List(l) => l.get(i).cloned().unwrap_or(Value::Null), v => v };
-            let name: String = v.to_text().chars().map(|c| if c.is_control() || "\\/\";:|?'<>*".contains(c) { '_' } else { c }).take(200).collect();
-            Ok(Some(name.trim().to_string()).filter(|n| !n.is_empty()))
+            let info = self.file_info(d)?;
+            let evaluate = |arg: Option<&Value>| -> Result<Option<String>> {
+                let Some(Value::Func(l)) = arg else { return Ok(None) };
+                let Closure::Lazy(e, en) = &**l else { return Ok(None) };
+                let inner = en.child("");
+                inner.set("fv", "file", info.clone());
+                inner.set("fv", "index", Value::Int(i as i64 + 1));
+                let v = match self.eval(e, &inner)? { Value::List(l) => l.get(i).cloned().unwrap_or(Value::Null), v => v };
+                Ok((!v.is_null()).then(|| v.to_text()))
+            };
+            let name = evaluate(names)?.map(|n| {
+                let clean: String = n.chars().map(|c| if c.is_control() || "\\/\";:|?'<>*".contains(c) { '_' } else { c }).take(200).collect();
+                clean.trim().to_string()
+            }).filter(|n| !n.is_empty());
+            Ok((name, evaluate(descriptions)?.map(|s| s.replace('\0', ""))))
         }).collect()
     }
 
     fn component(&self, e: &Arc<Expr>, c: &str, args: &[Arg], env: &Env) -> Result<Value> {
         let (c, submit) = if c == "buttonWidgetSubmit" { ("buttonWidget", true) } else { (c, false) };
         let browser = matches!(c, "hierarchyBrowserFieldTree" | "hierarchyBrowserFieldColumns");
-        let keys = positional(&c.to_lowercase());
+        // Keep older positional links with a trailing visibility flag working.
+        let flag = args.last().is_some_and(|a| a.name.is_none() && matches!(a.value.kind, ExprKind::Lit(Value::Bool(_))));
+        let keys: &[&str] = match (c, args.len()) {
+            ("documentDownloadLink", 1) if args[0].name.is_none() => &["document"],
+            ("documentViewerField", 4) if args[3].name.is_none() => &["label", "labelPosition", "instructions", "document"],
+            ("startProcessLink", 4) if flag => &["label", "processModel", "processParameters", "showWhen"],
+            ("userRecordLink", 3) if flag => &["label", "user", "showWhen"],
+            ("recordActionField", 5) if flag => &["actions", "style", "display", "align", "showWhen"],
+            _ => positional(&c.to_lowercase()),
+        };
         // Check visibility once, before any child or other argument is evaluated.
         let mut visibility = None;
         for (i, a) in args.iter().enumerate() {
@@ -1090,7 +1135,9 @@ impl<'h> Ctx<'h> {
             else if c == "kpiField" { &["showwhen", "trend", "trendformat", "trendicon", "trendcolor", "tooltip", "secondarytext"] }
             else if c == "tabLayout" { &["showwhen", "selectedtabsaveinto"] }
             else if c == "gridField" { &["showwhen", "disablerowselectionwhen"] }
-            else if c == "fileUploadField" { &["showwhen", "validations", "filenames"] } else { &["showwhen"] };
+            else if c == "cardChoiceField" { &["showwhen", "cardtemplate"] }
+            else if c == "fileUploadField" { &["showwhen", "validations", "filenames", "filedescriptions"] }
+            else if c == "signatureField" { &["showwhen", "filename", "filedescription"] } else { &["showwhen"] };
         let v = self.build(c, keys, args, env, lazy)?;
         let mut f = v.fields().unwrap().clone();
         if let Some(v) = visibility {
@@ -1185,6 +1232,17 @@ impl<'h> Ctx<'h> {
             f.insert("ancestors".into(), Value::list(path));
             f.insert("reports".into(), Value::list(reports));
         }
+        if matches!(c, "eventHistoryListField" | "eventHistoryList") {
+            // History is read afresh on every render. Wake an idle screen too.
+            if let Some(interval) = f.get("refreshInterval").filter(|v| !v.is_null()) {
+                let Some(minutes @ (0.5 | 1.0 | 2.0 | 3.0 | 4.0 | 5.0 | 10.0 | 30.0 | 60.0)) = interval.num() else {
+                    return Err(ExprError::at("Choose an event refresh interval of 0.5, 1, 2, 3, 4, 5, 10, 30 or 60 minutes", e.span))
+                };
+                let due = self.now_ms + (minutes * 60000.0) as i64;
+                self.next_refresh.set(Some(self.next_refresh.get().map_or(due, |d| d.min(due))));
+            }
+        }
+        if c == "cardChoiceField" { self.card_choices(&mut f, e.id)?; }
         if c == "kpiField" { self.kpi(&mut f, env)?; }
         if c == "scatterChartField" && f.contains_key("xAxisMeasure") {
             let mut cfg = f.clone();
@@ -1196,6 +1254,68 @@ impl<'h> Ctx<'h> {
         f.insert("#id".into(), Value::text(format!("{}:{}", env.0.path, e.id)));
         f.insert("#span".into(), Value::list(vec![Value::Int(e.span.0 as i64), Value::Int(e.span.1 as i64)]));
         Ok(Value::map(f))
+    }
+
+    // Send just the displayed cards and their selectable IDs, never the underlying record rows.
+    fn card_choices(&self, f: &mut Fields, id: u32) -> Result<()> {
+        let data = f.shift_remove("data").unwrap_or(Value::Null);
+        let template = f.shift_remove("cardTemplate");
+        let query: Option<Fields> = match &data {
+            Value::Obj(o) if o.kind == "recordType" => Some([("recordType".into(), data.clone())].into()),
+            d if d.field("#t").is_some_and(|v| v.to_text() == "recordData") => d.fields().cloned(),
+            _ => None,
+        };
+        let sorts = f.get("sort").map(Value::items).unwrap_or_default();
+        let rows = if let Some(mut q) = query {
+            let Some(Value::Func(l)) = &template else { return Err(ExprError::new("Choose a card template for record data")) };
+            if let Closure::Lazy(e, _) = &**l {
+                let mut fields = vec![];
+                self.record_fields(e, &mut fields, &mut Default::default());
+                q.entry("fields".to_string()).or_insert_with(|| Value::list(fields));
+            }
+            let sort = f.get("sort").or_else(|| q.get("sort")).cloned().unwrap_or(Value::Null);
+            q.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(1)),
+                ("batchSize".into(), Value::Int(CHOICE_LIST as i64)), ("sort".into(), sort)].into()));
+            let page = self.host.query("queryrecordtype", &q)?;
+            EachRows { items: page.rows, ids: page.ids, subset: true }
+        } else {
+            let mut rows = EachRows::new(&data);
+            if !sorts.is_empty() {
+                let mut order: Vec<_> = (0..rows.items.len()).collect();
+                for sort in sorts.iter().rev() {
+                    let Some(key) = sort.field("field").map(Value::to_text) else { continue };
+                    let asc = sort.field("ascending").is_none_or(Value::truthy);
+                    order.sort_by(|&a, &b| {
+                        let o = crate::value::order(&soft_field(&rows.items[a], &key), &soft_field(&rows.items[b], &key));
+                        if asc { o } else { o.reverse() }
+                    });
+                }
+                rows.items = order.iter().map(|&i| rows.items[i].clone()).collect();
+                rows.ids = order.iter().map(|&i| rows.ids.get(i).cloned().unwrap_or(Value::Null)).collect();
+            }
+            rows
+        };
+        let mut cards = vec![];
+        for (i, row) in rows.items.iter().enumerate() {
+            let card = match &template {
+                Some(Value::Func(l)) => {
+                    let Closure::Lazy(e, en) = &**l else { continue };
+                    let inner = self.each_env(en, id, row.clone(), i, &rows, None);
+                    inner.set("fv", "data", row.clone());
+                    self.eval(e, &inner)?
+                }
+                _ => row.field("cardTemplate").unwrap_or(row).clone(),
+            };
+            if card.is_null() || card.field("showWhen").is_some_and(|v| !v.truthy()) { continue }
+            let key = card.field("id").or_else(|| row.field("id")).or_else(|| rows.ids.get(i)).filter(|v| !v.is_null()).cloned()
+                .unwrap_or_else(|| if row.fields().is_some() { Value::Int(i as i64 + 1) } else { row.clone() });
+            let mut display = card.fields().cloned().unwrap_or_default();
+            if display.is_empty() { display.insert("primaryText".into(), card); }
+            display.insert("id".into(), key);
+            cards.push(Value::map(display));
+        }
+        f.insert("data".into(), Value::list(cards));
+        Ok(())
     }
 
     /// Lists the open folders or groups a column at a time, with only what this person may see.
@@ -2027,6 +2147,60 @@ mod grid_tests {
             let rows = q.get("filters").map(Value::items).unwrap_or_default();
             Ok(QueryResult { total: rows.len() as i64, rows, columns: vec![], ids: vec![], start: 1, batch: 10, sort: Value::Null })
         }
+    }
+
+    #[test]
+    fn event_interval_wakes_an_idle_screen_without_delaying_other_timers() {
+        let ctx = Ctx::new(&NullHost);
+        let env = Env::root();
+        ctx.run("a!eventHistoryListField(refreshInterval:3)", &env).unwrap();
+        assert_eq!(ctx.next_refresh.get(), Some(ctx.now_ms + 180000));
+        ctx.run("a!eventHistoryListField(refreshInterval:5)", &env).unwrap();
+        assert_eq!(ctx.next_refresh.get(), Some(ctx.now_ms + 180000));
+        assert!(ctx.run("a!eventHistoryListField(refreshInterval:0)", &env).is_err());
+    }
+
+    #[test]
+    fn positional_display_components_keep_values_and_visibility() {
+        let ctx = Ctx::new(&NullHost);
+        let env = Env::root();
+        for (expression, key, expected) in [
+            (r##"a!tagItem("Open", "#ABC")"##, "text", "Open"),
+            ("a!gaugeFraction(16)", "denominator", "16"),
+            (r#"a!documentDownloadLink("letter")"#, "document", "letter"),
+            (r#"a!documentDownloadLink("Read","letter")"#, "document", "letter"),
+            (r#"a!startProcessLink("Run","p",null,"Done")"#, "bannerMessage", "Done"),
+        ] {
+            assert_eq!(ctx.run(expression, &env).unwrap().field(key).unwrap().to_text(), expected);
+        }
+        assert!(ctx.run(r#"a!documentDownloadLink("Read",error("hidden"),false)"#, &env).unwrap().is_null());
+        assert!(ctx.run(r#"a!startProcessLink("Run",error("hidden"),null,false)"#, &env).unwrap().is_null());
+        let form = ctx.run("a!formLayout(null,false,false,null,true,{},null,false)", &env).unwrap();
+        assert_eq!(form.field("focusOnFirstInput"), Some(&Value::Bool(false)));
+    }
+
+    #[test]
+    fn cards_bind_the_sorted_row_and_hide_unavailable_options() {
+        let ctx = Ctx::new(&NullHost);
+        let field = ctx.run(r#"a!cardChoiceField(data:{a!map(code:5),a!map(code:2),a!map(code:3)},
+            sort:a!sortInfo(field:"code",ascending:true),
+            cardTemplate:a!cardTemplateTile(id:fv!data.code,primaryText:"Row " & fv!index,showWhen:fv!data.code<>3))"#, &Env::root()).unwrap();
+        let cards = field.field("data").unwrap().items();
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].field("id").unwrap().int(), Some(2));
+        assert_eq!(cards[1].field("primaryText").unwrap().to_text(), "Row 3");
+        assert!(cards[0].field("code").is_none());
+    }
+
+    #[test]
+    fn upload_metadata_is_per_file() {
+        let ctx = Ctx::new(&NullHost);
+        let field = ctx.run(r#"a!fileUploadField(fileNames:{"x/y","z"}, fileDescriptions:"Part: " & fv!index)"#, &Env::root()).unwrap();
+        let docs = [Value::obj("document", "a"), Value::obj("document", "b")];
+        assert_eq!(ctx.file_metadata(&field, &docs).unwrap(), vec![
+            (Some("x_y".into()), Some("Part: 1".into())), (Some("z".into()), Some("Part: 2".into()))]);
+        let field = ctx.run(r#"a!signatureField(fileDescription:"Signed")"#, &Env::root()).unwrap();
+        assert_eq!(ctx.file_metadata(&field, &docs[..1]).unwrap(), vec![(None, Some("Signed".into()))]);
     }
 
     #[test]
