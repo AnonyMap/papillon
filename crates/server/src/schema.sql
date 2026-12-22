@@ -90,6 +90,7 @@ create table if not exists pp_process (id bigserial primary key, model text not 
   initiator text not null, parent bigint, parent_token bigint, started_at timestamptz not null default now(), ended_at timestamptz);
 create index if not exists pp_waiting_children on pp_process(parent) where status in ('active','paused');
 create index if not exists pp_process_status on pp_process(status);
+create index if not exists pp_monitor_order on pp_process ((status='paused') desc, started_at desc);
 create table if not exists pp_process_archive (
   id bigint primary key, model text not null, model_version int not null, initiator text not null,
   ended_at timestamptz not null, summary jsonb not null, archived_at timestamptz not null default now());
@@ -109,7 +110,12 @@ create index if not exists pp_object_version_at on pp_object_version(at);
 create table if not exists pp_task (id bigserial primary key, process bigint not null references pp_process on delete cascade, token bigint not null, node bigint not null, name text not null, status text not null default 'assigned',
   owner text, inputs jsonb not null, created_at timestamptz not null default now(), completed_at timestamptz);
 create index if not exists pp_task_process on pp_task(process);
+create index if not exists pp_task_open_date on pp_task(created_at desc) where status in ('assigned','accepted');
 create table if not exists pp_task_assignee (task bigint not null references pp_task on delete cascade, kind text not null, id text not null, primary key (task, kind, id));
+-- Statistics for lower(id) let the planner start with recent tasks for busy assignees.
+create index if not exists pp_assignee_user on pp_task_assignee(lower(id),task);
+-- Both sides of the user-or-group filter need an index for sparse assignments.
+create index if not exists pp_assignee_group on pp_task_assignee(id,task) where kind='group';
 
 create table if not exists pp_job (id bigserial primary key, kind text not null, payload jsonb not null, run_at timestamptz not null, attempts int not null default 0, error text);
 create unique index if not exists pp_start_due on pp_job ((payload->>'model'),(payload->>'node')) where kind='start';

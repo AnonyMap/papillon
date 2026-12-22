@@ -508,9 +508,12 @@ impl<'a> PHost<'a> {
         self.refresh_rows(t, w)
     }
     pub(crate) fn insert_rows(&self, t: &Table, v: &Value) -> R<Vec<Value>> {
+        self.insert_sheet(t, v, None)
+    }
+    pub(crate) fn insert_sheet(&self, t: &Table, v: &Value, sheet: Option<&records::Sheet>) -> R<Vec<Value>> {
         self.wrote.set(true);
         let g = self.guards()?;
-        let w = records::insert(&mut **self.c.borrow_mut(), &self.reg, t, v, &self.user.username, &g)?;
+        let w = records::insert_sheet(&mut **self.c.borrow_mut(), &self.reg, t, v, &self.user.username, &g, sheet)?;
         self.refresh_rows(t, w)
     }
     fn refresh_rows(&self, t: &Table, w: Vec<Value>) -> R<Vec<Value>> {
@@ -1350,7 +1353,10 @@ fn one(k: &str, v: Value) -> Value { Value::map([(k.to_string(), v)].into_iter()
 // Row expressions run while the query owns the connection. Allow pure expression
 // rules and references, without starting another query, process or integration.
 pub(crate) struct Reader<'a>(&'a dyn Host, chrono::NaiveDateTime);
-impl PHost<'_> { pub(crate) fn reader(&self) -> Reader<'_> { Reader(self, self.now()) } }
+impl<'a> Reader<'a> {
+    pub(crate) fn new(host: &'a dyn Host) -> Self { Reader(host, host.now()) }
+}
+impl PHost<'_> { pub(crate) fn reader(&self) -> Reader<'_> { Reader::new(self) } }
 impl Host for Reader<'_> {
     fn eval_rule(&self, id: &str, eval: &mut dyn FnMut() -> R<Value>) -> R<Value> { self.0.eval_rule(id, eval) }
     fn now(&self) -> chrono::NaiveDateTime { self.1 }
@@ -2699,7 +2705,7 @@ impl ProcHost for PHost<'_> {
                         if tables.next().is_some() { return err("Choose the record type explicitly") }
                         t
                     };
-                let count = crate::excel::import(self,&table,pick(&["Document","CSVDocument","ExcelDocument","File"]),csv,arg(a,"SheetNumber").clone(),arg(a,"StartRow").clone(),pick(&["Columns","ColumnNames"])).map_err(x)?;
+                let count = crate::excel::import(self,&table,pick(&["Document","CSVDocument","ExcelDocument","File"]),csv,arg(a,"SheetNumber").clone(),arg(a,"StartRow").clone(),pick(&["ColumnMapping","ColumnMappings","Columns","ColumnNames"])).map_err(x)?;
                 f(vec![("RowsImported",count.clone()),("NumberOfRowsImported",count)])
             }
             "MergeExcelDocuments" => {

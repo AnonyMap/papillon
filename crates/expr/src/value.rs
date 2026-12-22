@@ -74,6 +74,23 @@ impl Value {
     pub fn items(&self) -> Vec<Value> {
         match self { Value::List(l) => l.as_ref().clone(), Value::Null => vec![], v => vec![v.clone()] }
     }
+    /// Loop results keep their inner lists until explicitly flattened or
+    /// assigned to a typed list. Keep null elements, but not a null source.
+    pub(crate) fn flattened(&self) -> Result<Vec<Value>> {
+        fn add(v: &Value, out: &mut Vec<Value>, remaining: &mut usize) -> Result<()> {
+            if *remaining == 0 { return Err(ExprError::new("Too many items to flatten")) }
+            *remaining -= 1;
+            match v {
+                Value::List(l) => for x in l.iter() { add(x, out, remaining)? },
+                x => out.push(x.clone()),
+            }
+            Ok(())
+        }
+        let mut out = vec![];
+        let mut remaining = 2_000_001;
+        if !self.is_null() { add(self, &mut out, &mut remaining)?; }
+        Ok(out)
+    }
     pub fn fields(&self) -> Option<&Fields> {
         match self { Value::Map(m) | Value::Typed(_, m) => Some(m), _ => None }
     }
@@ -178,7 +195,7 @@ impl Value {
     pub fn cast(&self, ty: &str) -> Result<Value> {
         let base = ty.trim_end_matches("?list").trim_end_matches("[]");
         if base.len() != ty.len() {
-            return Ok(Value::list(self.items().iter().map(|v| v.cast(base)).collect::<Result<Vec<_>>>()?));
+            return Ok(Value::list(self.flattened()?.iter().map(|v| v.cast(base)).collect::<Result<Vec<_>>>()?));
         }
         let short = base.rsplit(['}', '!', ':']).next().unwrap_or(base).to_lowercase();
         let one = |v: &Value| if let Value::List(l) = v { l.first().cloned().unwrap_or(Value::Null) } else { v.clone() };
@@ -301,7 +318,7 @@ pub fn parse_num(t: &str) -> Option<f64> {
     s.parse().ok()
 }
 pub fn parse_date(t: &str) -> Option<NaiveDate> {
-    ["%Y-%m-%d", "%m/%d/%Y", "%b %d, %Y", "%B %d, %Y"].iter().find_map(|f| NaiveDate::parse_from_str(t.trim().trim_end_matches('Z'), f).ok()).filter(|d| in_range(*d))
+    ["%Y-%m-%d", "%m/%d/%Y", "%d-%m-%Y", "%b %d, %Y", "%B %d, %Y"].iter().find_map(|f| NaiveDate::parse_from_str(t.trim().trim_end_matches('Z'), f).ok()).filter(|d| in_range(*d))
 }
 /// Dates people write have years 1 to 9999. chrono also reads "+262142-12-31", which later date maths can't carry.
 fn in_range(d: NaiveDate) -> bool { (1..=9999).contains(&d.year()) }

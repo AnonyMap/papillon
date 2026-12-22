@@ -20,7 +20,7 @@ fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 /// `calc` is a custom record field's expression: its column is worked out from the rest of the record whenever it is written.
 pub struct Col { pub name: String, pub column: String, pub ty: String, pub key: bool, pub uuid: String, pub calc: Option<String>, live: Option<(usize, Arc<papillon_expr::Expr>)>, measure: Option<Arc<papillon_expr::Expr>> }
 #[derive(Clone)]
-pub struct Table { pub id: String, pub name: String, pub cols: Vec<Col>, pub rt: Option<Obj>, /** SQL to read instead of the table: the same rows with values worked out for this query. */ over: Option<String> }
+pub struct Table { pub id: String, pub name: String, pub cols: Vec<Col>, pub rt: Option<Obj> }
 
 // Export the same visible columns the grid renders, including link labels.
 fn cell(v: &J) -> String {
@@ -125,8 +125,7 @@ fn pg(t: &str) -> &'static str {
     match short(t).to_lowercase().as_str() { "integer" | "int" | "long" => "bigint", "decimal" | "double" | "float" => "double precision", "boolean" => "boolean", "date" => "date", "datetime" | "timestamp" => "timestamp", "time" => "time", _ => "text" }
 }
 impl Col {
-    // A field calculated when read is also kept from the last save. Row security, relationships and tables too large for
-    // `current` use that kept value in SQL, so record types that relied on it keep working
+    // Calculated fields keep a stored fallback for oversized queries.
     fn stored(&self) -> R<&Self> { Ok(self) }
     /// Worked out from related records on every read, never stored.
     pub fn measured(&self) -> bool { self.measure.is_some() }
@@ -158,7 +157,7 @@ impl Table {
             ty: field["type"].as_str().unwrap().into(), key: field["key"] == true,
             uuid: String::new(), calc: None, live: None, measure: None,
         }).collect();
-        Ok(Table { id: String::new(), name: name.into(), cols, rt: None, over: None })
+        Ok(Table { id: String::new(), name: name.into(), cols, rt: None })
     }
     pub fn record(reg: &Registry, o: &Obj) -> R<Table> {
         if Self::source_rule(o).is_some() { return err(format!("{} is backed by a read-only expression rule", o.name)) }
@@ -172,10 +171,10 @@ impl Table {
         if Self::source_rule(o).is_some() && cols.is_empty() { return err("Define fields for the expression source") }
         if !cols.is_empty() {
             let src = o.data["source"].as_str().unwrap_or("");
-            if Self::source_rule(o).is_some() { return Ok(Table { id: o.uuid.clone(), name: o.name.clone(), cols, rt: Some(o.clone()), over: None }) }
+            if Self::source_rule(o).is_some() { return Ok(Table { id: o.uuid.clone(), name: o.name.clone(), cols, rt: Some(o.clone()) }) }
             if o.data["sourceType"] == "EXPRESSION" || src.starts_with("urn:appian:record:source:") { return err(format!("{} gets its records from an expression or a connected system, which isn't supported yet", o.name)) }
             let (t, _) = src.split_once('@').unwrap_or((src, ""));
-            return Ok(Table { id: o.uuid.clone(), name: if t.is_empty() { o.name.to_lowercase() } else { t.to_lowercase() }, cols, rt: Some(o.clone()), over: None });
+            return Ok(Table { id: o.uuid.clone(), name: if t.is_empty() { o.name.to_lowercase() } else { t.to_lowercase() }, cols, rt: Some(o.clone()) });
         }
         match o.data["entity"].as_str() { Some(e) => Table::entity(reg, e).map(|mut t| { t.rt = Some(o.clone()); t.id = o.uuid.clone(); t }), None => err(format!("{} has no data source Papillon can read", o.name)) }
     }
@@ -221,7 +220,7 @@ impl Table {
             }
             cols.push(Col { column: f["column"].as_str().unwrap_or(&name).to_lowercase(), ty, key, uuid: String::new(), name, calc: None, live: None, measure: None });
         }
-        Ok(Table { id: t.uuid.clone(), name: t.data["table"].as_str().unwrap_or(&t.name).to_lowercase(), cols, rt: None, over: None })
+        Ok(Table { id: t.uuid.clone(), name: t.data["table"].as_str().unwrap_or(&t.name).to_lowercase(), cols, rt: None })
     }
     fn events(&self) -> Option<String> {
         use sha2::{Digest, Sha256};
@@ -269,7 +268,7 @@ impl Table {
         let Some(table) = self.events() else { return Ok((J::Null, false)) };
         let rt = self.rt.as_ref().unwrap();
         let key = self.key()?;
-        let mut q = Q { reg, args: vec![], guards, guarding: false, reader: Some(reader), active: vec![], measuring: false };
+        let mut q = Q::new(reg, guards, Some(reader));
         let param = q.arg(id, &key.ty)?;
         let guard = q.guard_on(self, 0)?;
         let k = ident(&key.column);
@@ -318,6 +317,7 @@ impl Table {
         if start < 1 || !(1..=100).contains(&size) { return err("Use a positive start index and 1 to 100 events per page or -1 for all") }
         let offset = (start - 1).checked_add(page * size).ok_or_else(|| papillon_expr::ExprError::new("History offset too large"))?;
         // Check the current row in the same snapshot as the history, even after a save changes access.
+        q.prepare_live(c)?;
         let rows = run(c, &format!("select actor, operation, to_char(at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS'), changes
             from {table} where record_id=({param})::text and exists (select 1 from {} t0 where t0.{k}={param}{guard})
             and seq > coalesce((select max(seq) from {table} where record_id=({param})::text and operation='Deleted'), 0)
@@ -342,24 +342,28 @@ impl Table {
         run(c, &sql, &[bind(id, &key.ty)?])?;
         Ok(())
     }
-    pub fn sql(&self) -> String { self.over.clone().unwrap_or_else(|| format!("appdata.{}", ident(&self.name))) }
+    pub fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
     /// Recheck both the visible field and the guarded row at download time.
     pub fn has_image(&self, c: &mut impl GenericClient, reg: &Registry, guards: &Guards, field: &str, row: &str, number: i64, reader: &dyn papillon_expr::Host) -> R<bool> {
         let Some(col) = self.cols.iter().find(|x| x.uuid == field && x.calc.is_none() && pg(&x.ty) == "bigint") else { return Ok(false) };
         let key = self.key()?;
-        let mut q = Q { reg, guards, args: vec![Some(row.into()), Some(number.to_string())], guarding: false, reader: Some(reader), active: vec![], measuring: false };
+        let mut q = Q::new(reg, guards, Some(reader));
+        q.args = vec![Some(row.into()), Some(number.to_string())];
         let g = q.guard_on(self, 0)?;
         let sql = format!("select 1 from {} t0 where t0.{}=$1::text::{} and t0.{}=$2::text::bigint{g} limit 1",
             self.sql(), ident(&key.column), pg(&key.ty), ident(&col.column));
+        q.prepare_live(c)?;
         Ok(!run(c, &sql, &q.args)?.is_empty())
     }
     /// True if a record this person can see holds the document.
     pub fn references_document(&self, c: &mut impl GenericClient, id: &str, reg: &Registry, guards: &Guards, reader: &dyn papillon_expr::Host) -> anyhow::Result<bool> {
         let cols: Vec<_> = self.cols.iter().filter(|f| f.live.is_none() && f.measure.is_none() && short(&f.ty).eq_ignore_ascii_case("document")).map(|f| format!("t0.{}", ident(&f.column))).collect();
         if cols.is_empty() { return Ok(false) }
-        let mut q = Q { reg, args: vec![Some(id.to_string())], guards, guarding: false, reader: Some(reader), active: vec![], measuring: false };
+        let mut q = Q::new(reg, guards, Some(reader));
+        q.args.push(Some(id.to_string()));
         let g = q.guard_on(self, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
         let sql = format!("select 1 from {} t0 where $1::text in ({}){g} limit 1", self.sql(), cols.join(","));
+        q.prepare_live(c)?;
         Ok(!run(c, &sql, &q.args).map_err(|e| anyhow::anyhow!("{e}"))?.is_empty())
     }
     fn entity_path(&self, name: &str) -> bool {
@@ -574,6 +578,20 @@ pub fn migrate_embedded(c: &mut impl GenericClient) -> anyhow::Result<Vec<(Strin
     Ok(counts)
 }
 
+#[test]
+fn embedded_scalar_cardinality() {
+    let ty = crate::store::ObjInner::test("Entry","datatype",None,serde_json::json!({"fields":[
+        {"name":"n","type":"Integer"},{"name":"next","type":"Entry"},{"name":"other","type":"Variant"}
+    ]}));
+    let reg = Registry::test(vec![ty.clone()]);
+    for reading in [false, true] {
+        let convert = |j| embedded(&reg, &ty, &Value::from_json(&j), 0, reading).map(|v| v.to_plain_json());
+        assert_eq!(convert(serde_json::json!({"next":[{"n":["8"]}],"n":[],"other":[5,7]})).unwrap(),
+            serde_json::json!({"next":{"n":8},"n":null,"other":[5,7]}));
+        assert!(convert(serde_json::json!({"next":{"n":[3,4]}})).is_err());
+    }
+}
+
 // Store a single embedded data type as plain JSON in its existing text column.
 // Use schema spelling for names so writes from maps and type! agree with filters.
 fn embedded(reg: &Registry, ty: &Obj, v: &Value, depth: usize, reading: bool) -> R<Value> {
@@ -597,8 +615,7 @@ fn embedded(reg: &Registry, ty: &Obj, v: &Value, depth: usize, reading: bool) ->
         let value = if field["list"] == true {
             Value::list(value.items().iter().map(one).collect::<R<_>>()?)
         } else {
-            if matches!(value,Value::List(_)) && !papillon_expr::eval::any_type(kind) { return err(format!("{name} needs a single value")) }
-            one(value)?
+            one(papillon_expr::eval::field_input(value, kind, name, &ty.name)?)?
         };
         if result.insert(name.into(), value).is_some() { return err(format!("Duplicate field {name}")) }
     }
@@ -783,11 +800,15 @@ impl EntityGroups {
     }
 }
 
-struct Q<'a> { reg: &'a Registry, args: Vec<Option<String>>, guards: &'a Guards, guarding: bool, reader: Option<&'a dyn papillon_expr::Host>, /** Row rules and measures being written out, so one that leads back to itself is an error. */ active: Vec<String>, measuring: bool }
-impl Q<'_> {
+struct Q<'a> { reg: &'a Registry, args: Vec<Option<String>>, guards: &'a Guards, guarding: bool, reader: Option<&'a dyn papillon_expr::Host>, /** Row rules and measures being written out, so one that leads back to itself is an error. */ active: Vec<String>, measuring: bool, live: Vec<Live> }
+impl<'a> Q<'a> {
+    fn new(reg: &'a Registry, guards: &'a Guards, reader: Option<&'a dyn papillon_expr::Host>) -> Self {
+        Self { reg, guards, reader, args: vec![], guarding: false, active: vec![], measuring: false, live: vec![] }
+    }
     /// A column of the table at alias `n`, as SQL. A custom field that counts or sums related records is worked out
     /// here, so it is always current and can be filtered, sorted and grouped like a stored one.
     fn column(&mut self, t: &Table, n: usize, c: &Col) -> R<String> {
+        if c.live.is_some() { return self.source(t, &format!("t{n}"), c) }
         self.project(t, n, c, None)
     }
     fn project(&mut self, t: &Table, n: usize, c: &Col, join: Option<(&mut String, usize)>) -> R<String> {
@@ -813,7 +834,7 @@ impl Q<'_> {
         let get = |k: &str| m.field(k).cloned().unwrap_or(Value::Null);
         let (rels, col) = self.field(t, &get("field"))?;
         let [rel] = &rels[..] else { return err(format!("{} must measure records one relationship away", c.name)) };
-        if col.calc.is_some() { return err(format!("{} measures another custom field, which isn't supported yet", c.name)) }
+        if col.calc.is_some() && col.live.is_none() { return err(format!("{} measures another custom field, which isn't supported yet", c.name)) }
         let (to, a, b) = self.hop(t, rel)?;
         // Uncorrelated, like a row rule, so the filter's aliases can't be confused with the outer query's
         let mut only = vec![];
@@ -821,7 +842,9 @@ impl Q<'_> {
         only.extend(self.filter(&to, &get("filters"), false)?);
         let k = ident(&to.key()?.column);
         let source = if join.is_some() { "t0".to_string() } else { format!("m{n}") };
-        let x = format!("{source}.{}", ident(&col.column));
+        let x = self.source(&to, &source, &col)?;
+        let a = self.source(t, &format!("t{n}"), &a)?;
+        let b = self.source(&to, &source, &b)?;
         let function = get("function").to_text().to_uppercase();
         let x = match function.as_str() {
             "COUNT" => format!("count({x})"), "DISTINCT_COUNT" => format!("count(distinct {x})"),
@@ -832,20 +855,19 @@ impl Q<'_> {
         // independently so a second relationship cannot multiply the first count.
         if let Some((joins, i)) = join {
             let filter = if only.is_empty() { String::new() } else { format!("where {}", only.join(" and ")) };
-            joins.push_str(&format!(" left join (select t0.{b} k, {x} v from {} t0 {filter} group by t0.{b}) agg{i} on agg{i}.k = t0.{}",
-                to.sql(), ident(&a), b = ident(&b)));
+            joins.push_str(&format!(" left join (select {b} k, {x} v from {} t0 {filter} group by 1) agg{i} on agg{i}.k = {a}", to.sql()));
             let v = if matches!(function.as_str(), "COUNT" | "DISTINCT_COUNT") { format!("coalesce(agg{i}.v, 0)") } else { format!("agg{i}.v") };
             return Ok(format!("({v})::{}", pg(&c.ty)))
         }
         let only = if only.is_empty() { String::new() } else { format!(" and m{n}.{k} in (select t0.{k} from {} t0 where {})", to.sql(), only.join(" and ")) };
-        Ok(format!("(select ({x})::{} from {} m{n} where m{n}.{} = t{n}.{}{only})", pg(&c.ty), to.sql(), ident(&b), ident(&a)))
+        Ok(format!("(select ({x})::{} from {} m{n} where {b} = {a}{only})", pg(&c.ty), to.sql()))
     }
     /// Every column of the table at alias 0, as text. A measure over something this person can't see reads as empty.
     fn columns(&mut self, t: &Table, sorted: &[(String, String)]) -> Vec<String> {
         t.cols.iter().map(|c| {
             if let Some((_, x)) = sorted.iter().find(|(name, _)| name == &c.name) { return format!("{x}::text") }
             let held = self.args.len();
-            self.column(t, 0, c).unwrap_or_else(|_| { self.args.truncate(held); "null".into() }) + "::text"
+            self.project(t, 0, c, None).unwrap_or_else(|_| { self.live.retain(|l| l.index < held); self.args.truncate(held); "null".into() }) + "::text"
         }).collect()
     }
     /// The condition that keeps a table's rows to those this person may see, for the table at alias `n`.
@@ -860,7 +882,12 @@ impl Q<'_> {
                 let was = std::mem::replace(&mut self.guarding, true);
                 let v = self.once(rt.uuid.clone(), &format!("The record security of {}", rt.name), |q| fs.iter().map(|f| Ok(q.filter(&full, f, false)?.unwrap_or_else(|| "true".into()))).collect::<R<Vec<_>>>());
                 self.guarding = was;
-                format!("({})", v?.join(" or "))
+                let rule = v?.join(" or ");
+                // A concurrent insert or update cannot get through a null
+                // test on a value calculated for an older row.
+                if let Some(l) = self.live.iter().find(|l| l.security && l.table.id == full.id) {
+                    format!("(({rule}) and (select ${}::text::jsonb) ? md5(t0::text))", l.index + 1)
+                } else { format!("({rule})") }
             }
         };
         if n == 0 { return Ok(Some(sql)) }
@@ -893,12 +920,19 @@ impl Q<'_> {
     }
     /// The table at the end of these relationships.
     fn owner(&self, t: &Table, rels: &[J]) -> R<Table> { let mut at = t.clone(); for r in rels { at = self.hop(&at, r)?.0 } Ok(at) }
-    fn hop(&self, from: &Table, r: &J) -> R<(Table, String, String)> {
+    fn hop(&self, from: &Table, r: &J) -> R<(Table, Col, Col)> {
         let to = Table::record(self.reg, &self.reg.get(r["target"].as_str().unwrap_or("")).ok_or_else(|| ExprError::new("A related record type is missing"))?)?;
         // A row rule may use its own record type's hidden fields, never another type's
         let to = self.guards.strip(to);
-        let (a, b) = (from.col(r["from"].as_str().unwrap_or(""))?.stored()?.column.clone(), to.col(r["to"].as_str().unwrap_or(""))?.stored()?.column.clone());
+        let (a, b) = (from.col(r["from"].as_str().unwrap_or(""))?.stored()?.clone(), to.col(r["to"].as_str().unwrap_or(""))?.stored()?.clone());
         Ok((to, a, b))
+    }
+    fn link(&mut self, t: &Table, alias: usize, r: &J) -> R<(Table, String)> {
+        let (to, a, b) = self.hop(t, r)?;
+        let left = self.source(t, &format!("t{alias}"), &a)?;
+        let right = self.source(&to, &format!("t{}", alias+1), &b)?;
+        let guard = self.guard_on(&to, alias+1)?;
+        Ok((to, format!("{right} = {left}{guard}")))
     }
     /// A sort can take the first visible child in sort order. Other
     /// scalar contexts require a to-one relationship at every hop.
@@ -908,9 +942,8 @@ impl Q<'_> {
             let direction = order.ok_or_else(|| ExprError::new("This needs a single value per row, but the relationship can lead to many records"))?;
             format!(" order by 1 {direction}")
         } else { String::new() };
-        let (to, a, b) = self.hop(t, r)?;
-        let g = self.guard_on(&to, alias + 1)?;
-        Ok(format!("(select {} from {} t{n} where t{n}.{} = t{alias}.{}{g}{sort} limit 1)", self.scalar(&to, alias + 1, rest, c, order)?, to.sql(), ident(&b), ident(&a), n = alias + 1))
+        let (to, link) = self.link(t, alias, r)?;
+        Ok(format!("(select {} from {} t{n} where {link}{sort} limit 1)", self.scalar(&to, alias + 1, rest, c, order)?, to.sql(), n = alias + 1))
     }
     /// `" and <guard>"`, or nothing
     fn guard_on(&mut self, t: &Table, n: usize) -> R<String> { Ok(self.guard(t, n)?.map(|g| format!(" and {g}")).unwrap_or_default()) }
@@ -921,10 +954,10 @@ impl Q<'_> {
         let mut tables = vec![];
         let mut conditions = vec![];
         for (i, rel) in rels.iter().enumerate() {
-            let (to, a, b) = self.hop(&parent, rel)?;
+            let (to, link) = self.link(&parent, i, rel)?;
             let n = i + 1;
             tables.push(format!("{} t{n}", to.sql()));
-            conditions.push(format!("t{n}.{} = t{i}.{}{}", ident(&b), ident(&a), self.guard_on(&to, n)?));
+            conditions.push(link);
             parent = to;
         }
         Ok((self.column(&parent, rels.len(), col)?,
@@ -932,10 +965,9 @@ impl Q<'_> {
     }
     fn cond(&mut self, t: &Table, alias: usize, rels: &[J], f: &mut dyn FnMut(&mut Self, &Table, usize) -> R<String>) -> R<String> {
         let Some((r, rest)) = rels.split_first() else { return f(self, t, alias) };
-        let (to, a, b) = self.hop(t, r)?;
-        let g = self.guard_on(&to, alias + 1)?;
+        let (to, link) = self.link(t, alias, r)?;
         let inner = self.cond(&to, alias + 1, rest, f)?;
-        Ok(format!("exists (select 1 from {} t{n} where t{n}.{} = t{alias}.{}{g} and {inner})", to.sql(), ident(&b), ident(&a), n = alias + 1))
+        Ok(format!("exists (select 1 from {} t{n} where {link} and {inner})", to.sql(), n = alias + 1))
     }
     fn filter(&mut self, t: &Table, f: &Value, skip_empty: bool) -> R<Option<String>> {
         self.filter_at(t, f, skip_empty, &[], &[])
@@ -1131,42 +1163,67 @@ fn rows(c: &mut impl GenericClient, t: &Table, cols: &[String], tail: &str, args
 
 /// The most rows whose read-time fields are worked out so one query can filter, sort or group by them.
 const CURRENT: usize = 10_000;
-/// Whether a query's filters, sorting or grouping use a field that is calculated when read.
-fn uses_live(reg: &Registry, t: &Table, v: &Value) -> bool {
-    match v {
-        Value::Obj(o) if o.kind == "recordField" => reg.field(&o.id).is_some_and(|(_, rels, f)| rels.is_empty() && f.is_some_and(|f| t.cols.iter().any(|c| c.live.is_some() && f["uuid"] == c.uuid.as_str()))),
-        Value::Text(s) => t.cols.iter().any(|c| c.live.is_some() && c.name.eq_ignore_ascii_case(s)),
-        Value::List(l) => l.iter().any(|v| uses_live(reg, t, v)),
-        v => v.fields().is_some_and(|f| f.values().any(|v| uses_live(reg, t, v))),
-    }
+// SQL predicates, sorts and aggregations need values before paging. Reserve
+// one parameter per record type as SQL is built, including inside row rules.
+// Projection alone stays cheap: refresh just the page after reading it.
+struct Live {
+    table: Table,
+    index: usize,
+    security: bool,
 }
-/// The table with its read-time fields worked out now, and the values as the SQL's first argument. None when there are
-/// too many rows: those keep the values from the last save.
-fn current(c: &mut impl GenericClient, reg: &Registry, t: &Table, guards: &Guards, reader: &dyn papillon_expr::Host) -> R<Option<(Table, String)>> {
-    let Ok(k) = t.key() else { return Ok(None) };
-    let mut q = Q { reg, args: vec![], guards, guarding: false, reader: Some(reader), active: vec![], measuring: false };
-    let g = q.guard_on(t, 0)?;
-    let from = format!("from {} t0 where true{g} limit {}", t.sql(), CURRENT + 1);
-    if run(c, &format!("select count(*) from (select 1 {from}) x"), &q.args)?[0].get::<_, i64>(0) > CURRENT as i64 { return Ok(None) }
-    let mut rs = rows(c, t, &stored(t), &format!("where true{g} limit {CURRENT}"), &q.args, None)?;
-    t.refresh(&papillon_expr::Ctx::new(reader), &mut rs)?;
-    let live: Vec<usize> = (0..t.cols.len()).filter(|&i| t.cols[i].live.is_some()).collect();
-    let mut data = vec![];
-    for r in &rs {
-        let mut o = serde_json::Map::from_iter([("k".to_string(), serde_json::json!(bind(&r[&k.name], &k.ty)?))]);
-        for &i in &live { o.insert(format!("v{i}"), serde_json::json!(bind(&r[&t.cols[i].name], &t.cols[i].ty)?)); }
-        data.push(J::Object(o));
+
+impl Q<'_> {
+    fn source(&mut self, t: &Table, alias: &str, col: &Col) -> R<String> {
+        if col.live.is_none() { return Ok(format!("{alias}.{}", ident(&col.column))) }
+        let i = match self.live.iter().find(|l| l.table.id == t.id && l.security == self.guarding) {
+            Some(l) => l.index,
+            None => {
+                let index = self.args.len();
+                self.args.push(None);
+                self.live.push(Live { table: t.clone(), index, security: self.guarding });
+                index
+            }
+        };
+        let slot = t.cols.iter().filter(|c| c.live.is_some()).position(|c| c.name == col.name)
+            .ok_or_else(|| ExprError::new("Unknown calculated field"))?;
+        // An uncorrelated subquery parses the parameter once. A SQL null
+        // parameter means the whole table exceeded the calculation limit.
+        let p = i + 1;
+        let key = if self.guarding { format!("md5({alias}::text)") } else { format!("{alias}.{}::text", ident(&t.key()?.column)) };
+        Ok(format!("(case when ${p}::text is null then {alias}.{} else ((select ${p}::text::jsonb) -> {key} ->> {slot})::{} end)", ident(&col.column), pg(&col.ty)))
     }
-    let mut now = t.clone();
-    let (mut names, mut values) = (vec!["k text".to_string()], vec![]);
-    for &i in &live {
-        let col = &mut now.cols[i];
-        col.column = format!("lv_{}", col.column);
-        names.push(format!("v{i} text"));
-        values.push(format!(", l.v{i}::{} as {}", pg(&col.ty), ident(&col.column)));
+
+    fn prepare_live(&mut self, c: &mut impl GenericClient) -> R<()> {
+        for l in &self.live {
+            let t = &l.table;
+            let reader = self.reader.ok_or_else(|| ExprError::new("Missing record reader"))?;
+            // A rule using a calculated field needs the candidate rows before
+            // the rule can run. Never prefilter those rows by stale values.
+            let mut q = Q::new(self.reg, self.guards, self.reader);
+            let g = if l.security { String::new() } else { q.guard_on(t, 0)? };
+            q.prepare_live(c)?;
+            let tail = format!("from {} t0 where true{g} limit {}", t.sql(), CURRENT + 1);
+            if run(c, &format!("select count(*) from (select 1 {tail}) x"), &q.args)?[0].get::<_, i64>(0) > CURRENT as i64 {
+                if l.security { return err(format!("The row rule on {} needs more than {CURRENT} calculated rows", t.name)) }
+                continue
+            }
+            let key = if l.security { "md5(t0::text)".into() } else { format!("t0.{}::text", ident(&t.key()?.column)) };
+            let sql = format!("select {key}, {} {tail}", stored(t).join(", "));
+            let rows = run(c, &sql, &q.args)?;
+            if rows.len() > CURRENT { return err("Records changed during calculation. Try again") }
+            let mut rs: Vec<Fields> = rows.iter().map(|r| t.cols.iter().enumerate().map(|(i, col)|
+                (col.name.clone(), read(r.get(i+1), &col.ty))).collect()).collect();
+            t.refresh(&papillon_expr::Ctx::new(reader), &mut rs)?;
+            let mut data = serde_json::Map::new();
+            for (row, r) in rows.iter().zip(rs) {
+                let key = row.get::<_, Option<String>>(0).ok_or_else(|| ExprError::new("Missing record key"))?;
+                let values = t.cols.iter().filter(|col| col.live.is_some()).map(|col| bind(&r[&col.name], &col.ty)).collect::<R<Vec<_>>>()?;
+                data.insert(key, serde_json::json!(values));
+            }
+            self.args[l.index] = Some(J::Object(data).to_string());
+        }
+        Ok(())
     }
-    now.over = Some(format!("(select b.*{} from {} b left join json_to_recordset($1::text::json) as l({}) on l.k = b.{}::text)", values.concat(), t.sql(), names.join(", "), ident(&k.column)));
-    Ok(Some((now, J::Array(data).to_string())))
 }
 
 pub fn query(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, guards: &Guards, reader: &impl QueryReader) -> R<QueryResult> {
@@ -1179,16 +1236,8 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
     #[cfg(target_arch = "wasm32")]
     let max_kb = None;
     let get = |k: &str| a.get(k).cloned().unwrap_or(Value::Null);
-    let mut q = Q { reg, args: vec![], guards, guarding: false, reader: Some(reader), active: vec![], measuring: false };
-    let mut now = None;
-    if t.cols.iter().any(|c| c.live.is_some()) {
-        let grouped = [get("aggregation"), get("fields")].into_iter().filter(|v| v.field("#t").is_some());
-        let sort = get("pagingInfo").field("sort").cloned().unwrap_or(Value::Null);
-        if ["filters", "filter", "logicalExpression"].map(get).into_iter().chain([sort]).chain(grouped).any(|v| uses_live(reg, t, &v)) {
-            now = current(c, reg, t, guards, reader)?;
-        }
-    }
-    let t = match &now { Some((now, values)) => { q.args.push(Some(values.clone())); now } None => t };
+    let restricted = crate::host::Reader::new(reader);
+    let mut q = Q::new(reg, guards, Some(&restricted));
     let mut wh = vec![];
     wh.extend(q.guard(t, 0)?);
     // An entity has no record type. Apply every matching record policy before
@@ -1383,6 +1432,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
         let extra = if count { ", count(*) over ()" } else { "" };
         let mut total = if count { 0 } else { -1 };
         let sql = format!("select x.*{extra} from ({inner}) x order by {ob} limit {limit} offset {}", start - 1);
+        q.prepare_live(c)?;
         let out = read_rows(c, &sql, &q.args, max_kb, |r| {
             if count { total = r.get(names.len()); }
             Value::map(names.iter().enumerate().map(|(i, (n, ty))| (n.clone(), read(r.get(i), ty))).collect())
@@ -1425,14 +1475,15 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
     // Get the count in that same scan, including zero hits on page one.
     let together = searching && count && batch != 0 && t.rt.is_some();
     let mut total = if count { 0 } else { -1 };
+    let cols = if batch == 0 { vec![] } else { q.columns(t, &sorted) };
+    q.prepare_live(c)?;
     let mut rs = if batch == 0 { vec![] } else {
-        let cols = q.columns(t, &sorted);
         if together {
             // For key-ordered lists, count and page just the keys. Carrying
             // every matching wide row through the window spills to disk.
             // Recheck the predicate on the fetched rows too, since an external
             // table may not enforce the declared key.
-            let sql = if let Some(key) = t.key().ok().filter(|_| sorts.is_empty() && t.over.is_none() && batch > 0) {
+            let sql = if let Some(key) = t.key().ok().filter(|_| sorts.is_empty() && batch > 0) {
                 let k = ident(&key.column);
                 let table = t.sql();
                 let page = format!("select t0.{k} as id, count(*) over () as total from {table} t0 {tail}");
@@ -1505,11 +1556,11 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         let name = r["name"].as_str().unwrap_or("").to_string();
         if done.contains(&name) { continue }
         done.push(name.clone());
-        let (to, _, b) = q.hop(t, r)?;
-        let (fc, tc) = (t.col(r["from"].as_str().unwrap_or(""))?.clone(), to.col(r["to"].as_str().unwrap_or(""))?.clone());
+        let (to, fc, tc) = q.hop(t, r)?;
         let keys: Vec<String> = rs.iter().map(|x| bind(&x[&fc.name], &fc.ty)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect();
         // $1 is the keys; the guard's values follow
-        let mut g = Q { reg: q.reg, args: vec![None], guards: q.guards, guarding: false, reader: q.reader, active: vec![], measuring: false };
+        let mut g = Q::new(q.reg, q.guards, q.reader);
+        g.args.push(None);
         let mut gw = g.guard_on(&to, 0)?;
         let mut order = vec![];
         let option = options.iter().find(|(path, _, _)| path == &w[..=depth]);
@@ -1526,17 +1577,19 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
             }
             order.push(format!("t0.{}", ident(&to.key()?.column)));
         }
+        let b = g.source(&to, "t0", &tc)?;
         let cols = g.columns(&to, &[]);
+        g.prepare_live(c)?;
         let mut p: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&keys];
         p.extend(g.args.iter().skip(1).map(|a| a as &(dyn postgres::types::ToSql + Sync)));
         // Cast the parameter array instead of the indexed target column.
         // Cast the keys to the target's type so its index is used, when both sides share a type. Otherwise a
         // key that can't be cast (text pointing at a number) would fail the whole query instead of matching nothing
-        let matches = if pg(&fc.ty) == pg(&tc.ty) { format!("t0.{} = any($1::text[]::{}[])", ident(&b), pg(&tc.ty)) } else { format!("t0.{}::text = any($1::text[])", ident(&b)) };
+        let matches = if pg(&fc.ty) == pg(&tc.ty) { format!("{b} = any($1::text[]::{}[])", pg(&tc.ty)) } else { format!("{b}::text = any($1::text[])") };
         let from = format!("from {} t0 where {matches}{gw}", to.sql());
         // Rank visible children within each parent before applying the overall safety cap.
         let sql = if let Some((_, _, limit)) = option {
-            format!("select * from (select {}, row_number() over (partition by t0.{} order by {}) as \"#rank\" {from}) children where \"#rank\" <= {limit} order by \"#rank\"", cols.join(", "), ident(&b), order.join(", "))
+            format!("select * from (select {}, row_number() over (partition by {b} order by {}) as \"#rank\" {from}) children where \"#rank\" <= {limit} order by \"#rank\"", cols.join(", "), order.join(", "))
         } else { format!("select {} {from} order by 1", cols.join(", ")) };
         let found = c.query(&format!("{sql} limit {}", RELATED + 1), &p).map_err(db)?;
         // Leaving some out would make totals and lists quietly wrong
@@ -1562,21 +1615,46 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
 
 /// Inserts rows without a key and updates rows with one. Returns the saved rows.
 pub fn write(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize, guards: &Guards) -> R<Vec<Value>> {
-    write_rows(c, reg, t, data, actor, depth, false, guards)
+    write_rows(c, reg, t, data, actor, depth, false, guards, None)
 }
 
 /// An import must never replace an existing row just because a file supplies its key.
 pub fn insert(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, guards: &Guards) -> R<Vec<Value>> {
-    write_rows(c, reg, t, data, actor, 0, true, guards)
+    insert_sheet(c, reg, t, data, actor, guards, None)
+}
+
+/// Physical positions survive skipped rows and reordered columns.
+pub(crate) struct Sheet<'a> {
+    pub rows: Vec<usize>,
+    pub columns: Vec<(usize, &'a Col)>,
+}
+
+impl Sheet<'_> {
+    fn error(&self, row: usize, error: postgres::Error) -> ExprError {
+        let mut position = format!("Row {}", self.rows[row]);
+        // Never include the conflicting values from the database detail.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(d) = error.as_db_error() {
+            let column = d.column().or_else(|| d.detail()?.strip_prefix("Key (")?.split_once(")=").map(|(name, _)| name));
+            if let Some((j, col)) = self.columns.iter().find(|(_, col)| column == Some(&col.column)) {
+                position.push_str(&format!(", column {} ({})", j+1, col.name));
+            }
+        }
+        ExprError::new(format!("{position}: {}", db(error)))
+    }
+}
+
+pub(crate) fn insert_sheet(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, guards: &Guards, sheet: Option<&Sheet>) -> R<Vec<Value>> {
+    write_rows(c, reg, t, data, actor, 0, true, guards, sheet)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize, insert_only: bool, guards: &Guards) -> R<Vec<Value>> {
+fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str, depth: usize, insert_only: bool, guards: &Guards, sheet: Option<&Sheet>) -> R<Vec<Value>> {
     let tracked = t.tracked(reg);
     let photos = t.photos(reg);
     let key = t.key()?.clone();
     let mut out = vec![];
-    for row in data.items() {
+    for (row_number, row) in data.items().into_iter().enumerate() {
         let Some(f) = row.fields() else { return err(format!("Can't write {} to {}", row.type_name(), t.name)) };
         let mut f = f.clone();
         let mut args = vec![];
@@ -1640,12 +1718,16 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
             c.execute("select pg_advisory_xact_lock(7271003, $1::text::regclass::oid::int)", &[sequence]).map_err(db)?;
         }
         let mut old = J::Null;
-        let rows = if tracked.is_empty() {
+        let rows = if insert_only {
+            let extra = if tracked.is_empty() { "" } else { ", to_jsonb(current_row)" };
+            let params: Vec<&(dyn postgres::types::ToSql + Sync)> = args.iter().map(|a| a as _).collect();
+            c.query(&format!("{insert} returning {k}::text{extra}"), &params).map_err(|e| match sheet { Some(s) => s.error(row_number, e), None => db(e) })?
+        } else if tracked.is_empty() {
             let changed = match &update { Some(u) => run(c, &format!("{u} returning {k}::text"), &args)?, None => vec![] };
             if changed.is_empty() { run(c, &format!("{sql} returning {k}::text"), &args)? } else { changed }
         } else {
             let returning = format!("returning {k}::text, to_jsonb(current_row)");
-            if insert_only || given.is_empty() {
+            if given.is_empty() {
                 run(c, &format!("{insert} {returning}"), &args)?
             } else {
                 // Lock the previous values before updating. If a concurrent insert wins a new
@@ -1700,7 +1782,7 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                 let rn = r["name"].as_str().unwrap_or("");
                 let Some(kids) = f.get(rn).filter(|v| !v.is_empty()).cloned() else { continue };
                 // Related rows are written with the same field-level security as the parent
-                let q = Q { reg, args: vec![], guards, guarding: false, reader: None, active: vec![], measuring: false };
+                let q = Q::new(reg, guards, None);
                 let (to, _, _) = q.hop(t, r)?;
                 let (fc, tc) = (t.col(r["from"].as_str().unwrap_or(""))?, to.col(r["to"].as_str().unwrap_or(""))?.name.clone());
                 let pv = f.get(&fc.name).cloned().unwrap_or(Value::Null);
@@ -1716,20 +1798,20 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
 
 /// Check the stored row, including defaults and calculated fields, before committing a preview insert.
 pub fn visible(c: &mut impl GenericClient, reg: &Registry, t: &Table, id: &Value, guards: &Guards, reader: &dyn papillon_expr::Host) -> R<bool> {
-    let mut q = Q { reg, args: vec![], guards, guarding: false, reader: Some(reader), active: vec![], measuring: false };
+    let mut q = Q::new(reg, guards, Some(reader));
     let k = t.key()?;
     let key = q.arg(id, &k.ty)?;
     let g = q.guard_on(t, 0)?;
+    q.prepare_live(c)?;
     Ok(!run(c, &format!("select 1 from {} t0 where t0.{} = {key}{g}", t.sql(), ident(&k.column)), &q.args)?.is_empty())
 }
 
 /// The different values of one column, from records this person can see: the choices of a user filter.
 pub fn distinct(c: &mut impl GenericClient, reg: &Registry, t: &Table, col: &Col, guards: &Guards, reader: &dyn papillon_expr::Host) -> R<Vec<String>> {
-    let mut q = Q { reg, args: vec![], guards, guarding: false, reader: Some(reader), active: vec![], measuring: false };
-    let now = if col.live.is_some() { current(c, reg, t, guards, reader)? } else { None };
-    let (t, col) = match &now { Some((now, values)) => { q.args.push(Some(values.clone())); (now, now.col(&col.name)?) } None => (t, col) };
+    let mut q = Q::new(reg, guards, Some(reader));
     let g = q.guard_on(t, 0)?;
     let x = q.column(t, 0, col.stored()?)?;
+    q.prepare_live(c)?;
     Ok(run(c, &format!("select distinct {x}::text from {} t0 where {x} is not null{g} order by 1 limit 200", t.sql()), &q.args)?.iter().map(|r| r.get(0)).collect())
 }
 /// Rows to work custom fields out for: the one with this key, or the next `limit` after a key. Those stay locked, so a
@@ -1829,7 +1911,8 @@ mod tests {
     #[test]
     fn entity_lists_under_one_object_can_be_independent() {
         use super::*;
-        let mut q = Q { reg: &Registry::default(), args: vec![], guards: &Guards::new(), guarding: false, reader: None, active: vec![], measuring: false };
+        let (reg, guards) = (Registry::default(), Guards::new());
+        let mut q = Q::new(&reg, &guards, None);
         let mut tables = |steps: &[(&str, bool)]| {
             let root = Col { name: "depot".into(), column: "depot".into(), ty: "Depot".into(), key: false, uuid: String::new(), calc: None, live: None, measure: None };
             let path = EntityPath { root, steps: steps.iter().map(|(k, list)| (k.to_string(), *list)).collect(), ty: "Integer".into() };

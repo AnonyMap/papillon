@@ -793,10 +793,18 @@ impl<'h> Ctx<'h> {
             "if" => {
                 let c = ev("condition", 0)?;
                 if let Value::List(l) = &c {
-                    if l.len() != 1 {
-                        let (a, b) = (ev("valueIfTrue", 1)?, ev("valueIfFalse", 2)?);
-                        return Ok(Value::list(l.iter().enumerate().map(|(i, c)| pick(if c.truthy() { &a } else { &b }, i)).collect()));
-                    }
+                    if l.is_empty() { return Ok(Value::list(vec![])) }
+                    let yes = if l.iter().any(Value::truthy) { ev("valueIfTrue", 1)? } else { Value::Null };
+                    let no = if l.iter().all(Value::truthy) { Value::Null } else { ev("valueIfFalse", 2)? };
+                    // A shorter branch advances only when selected.
+                    let mut next = [0, 0];
+                    return Ok(Value::list(l.iter().enumerate().map(|(i, c)| {
+                        let b = usize::from(c.truthy());
+                        let v = if b == 1 { &yes } else { &no };
+                        let at = if matches!(v, Value::List(items) if items.len() < l.len()) { next[b] } else { i };
+                        next[b] += 1;
+                        pick(v, at)
+                    }).collect()))
                 }
                 if c.truthy() { ev("valueIfTrue", 1) } else { ev("valueIfFalse", 2) }
             }
@@ -807,17 +815,20 @@ impl<'h> Ctx<'h> {
                 for a in args {
                     let v = self.eval(&a.value, env)?;
                     if v.is_null() { if !stop { return Ok(Value::Bool(false)) } continue }
-                    for v in v.items() {
+                    for v in v.flattened()? {
                         if v.is_null() { continue }
                         if matches!(&v, Value::Text(t) if t.is_empty()) { blank = true; continue }
                         others |= !matches!(v, Value::Text(_));
-                        if v.truthy() == stop { return Ok(Value::Bool(stop)); }
+                        let truth = if v.fields().is_some_and(|m| m.is_empty()) { !stop } else { v.truthy() };
+                        if truth == stop { return Ok(Value::Bool(stop)); }
                     }
                 }
-                Ok(Value::Bool(!stop && (!blank || others)))
+                Ok(Value::Bool(if blank && !others { stop } else { !stop }))
             }
             "choose" => {
-                let k = ev("key", 0)?.int().unwrap_or(0);
+                let key = ev("key", 0)?;
+                if matches!(key, Value::List(_)) { return Err(ExprError::new("choose() needs a single key")) }
+                let k = key.int().unwrap_or(0);
                 find(&format!("choice{k}"), k.max(0) as usize).filter(|_| k > 0)
                     .map_or_else(|| Err(ExprError::new(format!("choose() has no choice number {k}"))), |x| self.eval(x, env))
             }
@@ -829,7 +840,7 @@ impl<'h> Ctx<'h> {
                 let Some(x) = find("expression", 1) else { return Ok(Value::list(vec![])) };
                 let mut out = vec![];
                 for (i, it) in rows.items.iter().enumerate() {
-                    match self.eval(x, &self.each_env(env, e.id, it.clone(), i, &rows, find("items", 0)))? { Value::List(l) => out.extend(l.iter().cloned()), v => out.push(v) }
+                    out.push(self.eval(x, &self.each_env(env, e.id, it.clone(), i, &rows, find("items", 0)))?);
                 }
                 Ok(Value::list(out))
             }
@@ -1970,7 +1981,7 @@ impl<'h> Ctx<'h> {
     pub(crate) fn cast_field(&self, value: &Value, ty: &str, depth: usize) -> Result<Value> {
         if depth > 16 { return Err(ExprError::new("Data types are nested more than 16 deep")) }
         if let Some(one) = ty.strip_suffix("?list").or_else(|| ty.strip_suffix("[]")) {
-            return Ok(Value::list(value.items().iter().map(|x| self.cast_field(x, one, depth)).collect::<Result<_>>()?))
+            return Ok(Value::list(value.flattened()?.iter().map(|x| self.cast_field(x, one, depth)).collect::<Result<_>>()?))
         }
         let Some(input) = value.fields() else { return value.cast(ty) };
         let fields = self.host.type_fields(ty);
@@ -1978,16 +1989,7 @@ impl<'h> Ctx<'h> {
         let mut out = Fields::new();
         for (key, v) in input {
             let Some((name, kind)) = fields.iter().find(|(n, _)| n.eq_ignore_ascii_case(key)) else { continue };
-            // Many functions give a list even for one value
-            let none = Value::Null;
-            let v = match v {
-                Value::List(l) if !kind.ends_with("?list") && !kind.ends_with("[]") && !any_type(kind) => match l.as_slice() {
-                    [] => &none,
-                    [one] => one,
-                    _ => return Err(ExprError::new(format!("{name} in {ty} needs a single value"))),
-                },
-                v => v,
-            };
+            let v = field_input(v, kind, name, ty)?;
             if out.insert(name.clone(), self.cast_field(v, kind, depth + 1)?).is_some() {
                 return Err(ExprError::new(format!("Duplicate field {name} in {ty}")));
             }
@@ -2281,6 +2283,19 @@ fn operate(op: &str, a: &Value, b: &Value, used: &Cell<u8>) -> Result<Value> {
         "^" => Value::Dec(num(a)?.powf(num(b)?)),
         _ => return Err(ExprError::new(format!("Unknown operator {op}"))),
     })
+}
+
+/// Constructors and embedded entity writes accept the same scalar input.
+/// Many functions return a list even when they find just one item.
+pub fn field_input<'a>(v: &'a Value, kind: &str, name: &str, ty: &str) -> Result<&'a Value> {
+    match v {
+        Value::List(l) if !kind.ends_with("?list") && !kind.ends_with("[]") && !any_type(kind) => match l.as_slice() {
+            [] => Ok(&Value::Null),
+            [one] => Ok(one),
+            _ => Err(ExprError::new(format!("{name} in {ty} needs a single value"))),
+        },
+        v => Ok(v),
+    }
 }
 
 /// Variant and Any Type fields hold whatever they're given, lists included

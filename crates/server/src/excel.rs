@@ -425,7 +425,12 @@ fn import_cell(v: Value, ty: &str, mac: Option<bool>) -> Result<Value> {
             ensure!(n.fract() == 0. && (i64::MIN as f64..i64::MAX as f64).contains(&n), "Expected a whole number in range");
             Value::Int(n as i64)
         }
-        "decimal" | "double" | "float" => Value::Dec(import_number(s)?),
+        // Numeric percent cells already contain the fraction. Only text
+        // with a percent sign needs scaling.
+        "decimal" | "double" | "float" => Value::Dec(match s.strip_suffix('%') {
+            Some(n) => import_number(n.trim_end())? / 100.,
+            None => import_number(s)?,
+        }),
         "boolean" => match s.to_ascii_lowercase().as_str() {
             "true" | "yes" | "1" => Value::Bool(true),
             "false" | "no" | "0" => Value::Bool(false),
@@ -457,6 +462,9 @@ fn import_cell(v: Value, ty: &str, mac: Option<bool>) -> Result<Value> {
 #[test]
 fn import_numbers() {
     let read = |s| import_cell(Value::text(s), "Decimal", None);
+    assert_eq!(read("12.5 %").unwrap(), Value::Dec(0.125));
+    assert_eq!(read("-25%").unwrap(), Value::Dec(-0.25));
+    assert!(read("5%%").is_err());
     assert_eq!(read("(500.00)").unwrap(), Value::Dec(-500.));
     assert_eq!(import_cell(Value::text("28.999999999999996"), "Integer", Some(false)).unwrap(), Value::Int(29));
     for s in ["N/A", "12x34", "NaN", "1e500", "1,2"] { assert!(read(s).is_err(), "{s}"); }
@@ -509,37 +517,53 @@ pub fn import(
         matrix(&files, tab, start, Some(&mut numeric))?
     };
     let mut rows = rows.into_iter().enumerate();
-    let headers = if columns.is_empty() { rows.next().context("Missing column headers")?.1 } else { columns.items() };
-    let mut keys: Vec<&crate::records::Col> = vec![];
-    for header in headers {
-        let label = header.to_text();
-        let col = t
-            .cols
-            .iter()
-            .find(|c| {
-                c.calc.is_none()
-                    && (c.name.eq_ignore_ascii_case(label.trim()) || c.column.eq_ignore_ascii_case(label.trim()))
-            })
-            .context("Unknown import column")?;
-        ensure!(!keys.iter().any(|k| k.name == col.name), "Duplicate column");
-        keys.push(col);
+    // A list supplies positional names and consumes no header. A map
+    // selects worksheet headers by name, preserving their physical positions.
+    let mapping = columns.fields();
+    let header = if columns.is_empty() || mapping.is_some() {
+        rows.next().context("Missing column headers")?.1
+    } else { columns.items() };
+    let mut keys: Vec<(usize, &crate::records::Col)> = vec![];
+    let mut add = |j: usize, label: String| -> Result<()> {
+        let col = t.cols.iter().find(|c| c.calc.is_none() &&
+            (c.name.eq_ignore_ascii_case(label.trim()) || c.column.eq_ignore_ascii_case(label.trim())))
+            .with_context(|| format!("Row {}, column {}: unknown import column {label}", offset+1, j+1))?;
+        ensure!(!keys.iter().any(|(i,k)| *i == j || k.column == col.column),
+            "Row {}, column {}: duplicate import column {}", offset+1, j+1, col.name);
+        keys.push((j, col));
+        Ok(())
+    };
+    if let Some(map) = mapping {
+        ensure!(!map.is_empty(), "Choose at least one import column");
+        for (source, target) in map {
+            let mut positions = header.iter().enumerate().filter(|(_,h)| h.to_text().trim().eq_ignore_ascii_case(source.trim()));
+            let (j, _) = positions.next().with_context(|| format!("Row {}: missing column {source}", offset+1))?;
+            if let Some((other,_)) = positions.next() {
+                bail!("Row {}, column {}: duplicate header {source}", offset+1, other+1)
+            }
+            add(j, target.to_text())?;
+        }
+        keys.sort_by_key(|(j,_)| *j);
+    } else {
+        for (j,h) in header.iter().enumerate() { add(j, h.to_text())?; }
     }
     let mut data = vec![];
+    let mut numbers = vec![];
     for (i, row) in rows {
         let number = offset + i + 1;
-        ensure!(row.len() == keys.len(), "Row {number}: wrong number of columns");
-        if row.iter().all(Value::is_empty) {
-            continue;
-        }
+        ensure!(row.len() == header.len(), "Row {number}, column {}: wrong number of columns", row.len().min(header.len())+1);
+        if keys.iter().all(|(j,_)| row[*j].is_empty()) { continue }
         let mut fields = papillon_expr::value::Fields::new();
-        for (j, (col, v)) in keys.iter().zip(row).enumerate() {
-            let v = import_cell(v, &col.ty, mac.filter(|_| numeric[i][j])).map_err(|e| anyhow::anyhow!("Row {number}, column {} ({}): {e}", j+1, col.name))?;
+        for &(j, col) in &keys {
+            let v = import_cell(row[j].clone(), &col.ty, mac.filter(|_| numeric[i][j])).map_err(|e| anyhow::anyhow!("Row {number}, column {} ({}): {e}", j+1, col.name))?;
             fields.insert(col.name.clone(), v);
         }
+        numbers.push(number);
         data.push(Value::map(fields));
     }
     ensure!(!data.is_empty(), "No data rows");
-    Ok(Value::Int(h.insert_rows(t, &Value::list(data))?.len() as i64))
+    let sheet = crate::records::Sheet { rows: numbers, columns: keys };
+    Ok(Value::Int(h.insert_sheet(t, &Value::list(data), Some(&sheet))?.len() as i64))
 }
 
 // Rebuild sheets as inline strings. No external links, formulas or macros travel.
