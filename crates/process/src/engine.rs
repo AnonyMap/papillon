@@ -546,6 +546,22 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Leaves the task `id` undone and opens the task at `node` again, the one before it in a chain. What the steps
+    /// between them did stays, and they run again when the task is finished again.
+    pub fn back(&self, s: &mut State, id: i64, node: i64) -> R<()> {
+        let to = self.node(node)?;
+        let i = s.tokens.iter().position(|t| t.id == id && t.state == "task").ok_or_else(|| ExprError::new("This task is no longer open"))?;
+        let single = |n: &Node| n.kind == "internal.17" && n.multi.is_none();
+        if !to.allows_back || !single(to) || !single(self.node(s.tokens[i].node)?) { return Err(ExprError::new("You can't go back from this task")) }
+        let old = s.tokens.remove(i);
+        self.push(s, node, to.id);
+        let t = s.tokens.last_mut().unwrap();
+        t.joined = true;
+        t.chain = old.chain;
+        self.log(s, node, "back", &to.name);
+        Ok(())
+    }
+
     /// Skip deliberately bypasses all output mappings. Restart retires the old
     /// token so delayed tasks, messages and timer jobs cannot affect its replacement.
     pub fn repair(&self, s: &mut State, id: i64, action: &str, path: Option<i64>) -> R<()> {

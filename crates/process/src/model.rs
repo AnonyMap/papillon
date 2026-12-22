@@ -102,6 +102,8 @@ pub struct Node {
     pub reentry: String,
     /// Works the form's starting values out again each time the task is opened, not only when it was assigned
     pub refresh: bool,
+    /// Whoever finishes this task and goes straight on to the next one can come back to it from there
+    pub allows_back: bool,
     /// An imported step that starts again on a schedule. Papillon starts it once.
     #[serde(skip)] pub recurring: bool,
 }
@@ -252,6 +254,7 @@ fn node(n: X) -> Node {
     o.own_assignees = n.txt("overrideLaneAssignment") == "true";
     o.reentry = if n.txt("on-create-ignore-if-active").trim() == "true" { "keep" } else if n.txt("on-create-delete-previous-active").trim() == "true" { "replace" } else { "" }.into();
     o.refresh = n.txt("refreshDefaultValues").trim() == "true";
+    o.allows_back = n.txt("allowsBack").trim() == "true";
     o.priority = priority(n);
     if let Some(d) = n.child("deadline").filter(|d| d.txt("enabled") == "true") {
         o.deadline = Some(if d.txt("type") == "1" { Deadline { absolute: d.txt("aex"), ..Default::default() } } else { Deadline { amount: d.txt("rex"), unit: match d.txt("units").as_str() { "1" => "hours", "2" => "days", _ => "minutes" }.into(), absolute: String::new() } });
@@ -468,10 +471,10 @@ fn new_node(n: &Node) -> String {
     let actor = if n.run_as_designer { "<papillonRunAsDesigner>true</papillonRunAsDesigner>" } else { "" };
     let handoff = if n.disable_reassignment { "<papillonDisableReassignment>true</papillonDisableReassignment>" } else { "" };
     let priority = n.priority.map(|p| format!("<priority id=\"{p}\"/>")).unwrap_or_default();
-    let refresh = n.refresh;
+    let (refresh, back) = (n.refresh, n.allows_back);
     let (keep, replace) = (n.reentry == "keep", n.reentry == "replace");
     let nm = loc(&n.name);
-    format!("<node uuid=\"{}\">\n          <guiId>{}</guiId><owner/><icon id=\"{ic}\"/><picon id=\"{ic}\"/><fname>{nm}</fname><x>{}</x><y>{}</y><display>{nm}</display><desc>{}</desc><notify>{notify}</notify>{join}{handoff}{priority}{actor}{start}{filter}<confirmation-url/><lane>{lane}</lane><overrideLaneAssignment>{own}</overrideLaneAssignment>{}\n          <ac><local-id>{}</local-id><name>{}</name><acps>{a}</acps><custom-params>{c}</custom-params><output-exprs>{}</output-exprs><requires-user-interaction>{}</requires-user-interaction><run-as><performer id=\"0\"/></run-as><form-map>{}</form-map><helper-class/></ac>\n          <multiple-instance>{multi}</multiple-instance><escalations>{escal}</escalations><connections>{}</connections><associations/><target-completion>5.0</target-completion><target-lag>1.0</target-lag><attachments/><notes/><lingering>false</lingering><on-create-ignore-if-active>{keep}</on-create-ignore-if-active><on-create-delete-previous-active>{replace}</on-create-delete-previous-active><on-complete-delete-previous-completed>false</on-complete-delete-previous-completed><pre-triggers>{}</pre-triggers><post-triggers/><event-producers>{}</event-producers><exception-flow>{excf}</exception-flow><label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label><deadline>{dl}</deadline><allowsBack>false</allowsBack><refreshDefaultValues>{refresh}</refreshDefaultValues><on-complete-keep-form-data>false</on-complete-keep-form-data><skipNotification>false</skipNotification>\n        </node>",
+    format!("<node uuid=\"{}\">\n          <guiId>{}</guiId><owner/><icon id=\"{ic}\"/><picon id=\"{ic}\"/><fname>{nm}</fname><x>{}</x><y>{}</y><display>{nm}</display><desc>{}</desc><notify>{notify}</notify>{join}{handoff}{priority}{actor}{start}{filter}<confirmation-url/><lane>{lane}</lane><overrideLaneAssignment>{own}</overrideLaneAssignment>{}\n          <ac><local-id>{}</local-id><name>{}</name><acps>{a}</acps><custom-params>{c}</custom-params><output-exprs>{}</output-exprs><requires-user-interaction>{}</requires-user-interaction><run-as><performer id=\"0\"/></run-as><form-map>{}</form-map><helper-class/></ac>\n          <multiple-instance>{multi}</multiple-instance><escalations>{escal}</escalations><connections>{}</connections><associations/><target-completion>5.0</target-completion><target-lag>1.0</target-lag><attachments/><notes/><lingering>false</lingering><on-create-ignore-if-active>{keep}</on-create-ignore-if-active><on-create-delete-previous-active>{replace}</on-create-delete-previous-active><on-complete-delete-previous-completed>false</on-complete-delete-previous-completed><pre-triggers>{}</pre-triggers><post-triggers/><event-producers>{}</event-producers><exception-flow>{excf}</exception-flow><label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label><deadline>{dl}</deadline><allowsBack>{back}</allowsBack><refreshDefaultValues>{refresh}</refreshDefaultValues><on-complete-keep-form-data>false</on-complete-keep-form-data><skipNotification>false</skipNotification>\n        </node>",
         if n.uuid.is_empty() { papillon_package::new::id() } else { n.uuid.clone() }, n.id, n.x, n.y, loc(""), if n.kind == "internal.17" { format!("<assignments>{}</assignments>", assignments(n)) } else { String::new() }, esc(&n.kind), esc(kind_label(&n.kind)), outputs(n), n.kind != "internal.16", n.form.as_ref().map(form_xml).unwrap_or_default(), conns(n), timers(n), if n.terminate { "<terminate-producer index=\"0\"/>" } else { "" }, ic = icon(&n.kind), notify = n.notify, escal = escalations_xml(n), excf = exception_xml(n), dl = deadline_xml(&n.deadline), lane = n.lane.map(|l| l.to_string()).unwrap_or_default(), own = n.own_assignees)
 }
 fn multi_xml(m: &Multi) -> String { format!("<spawning><instances id=\"{}\"><next-spawn-new>false</next-spawn-new><expression>{}</expression></instances><execute-in-parallel>{}</execute-in-parallel><allow-mni-batching>false</allow-mni-batching><parallel-merge-type>{}</parallel-merge-type><complexnode-merge-expression>{}</complexnode-merge-expression></spawning>", m.kind, esc(&m.expr), !m.sequential, match m.after.as_str() { "each" => 0, "first" => 1, "count" => 3, _ => 2 }, if m.after == "count" { esc(&m.count) } else { String::new() }) }
@@ -571,6 +574,7 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
             else if let Some(c) = x.child("ac") { e.insert(c.range().start, "<papillonDisableReassignment>true</papillonDisableReassignment>".into()) }
         }
         if n.notify != o.notify { if let Some(c) = x.child("notify") { e.text(c, &n.notify.to_string()) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<notify>{}</notify>", n.notify)) } }
+        if n.allows_back != o.allows_back { put(&mut e, "allowsBack", n.allows_back.to_string()) }
         if n.refresh != o.refresh { put(&mut e, "refreshDefaultValues", n.refresh.to_string()) }
         if n.reentry != o.reentry { for (tag, on) in [("on-create-ignore-if-active", "keep"), ("on-create-delete-previous-active", "replace")] { put(&mut e, tag, (n.reentry == on).to_string()) } }
         if n.priority != o.priority {

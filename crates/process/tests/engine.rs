@@ -856,3 +856,31 @@ fn process_name_and_priority_reach_steps_and_exports() {
     e.name = "Order 7".into();
     assert_eq!(shown(&e), ["Order 7", "High"]);
 }
+
+#[test]
+fn someone_can_step_back_in_a_chain() {
+    let mut m = Model { nodes: vec![n(0, "core.0", &[1]), n(1, "internal.17", &[2]), n(2, "internal.16", &[3]), n(3, "internal.17", &[4]), n(4, "core.1", &[])], ..Default::default() };
+    for x in &mut m.nodes { for c in &mut x.to { c.chained = true } }
+    for i in [1, 3] { m.nodes[i].assignees = vec![Assignee { kind: "user".into(), value: "ana".into() }]; }
+    let h = H::default();
+    let (mut s, mut p, _) = go(&m, &h, &[]);
+    let first = s.tokens[0].clone();
+    { let e = eng(&m, &h); e.finish(&mut s, &mut p, &first, Fields::new()).unwrap(); e.run(&mut s, &mut p); }
+    let second = s.tokens[0].clone();
+    assert_eq!((second.node, second.chain.map(|c| c.0)), (3, Some(first.id)));
+    assert!(eng(&m, &h).back(&mut s, second.id, 1).is_err(), "only where the step allows it");
+    m.nodes[1].allows_back = true;
+    let e = eng(&m, &h);
+    assert!(e.back(&mut s, first.id, 1).is_err(), "a finished task");
+    e.back(&mut s, second.id, 1).unwrap();
+    e.run(&mut s, &mut p);
+    let again = s.tokens[0].clone();
+    assert_eq!((s.tokens.len(), again.node, again.state.as_str(), again.chain), (1, 1, "task", second.chain));
+    assert!(again.id > second.id);
+    e.finish(&mut s, &mut p, &again, Fields::new()).unwrap();
+    e.run(&mut s, &mut p);
+    assert_eq!((s.tokens[0].node, s.done.get(&2).copied()), (3, Some(2)), "the step between runs again");
+    m.nodes[1].multi = Some(Multi { expr: "2".into(), ..Default::default() });
+    let id = s.tokens[0].id;
+    assert!(eng(&m, &h).back(&mut s, id, 1).is_err(), "repeated tasks");
+}

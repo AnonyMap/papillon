@@ -4307,6 +4307,35 @@ def main():
     chain20("ben")
     chain20("ana")
 
+    ask = lambda label: {"expression":f'a!formLayout(contents:a!textField(label:"{label}",value:ac!note,saveInto:ac!note),buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',"interface":None,"inputs":[]}
+    def wizard(name, **first):
+        note = lambda v: dict(params=[dict(name="note",type="Text",expr="",value=None,saveTo=v,custom=True)],assignees=[dict(kind="user",value="ben")])
+        nodes = [step(0,"core.0","Start",[1]),step(1,"internal.17",name+" one",[2],form=ask("One"),**note("one"),**first),
+            step(2,"internal.16","Count",[3],outputs=[dict(target="runs",expr="pv!runs + 1")]),step(3,"internal.17",name+" two",[4],form=ask("Two"),**note("two")),step(4,"core.1","End",[])]
+        for x in nodes[:3]: x["to"][0]["chained"] = True
+        mid = model(name,[("one","Text"),("two","Text"),("runs","Integer")],nodes)
+        started(mid,{"runs":{"expr":"0"}})
+        s = Screen(ben,kind="task",id=task18(ben,name+" one"))
+        s.send("One","typed first")
+        code, r = s.send("Done")
+        assert code == 200 and r.get("nextTask"), r
+        return mid, r["nextTask"]
+    mid, two = wizard("Back Wizard",allowsBack=True)
+    s = Screen(ben,kind="task",id=two)
+    eq("the second form offers to go back", s.r["task"]["back"], True)
+    check("not for someone else", ana("POST",f"/suite/api/tasks/{two}/back")[0] != 200)
+    s.send("Two","left behind")
+    codes = race(a,b,lambda node: ben("POST",f"/suite/api/tasks/{two}/back",node=node)[0])
+    eq("going back works once", sorted(codes)[0], 200); check("and only once", sorted(codes)[1] != 200, codes)
+    check("the form left behind is closed", s.send("Done")[0] != 200)
+    one = task18(ben,"Back Wizard one"); s = Screen(ben,kind="task",id=one)
+    eq("the first form is back with what was typed", (find(s.ui,labelled("One"))["value"],s.r["task"]["back"]), ("typed first",False))
+    s.send("One","typed again"); code, r = s.send("Done"); eq("and leads on again", (code,bool(r.get("nextTask"))), (200,True))
+    s = Screen(ben,kind="task",id=r["nextTask"]); s.send("Two","end"); eq("finish the wizard", s.send("Done")[0], 200)
+    eq("the steps between ran again", sql_one(f"select status||' '||(pvs->>'one')||' '||(pvs->>'two')||' '||(pvs->>'runs') from pp_process where model='{mid}'"), "completed typed again end 2")
+    mid, two = wizard("Forward Wizard")
+    eq("no way back unless the step allows it", (Screen(ben,kind="task",id=two).r["task"]["back"],ben("POST",f"/suite/api/tasks/{two}/back")[0]), (False,409))
+
     def gateway_chain(title,kind,take_left,mark_right,fork=False):
         def task(i,name,to):
             return step(i,"internal.17",name,to,assignees=[dict(kind="user",value="admin")])

@@ -397,3 +397,5 @@ alter table pp_outbox add column if not exists remaining text[] not null default
 alter table pp_deployment add column if not exists node text;
 -- 0 high, 1 normal, 2 low
 alter table pp_task add column if not exists priority int not null default 1;
+-- The task this one followed in a chain, when its step lets people step back to it
+alter table pp_task add column if not exists previous bigint;

@@ -1,6 +1,6 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
 import { styledEditor, styledText, keepEditor } from './styled.js';
-import { timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog } from './core.js';
+import { timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog, confirmBox } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
 /** Milliseconds as days and time, the way expressions show an interval: 1 02:03:04 */
@@ -1643,7 +1643,8 @@ export function runScreen(el, opened, o) {
   let observer, sizeTimer, lastWidth, refreshTimer, submitting = false;
   const host = el.ownerDocument.defaultView, actionPages = new Set();
   // Tells the page there is work here to lose if the session ends
-  el.addEventListener('input', () => { el.dataset.touched = ''; }, { once: true });
+  let typed = false;
+  el.addEventListener('input', () => { el.dataset.touched = ''; typed = true; });
   const post = o.event || (b => api('POST', 'event', b));
   // What people did that the server hasn't answered yet, oldest first. A change stays here until it is saved, so a
   // dropped connection can't lose it. Each has a key: the server runs it once and answers a repeat with the screen as it is.
@@ -1764,10 +1765,7 @@ export function runScreen(el, opened, o) {
         }
         if (r.done && r.nextTask && o.chain) {
           // The process goes straight on to this person's next form, in the same place
-          opened = await api('POST', 'screen', { kind: 'task', id: r.nextTask });
-          opening = true; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.defaults.clear(); cx.legends.clear(); o.chain(opened.title);
-          schedule(opened.refreshMs); if (opened.responsive) watchWidth();
-          return soon();
+          return await enter(r.nextTask);
         }
         if (r.done) { finished = true; clearTimeout(refreshTimer); o.done?.(r.nextTask, r); return; }
         cx.errors = {};
@@ -1799,6 +1797,24 @@ export function runScreen(el, opened, o) {
   // Redrawing between mouse down and mouse up would swallow the click
   const down = () => { held = true; }, up = () => setTimeout(() => { held = false; if (later) { later = null; draw(); } }, 0);
   el.addEventListener('pointerdown', down); host.addEventListener('pointerup', up); host.addEventListener('pointercancel', up);
+  // The task before this one in a chain opens again, in the same place
+  async function enter(task) {
+    opened = await api('POST', 'screen', { kind: 'task', id: task });
+    opening = true; typed = false; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.defaults.clear(); cx.legends.clear(); o.chain(opened.title);
+    schedule(opened.refreshMs); if (opened.responsive) watchWidth();
+    soon();
+  }
+  async function goBack() {
+    const leave = () => { queue = queue.then(async () => {
+      if (finished || stopped) return;
+      try {
+        const { task } = await api('POST', 'tasks/' + opened.task.id + '/back');
+        if (!o.chain) { delete el.dataset.touched; o.go.to('/suite/tasks/' + task); return; }
+        await enter(task);
+      } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }
+    }); };
+    if (!typed || await confirmBox('Go back?', 'What you entered on this form is not kept.', 'Go back')) leave();
+  }
   const soon = () => { if (held) later = true; else draw(); };
   function draw(step) {
     const a = el.ownerDocument.activeElement, keep = !step && !opening && el.contains(a) && a.dataset.f ? { f: a.dataset.f, v: a.value, i: [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === a.dataset.f).indexOf(a), s: (() => { try { return [a.selectionStart, a.selectionEnd]; } catch { return null; } })(), text: a.matches('input:not([type=checkbox]):not([type=radio]):not([type=file]),textarea') } : null;
@@ -1806,7 +1822,7 @@ export function runScreen(el, opened, o) {
     const peers = root => [...root.querySelectorAll('button,a,input,select,textarea,summary,[tabindex="0"]')].filter(x => x.closest('[data-owner]') === root);
     const index = owner && peers(owner).indexOf(a);
     const back = keepEditor(el);
-    fill(el, ...[render(ui, cx)].flat(9).filter(Boolean));
+    fill(el, ...[render(ui, cx), opened.task?.back && !o.design && h('p', {}, h('button', { type: 'button', class: 'btn', data: { f: '#back' }, onclick: goBack }, 'Go back'))].flat(9).filter(Boolean));
     back();
     if (owner) {
       const root = [...el.querySelectorAll('[data-owner]')].find(x => x.dataset.owner === owner.dataset.owner);

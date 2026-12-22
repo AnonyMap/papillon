@@ -1219,7 +1219,7 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
     if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
     let hours: i32 = h.app.cfg.effective(&mut h.c.borrow_mut(), "cleanup.screen-hours")?.parse()?;
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &hours])?;
-    let mut result = json!({ "screen": id, "gridDownloads": grid_downloads(&src), "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src)? });
+    let mut result = json!({ "screen": id, "gridDownloads": grid_downloads(&src), "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"id":t.id, "back":t.can_go_back, "shared":t.shared, "reassign":t.can_reassign(&h.user), "return":t.can_return})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src)? });
     if let Some(profile) = performance { result["performance"] = profile }
     Ok(result)
 }
@@ -1481,7 +1481,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         let mut next = None;
         if let Some(t) = &scr.task {
             proc::complete(h, t, saved(&ctx, "ac", &t.inputs))?;
-            next = proc::next_task(h, t.process, t.token, t.id)?;
+            next = proc::follow(h, t)?;
         }
         if let Some((m, pv)) = &scr.start {
             let o = h.reg.get(m).context("This action isn't here")?;

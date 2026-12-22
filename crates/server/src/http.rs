@@ -256,6 +256,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             h.c.borrow_mut().execute("delete from pp_process_alert where username=$1 and id=$2", &[&u.username, &id.parse::<i64>()?])?;
             ok()
         }),
+        ("POST", ["tasks", id, "back"]) => tx(app, &u, |h| Ok(Resp::json(json!({ "task": crate::proc::back(h, id.parse()?)? })))),
         ("POST", ["tasks", id, action @ ("accept" | "reassign" | "return")]) => tx(app, &u, |h| {
             let data = if *action == "reassign" { r.json()? } else { J::Null };
             crate::proc::handoff(h, id.parse()?, action, data["username"].as_str().unwrap_or(""))?;
