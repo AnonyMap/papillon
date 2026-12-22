@@ -2637,13 +2637,15 @@ impl ProcHost for PHost<'_> {
                 }
                 f(vec![("User", user)])
             }
-            "papillon.generate-docx" | "papillon.generate-pdf" => {
+            "papillon.generate-docx" | "papillon.generate-pdf" | "papillon.generate-text" => {
                 let ext = if k == "papillon.generate-docx" { "docx" } else { "pdf" };
                 let folder = arg(a, "Folder");
                 let dest = (!folder.is_empty()).then(|| oid(folder));
                 if let Some(id) = &dest { self.can_add_to(id, true)? }
-                let doc = crate::office::generate(self, ext, &arg(a, "Name").to_text(), dest.as_deref(),
-                    arg(a, "Template"), arg(a, "Data"), arg(a, "Interface")).map_err(x)?;
+                let doc = if k == "papillon.generate-text" {
+                    crate::office::generate_text(self, &arg(a, "Name").to_text(), dest.as_deref(), arg(a, "Template"), arg(a, "Data"))
+                } else { crate::office::generate(self, ext, &arg(a, "Name").to_text(), dest.as_deref(),
+                    arg(a, "Template"), arg(a, "Data"), arg(a, "Interface")) }.map_err(x)?;
                 f(vec![("NewDocument", doc)])
             }
             "internal.adduser" => {

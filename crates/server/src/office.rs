@@ -114,6 +114,27 @@ fn template_bytes(ext: &str, bytes: &[u8], data: &Value, as_pdf: bool) -> Result
     word(bytes, data, as_pdf)
 }
 
+/// A new text or HTML file from a template of the same kind. Values are escaped in HTML, so data never becomes markup.
+pub fn generate_text(h: &PHost, name: &str, folder: Option<&str>, template: &Value, data: &Value) -> Result<Value> {
+    let (ext, bytes) = input(h, template)?;
+    save(h, &ext, name, folder, text_template(&ext, &bytes, data)?.as_bytes())
+}
+fn text_template(ext: &str, bytes: &[u8], data: &Value) -> Result<String> {
+    let html = matches!(ext, "html" | "htm");
+    ensure!(html || ext == "txt", "Choose a .txt or .html template");
+    let text = std::str::from_utf8(bytes).context("Save the template as UTF-8")?.trim_start_matches('\u{feff}');
+    if !html { return merge(text, data) }
+    let safe = data.fields().into_iter().flatten().map(|(k, v)| (k.clone(), Value::text(papillon_package::xml::esc_attr(&v.to_text())))).collect();
+    merge(text, &Value::map(safe))
+}
+#[test]
+fn text_templates_keep_data_out_of_markup() {
+    let data = Value::map([("Name".into(), Value::text("<b>A & \"B\"</b> {{name}}")), ("n".into(), Value::Int(3))].into());
+    assert_eq!(text_template("html", b"\xef\xbb\xbf<p title=\"{{name}}\">###n###</p>", &data).unwrap(), "<p title=\"&lt;b&gt;A &amp; &quot;B&quot;&lt;/b&gt; {{name}}\">3</p>");
+    assert_eq!(text_template("txt", b"{{n}}: {{name}}", &data).unwrap(), "3: <b>A & \"B\"</b> {{name}}");
+    assert!(text_template("txt", b"{{other}}", &data).is_err() && text_template("docx", b"", &data).is_err() && text_template("txt", &[0xff], &data).is_err());
+}
+
 pub fn save(h: &PHost, ext:&str, name:&str, folder:Option<&str>, bytes:&[u8]) -> Result<Value> {
     let name = name.trim();
     ensure!(!name.is_empty() && name.len() <= 255 && !name.contains(['/', '\\']) && !name.chars().any(char::is_control), "Give the document a file name");

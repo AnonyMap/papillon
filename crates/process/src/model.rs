@@ -146,7 +146,7 @@ pub fn kind_label(k: &str) -> &str {
         "papillon.edit-document-properties" => "Edit document properties",
         "papillon.create-knowledge-center" => "Create knowledge center",
         "papillon.generate-pdf" => "Generate PDF",
-        "papillon.generate-docx" => "Generate Word document",
+        "papillon.generate-docx" => "Generate Word document", "papillon.generate-text" => "Generate text document",
         "internal.19" => "Add group members", "papillon.remove-group-members" => "Remove group members", "internal3.createGroup" => "Create group", "internal2.deletedocument" => "Delete document", "internal2.movedocument" => "Move document", "internal.9" => "Create folder", "internal2.deletefolder" => "Delete folder", "internal2.deactivateuser" => "Deactivate user", "internal.adduser" => "Create user",
         k => k,
     }

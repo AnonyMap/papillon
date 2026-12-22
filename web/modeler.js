@@ -45,6 +45,7 @@ const PARAMS = {
   'papillon.create-knowledge-center': [['Name', 'Text', 'Name of the new top-level folder']],
   'papillon.generate-pdf': [...documentInputs, ['Interface', 'Any Type', 'For a text PDF without a template, enter an interface expression']],
   'papillon.generate-docx': documentInputs,
+  'papillon.generate-text': documentInputs.map(x => x[0] === 'Template' ? ['Template', 'Document', 'A .txt or .html file with {{field}} markers. The new file is of the same kind.'] : x),
   'papillon.update-user-profile': [['User', 'User', 'Requires an administrator'], ...['FirstName', 'LastName', 'Email', 'Department', 'Supervisor', 'Zone'].map(k => [k, k === 'Supervisor' ? 'User' : 'Text', 'Leave empty to keep the current value'])],
   'papillon.change-user-groups': [['User', 'User', 'Requires an administrator'], ['AddGroups', 'Group?list', 'Direct memberships to add'], ['RemoveGroups', 'Group?list', 'Direct memberships to remove. Rules still apply.']],
   'papillon.receive-message': [['Correlation', 'Text', 'Wait for an exact match, for example pv!orderId']],
