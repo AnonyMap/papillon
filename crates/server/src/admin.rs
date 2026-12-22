@@ -122,7 +122,11 @@ fn save_profiles(c: &mut crate::db::Conn, j: &J, by: &str) -> Result<()> {
 
 /// A new message for the same step can arrive while an old one is released.
 fn overtaken(e: postgres::Error) -> Result<u64> {
-    if e.code() == Some(&postgres::error::SqlState::UNIQUE_VIOLATION) { return deny(409, "Another message just arrived for the same step. Try again") }
+    #[cfg(not(target_arch = "wasm32"))]
+    let twice = e.as_db_error().is_some_and(|d| d.code().code() == "23505");
+    #[cfg(target_arch = "wasm32")]
+    let twice = e.as_db_error().is_some_and(|d| d.code() == "23505");
+    if twice { return deny(409, "Another message just arrived for the same step. Try again") }
     Err(e.into())
 }
 
