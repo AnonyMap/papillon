@@ -1,0 +1,201 @@
+"""Workbench keyboard and selection checks on small, invented interfaces."""
+from playwright.sync_api import expect
+
+
+def designer_edits(home, url, tag):
+    first, second = home.evaluate("""async tag => {
+      const {api} = await import('/suite/static/core.js');
+      const {uuid:app} = await api('POST', 'studio/apps', {name:'Editing ' + tag, prefix:'K'+tag.slice(-3)});
+      const make = async (name, expression) => (await api('POST', 'studio/objects',
+        {kind:'interface', name:name+tag, app, expression})).uuid;
+      return [await make('Start', '{a!textField(label:"One"), a!textField(label:"Two")}'),
+              await make('End', '{a!textField(label:"Other")}')];
+    }""", tag)
+    g, other = home.context.new_page(), home.context.new_page()
+    errors = []
+    for page, uuid in ((g, first), (other, second)):
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(url + "/suite/design/object/" + uuid)
+        page.locator(".canvas .field").first.click()
+
+    def state(names, selection, page=g):
+        expect(page.locator(".canvas .field .lbl")).to_have_text(names)
+        expect(page.locator("#p-label")).to_have_value(selection)
+        expect(page.locator(".ol.sel")).to_have_count(1)
+
+    press = g.keyboard.press
+    # Leave no target selected. Pasting must still work on the empty page.
+    other.keyboard.press("Control+x")
+    expect(other.locator(".canvas .field")).to_have_count(0)
+    other.keyboard.press("Control+v")
+    state(["Other"], "Other", other)
+    other.keyboard.press("Control+z")
+    expect(other.locator(".canvas .field")).to_have_count(0)
+    other.keyboard.press("Control+z")
+    state(["Other"], "Other", other)
+    press("Control+c")
+    other.keyboard.press("Control+v")
+    state(["Other", "One"], "One", other)
+    other.keyboard.press("Control+z")
+    state(["Other"], "Other", other)
+    other.keyboard.press("Control+y")
+    state(["Other", "One"], "One", other)
+    press("Control+d")
+    press("Alt+ArrowDown")
+    state(["One", "Two", "One"], "One")
+    press("Control+z")
+    state(["One", "One", "Two"], "One")
+    press("Control+z")
+    state(["One", "Two"], "One")
+    press("Control+Shift+z")
+    press("Control+Shift+z")
+    state(["One", "Two", "One"], "One")
+    g.locator("#p-label").fill("Last")
+    press("Tab")
+    state(["One", "Two", "Last"], "Last")
+    g.get_by_role("button", name="Undo", exact=True).click()
+    state(["One", "Two", "One"], "One")
+    g.get_by_role("button", name="Redo", exact=True).click()
+    state(["One", "Two", "Last"], "Last")
+    fields = g.locator(".canvas .field")
+    fields.last.drag_to(fields.first, target_position={"x":40, "y":3})
+    state(["Last", "One", "Two"], "Last")
+    press("Control+z")
+    state(["One", "Two", "Last"], "Last")
+    press("Control+y")
+    state(["Last", "One", "Two"], "Last")
+    g.get_by_role("button", name="Component actions").click()
+    g.get_by_role("menuitem", name="Cut").click()
+    state(["One", "Two"], "One")
+    other.keyboard.press("Control+v")
+    state(["Other", "One", "Last"], "Last", other)
+    press("Control+z")
+    state(["Last", "One", "Two"], "Last")
+    press("Control+y")
+    state(["One", "Two"], "One")
+    press("Control+v")
+    state(["One", "Last", "Two"], "Last")
+    # The delayed preview of a label edit must not blur or overwrite the
+    # instructions that are already being typed.
+    held = []
+    g.route("**/api/screen", lambda route: held.append(route), times=1)
+    g.locator("#p-label").fill("Updated")
+    instructions = g.locator("#p-instructions")
+    with g.expect_request("**/api/screen"):
+        instructions.fill("Keep typing")
+    held[0].continue_()
+    state(["One", "Updated", "Two"], "Updated")
+    expect(instructions).to_be_focused()
+    expect(instructions).to_have_value("Keep typing")
+    press("Tab")
+    expect(g.locator(".canvas .field .help")).to_have_text("Keep typing")
+    press("Control+z")
+    expect(g.locator(".canvas .field .help")).to_have_count(0)
+    state(["One", "Updated", "Two"], "Updated")
+    press("Control+z")
+    state(["One", "Last", "Two"], "Last")
+    # A cancelled dialog is not an edit. Adding a local wraps the entire
+    # interface, so the selected call moves even though its label is unchanged.
+    local = g.get_by_role("button", name="Add local variable")
+    local.click()
+    dialog = g.locator("dialog[open]")
+    dialog.get_by_role("button", name="Cancel").click()
+    state(["One", "Last", "Two"], "Last")
+    expect(g.get_by_role("button", name="Redo", exact=True)).to_be_enabled()
+    local.click()
+    dialog.get_by_label("Name", exact=True).fill("example")
+    dialog.locator("textarea").fill("7")
+    dialog.get_by_role("button", name="Add", exact=True).click()
+    value = g.get_by_role("button", name="Value of example")
+    expect(value).to_have_text("7")
+    state(["One", "Last", "Two"], "Last")
+    expect(g.get_by_role("button", name="Redo", exact=True)).to_be_disabled()
+    press("Control+z")
+    expect(value).to_have_count(0)
+    state(["One", "Last", "Two"], "Last")
+    press("Control+y")
+    expect(value).to_have_text("7")
+    state(["One", "Last", "Two"], "Last")
+    press("Control+s")
+    expect(g.locator(".ed-head .saved")).to_be_visible()
+    g.reload()
+    expect(g.locator(".canvas .field .lbl")).to_have_text(["One", "Last", "Two"])
+    g.close()
+    other.close()
+    assert not errors, errors
+
+
+def expression_edits(g):
+    g.evaluate("""async () => {
+      const {exprEditor} = await import('/suite/static/expr.js');
+      window.editor = exprEditor('', {height:'360px', label:'Trial'});
+      document.body.replaceChildren(editor.el);
+    }""")
+    ta = g.get_by_label("Trial")
+    press = g.keyboard.press
+    select = lambda a, b: ta.evaluate("(e, p) => e.setSelectionRange(...p)", [a, b])
+    source = 'İ "A.b" Axb A.B A.b'
+    ta.fill(source)
+    select(0, 0)
+    press("Control+h")
+    find = g.get_by_label("Find", exact=True)
+    find.fill("a.b")
+    expect(g.locator(".editor-find")).to_contain_text("3 found")
+    find.press("Enter")
+    assert ta.evaluate("e => e.value.slice(e.selectionStart,e.selectionEnd)") == "A.b"
+    g.get_by_label("Replace with").fill("$1")
+    g.get_by_role("button", name="Replace", exact=True).click()
+    expect(ta).to_have_value('İ "$1" Axb A.B A.b')
+    g.get_by_role("button", name="Replace all").click()
+    expect(ta).to_have_value('İ "$1" Axb $1 $1')
+    expect(g.locator(".editor-find")).to_contain_text("0 found")
+    press("Escape")
+    expect(g.locator(".editor-find")).to_be_hidden()
+    press("Control+z")
+    expect(ta).to_have_value('İ "$1" Axb A.B A.b')
+
+    src = '{\n  1,\n  2,\n  3\n}'
+    ta.fill(src)
+    select(4, src.index("  3"))
+    press("Control+/")
+    expect(ta).to_have_value('{\n  /* 1, */\n  /* 2, */\n  3\n}')
+    press("Control+/")
+    expect(ta).to_have_value(src)
+    ta.fill('sum({")", /* } */ 2})')
+    select(3, 3)
+    expect(g.locator(".matched")).to_have_text(["(", ")"])
+    select(5, 5)
+    expect(g.locator(".matched")).to_have_text(["{", "}"])
+    ta.fill("sum(")
+    expect(g.locator(".unmatched")).to_have_text("(")
+    ta.fill('\n = {\n  "🍐",\n ]')
+    g.get_by_role("button", name="Line 4").click()
+    assert ta.evaluate("e => e.value.slice(e.selectionStart)") == ' ]'
+    ta.fill("")
+    g.keyboard.type("a!textFi")
+    options = g.locator(".suggest:visible [role=option]")
+    expect(options.first).to_contain_text("a!textField")
+    press("Enter")
+    expect(ta).to_have_value("a!textFi\n")
+    ta.fill("")
+    g.keyboard.type("a!textFi")
+    expect(options.first).to_contain_text("a!textField")
+    press("Tab")
+    expect(ta).to_have_value("a!textFi  ")
+    ta.fill("")
+    g.keyboard.type("a!textFi")
+    expect(options.first).to_contain_text("a!textField")
+    press("ArrowDown")
+    press("Enter")
+    expect(ta).to_have_value("a!textField()")
+    ta.fill("a!textFi")
+    press("Control+Space")
+    expect(options.first).to_contain_text("a!textField")
+    press("Enter")
+    expect(ta).to_have_value("a!textField()")
+    ta.fill("")
+    g.keyboard.type('"a!textFi')
+    g.wait_for_timeout(250)
+    expect(options).to_have_count(0)
+    press("Tab")
+    expect(ta).to_have_value('"a!textFi  ')

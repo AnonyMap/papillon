@@ -12,6 +12,9 @@ from accessibility import audit
 from tutorial import tutorial
 from clumsy import clumsy
 from slow_browser import slow_browser
+from large_screens import large_screens
+from editor_browser import designer_edits, expression_edits
+from print_browser import print_pages
 from workbench import workbench
 import builders
 URL, OUT = (sys.argv + ["http://127.0.0.1:8080", "/tmp"])[1:3] if len(sys.argv) > 2 else ((sys.argv + ["http://127.0.0.1:8080"])[1], None)
@@ -441,6 +444,12 @@ with sync_playwright() as p:
     slow.on("pageerror", lambda e: problems.append(f"slow browser: {e}"))
     slow.goto(URL + "/suite/")
     expect(slow.get_by_role("heading", name="Home")).to_be_visible()
+    designer_edits(adm, URL, TAG)
+    expression_edits(slow)
+    paper = adm.context.new_page()
+    print_pages(paper, URL)
+    paper.close()
+    large_screens(slow)
     slow_browser(slow, URL)
     slow.close()
     done("lost replies, duplicate paging, pending uploads and model drafts")

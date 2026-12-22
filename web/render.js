@@ -1218,7 +1218,7 @@ function grid(v, cx) {
   }), presets, active && h('button', { type: 'button', class: 'linkish', onclick: () => op({ search: '', filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
   return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label), helpTip(v)), v.recordActions && actions({ actions: v.recordActions, display: v.actionsDisplay, style: v.actionsStyle, openActionsIn: v.openActionsIn }, cx), search, refresh, download, count),
     search && smart && h('p', { class: 'help' }, smart + ' search is unavailable. Searching by keyword.'), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
-    h('div', { style: { height, border: v.borderStyle === 'LIGHT_WITH_OUTER_BORDERS' ? '1px solid var(--line)' : null }, role: 'region', tabindex: 0, 'aria-label': text(v.label) || 'Grid', class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: v.shadeAlternateRows ? 'table shaded' : 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label), helpTip(c), c.accessibilityText && h('span', { class: 'sr' }, text(c.accessibilityText))); }))),
+    h('div', { style: { height, border: v.borderStyle === 'LIGHT_WITH_OUTER_BORDERS' ? '1px solid var(--line)' : null }, role: 'region', tabindex: 0, 'aria-label': text(v.label) || 'Grid', class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: v.shadeAlternateRows ? 'table shaded' : 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'data-heading': c.sortKey ? text(c.label) : null, 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label), helpTip(c), c.accessibilityText && h('span', { class: 'sr' }, text(c.accessibilityText))); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
     notices(v, cx), total > size && h('div', { class: 'pager', 'aria-live': 'polite' }, `${from}–${Math.min(from + size - 1, total)}` + (v.pagingControls === 'STANDARD' ? '' : ' of ' + total),
       v.pagingControls === 'ROW_COUNT' && h('button', { type: 'button', class: 'btn small', disabled: from <= 1, onclick: () => op({ start: 1 }) }, 'First'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right')),
@@ -1530,7 +1530,8 @@ function chartContents(v, cx, source, hidden, toggle) {
     const left = bar ? 130 : v.tickDisplay ? 100 : L, span = bar ? W - left - 16 : H - B - 8, band = (bar ? H - B - 8 : W - left - 8) / n;
     const at = d => (bar ? left : H - B) + (bar ? 1 : -1) * span * (d / step - lo) / (hi - lo);
     const center = i => (bar ? 8 : left) + (i + .5) * band;
-    const fmt = x => x.toLocaleString(undefined, { maximumSignificantDigits: 5 }) + (percent ? '%' : '');
+    const numbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5 });
+    const fmt = x => numbers.format(x) + (percent ? '%' : '');
     const tick = x => Math.abs(x) >= 10000 ? x.toLocaleString(undefined, { notation: 'compact' }) : fmt(x);
     const axis = t => !percent && v.tickDisplay?.[t - lo] != null ? kpiNumber(t * step, text(v.tickDisplay[t - lo])) : tick(t * step);
     if (v.yAxisStyle !== 'NONE') for (let t = lo; t <= hi; t++) {
@@ -1538,8 +1539,12 @@ function chartContents(v, cx, source, hidden, toggle) {
       if (v.yAxisStyle !== 'MINIMAL' || !t) g.push(h('line', { class: 'axis', ...(bar ? { x1: a, x2: a, y1: 8, y2: H - B } : { x1: left, x2: W - 8, y1: a, y2: a }) }));
       g.push(h('text', bar ? { x: a, y: H - 8, 'text-anchor': 'middle' } : { x: left - 6, y: a + 4, 'text-anchor': 'end' }, axis(t)));
     }
+    // Every category remains in the data table and tooltips even when the
+    // axis is too crowded to label each one.
+    const stride = band < 16 ? Math.ceil((bar ? 16 : 42) / band) : 1;
     if (v.xAxisStyle !== 'NONE') cats.forEach((c, i) => {
-      const len = bar ? 18 : Math.max(2, Math.floor(band / 7));
+      if (i % stride) return;
+      const len = bar ? 18 : Math.max(2, Math.floor(stride * band / 7));
       g.push(h('text', bar ? { x: left - 8, y: center(i) + 4, 'text-anchor': 'end' } : { x: center(i), y: H - 8, 'text-anchor': 'middle' }, c.length > len ? c.slice(0, len - 1) + '…' : c));
     });
     series.forEach((s, j) => {
@@ -1998,12 +2003,26 @@ export const drawable = new Set(Object.keys(C));
 export function runScreen(el, opened, o) {
   el.classList.add('screen');
   let ui = opened.ui, revision = opened.revision, finished = false, stopped = false, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
-  let opening = true;
+  let opening = true, displayed;
   let observer, sizeTimer, lastWidth, refreshTimer, submitting = false;
   const host = el.ownerDocument.defaultView, actionPages = new Set();
+  // Single-line controls clip long values on paper. Mirror the current draft
+  // for printing only, leaving the live inputs, focus and change handlers intact.
+  const afterPrint = () => el.querySelectorAll('.print-value').forEach(x => x.remove());
+  const beforePrint = () => {
+    afterPrint();
+    for (const x of el.querySelectorAll('input[type=text][data-f], textarea[data-f], select[data-f], .chart figcaption button, .table button.linkish')) {
+      const value = x.tagName === 'SELECT' ? [...x.selectedOptions].map(o => o.textContent).join(', ')
+        : x.tagName === 'BUTTON' ? x.textContent : x.value;
+      x.after(h('span', { class: 'print-value' }, value));
+    }
+  };
+  host.addEventListener('beforeprint', beforePrint);
+  host.addEventListener('afterprint', afterPrint);
   // Tells the page there is work here to lose if the session ends
   let typed = false;
-  el.addEventListener('input', () => { el.dataset.touched = ''; typed = true; });
+  const touched = () => { el.dataset.touched = ''; typed = true; };
+  el.addEventListener('input', touched);
   let conflict;
   function failed(e) {
     if (e.code === 409 || opened.task && /isn.t assigned to you|no longer open/.test(e.message)) {
@@ -2026,6 +2045,30 @@ export function runScreen(el, opened, o) {
   const rowsOf = v => JSON.stringify(v, (k, x) => k === '#id' && !byPlace(x) ? undefined : x).match(/"#id":"[^"]*"/g)?.join() || '';
   let presses = 0, shifts = 0, drawnShifts = 0;
   const isChange = b => 'value' in b && !('submit' in b);
+  // If the only change is an echoed text value, the browser already drew it.
+  // Compare the entire reply before keeping the DOM (including dependent fields,
+  // row identities and validation messages). Never infer success from the request.
+  function echoed(before, after, id, value) {
+    let found = false;
+    function matches(a, b) {
+      if (a === b) return true;
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+      if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => matches(v, b[i]));
+      if (Array.isArray(b)) return false;
+      if (a['#id'] === id && ['textField', 'paragraphField'].includes(a['#t'])) {
+        if (found || a.validations || b.value !== value) return false;
+        found = true;
+        a = { ...a, value };
+      }
+      const keys = Object.keys(a);
+      return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && matches(a[k], b[k]));
+    }
+    if (!matches(before, after) || !found) return false;
+    const inputs = el.querySelectorAll(`input[data-f="${CSS.escape(id)}"],textarea[data-f="${CSS.escape(id)}"]`);
+    if (inputs.length !== 1 || inputs[0].value !== (value ?? '')) return false;
+    inputs[0]._v = inputs[0].value;
+    return true;
+  }
   async function deliver(body) {
     body.revision ??= revision;
     for (let wait = 500; ; wait *= 2) {
@@ -2151,11 +2194,13 @@ export function runScreen(el, opened, o) {
           return await enter(r.nextTask);
         }
         if (r.done) { finished = true; clearTimeout(refreshTimer); o.done?.(r.nextTask, r); return; }
+        const kept = displayed === ui && !press && !picking && !held && !later && busy === 1 && !r.problems &&
+          !Object.keys(cx.errors).length && echoed(ui, r.ui, id, body.value);
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
         if (r.record) o.record?.(r.record);
         if (r.ui !== undefined) ui = r.ui; if (r.vars || r.performance) o.vars?.(r.vars, r.performance);
-        soon();
+        if (kept) { displayed = ui; o.drawn?.(ui); } else soon();
         if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.msgs[role=alert]') || el.querySelector('.error'))?.focus?.());
       } catch (e) {
         failed(e);
@@ -2278,11 +2323,18 @@ export function runScreen(el, opened, o) {
       // Sites build the screen before mounting it. Leave any intervening user focus alone.
       else if (scopes.length) host.requestAnimationFrame(() => { if (el.ownerDocument.activeElement === el.ownerDocument.body) focus(); });
     }
-    opening = false; drawnShifts = shifts;
+    opening = false; drawnShifts = shifts; displayed = ui;
     o.drawn?.(ui);
   }
   draw();
   schedule(opened.refreshMs);
   if (opened.responsive) watchWidth();
-  return { history: cx.history, refresh: () => cx.send('', { refresh: true }), redraw: draw, stop: () => { finished = stopped = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer); host.removeEventListener('pointerup', up); host.removeEventListener('pointercancel', up); for (const close of actionPages) close(); }, get ui() { return ui; } };
+  function stop() {
+    finished = stopped = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer);
+    host.removeEventListener('beforeprint', beforePrint); host.removeEventListener('afterprint', afterPrint);
+    host.removeEventListener('pointerup', up); host.removeEventListener('pointercancel', up);
+    el.removeEventListener('pointerdown', down); el.removeEventListener('input', touched);
+    for (const close of actionPages) close();
+  }
+  return { history: cx.history, refresh: () => cx.send('', { refresh: true }), redraw: draw, stop, get ui() { return ui; } };
 }

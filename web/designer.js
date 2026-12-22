@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Interface designer: palette, live preview and settings, all editing one expression.
-import { fill, h, api, icon, input, select, toast, dialog, field, undoStack, popMenu, splitter, ICONS, btn, brand, act as run } from './core.js';
+import { session, fill, h, api, icon, input, select, toast, dialog, field, undoStack, popMenu, splitter, ICONS, btn, brand, act as run } from './core.js';
 import { runScreen, text as plainText } from './render.js';
 import { pick, inputsPanel, editRuleInput, valueButton, testBox, defaults, typeName, enc, pane, handle } from './studio.js';
 import { exprEditor, quoted, allNames } from './expr.js';
@@ -15,13 +15,38 @@ const isPart = n => PARAMS[n] || /(Layout|Field|Item|Widget|Column|Step|Link|Ser
 /** Components that can stand in for each other, keeping the settings they share. */
 const SWAP = [['textField', 'paragraphField', 'integerField', 'floatingPointField', 'dateField', 'dateTimeField', 'styledTextEditorField', 'dropdownField', 'multipleDropdownField', 'radioButtonField', 'checkboxField', 'toggleField', 'pickerFieldUsers', 'pickerFieldGroups'], ['columnChartField', 'barChartField', 'lineChartField', 'areaChartField'], ['cardLayout', 'boxLayout', 'sectionLayout']];
 
+// Like process steps, components travel between editor tabs for this login.
+let channel, owner, clip;
+const login = () => JSON.stringify([session.user?.username, session.signIn?.at]);
+function shareComponents() {
+  const key = login();
+  if (owner === key) return;
+  channel?.close();
+  owner = key;
+  try { clip = JSON.parse(sessionStorage.getItem('pp-component-' + key)); }
+  catch { clip = null; }
+  if (!window.BroadcastChannel || !session.user) return;
+  channel = new BroadcastChannel('papillon-components-' + key);
+  channel.onmessage = ({ data }) => {
+    if (key !== login()) return;
+    if (data === 'request') { if (clip) channel.postMessage(clip); }
+    else if (typeof data?.code === 'string' && (!clip || data.at >= clip.at)) remember(data);
+  };
+  channel.postMessage('request');
+}
+function remember(data) {
+  clip = data;
+  try { sessionStorage.setItem('pp-component-' + owner, JSON.stringify(data)); }
+  catch { /* The in-memory copy still works if tab storage is full. */ }
+}
+
 export async function designer(st, body) {
   const { o } = st, ro = !st.can, tests = await defaults(st);
   o.data.params ??= [];
-  let src = o.data.definition || '', sel = null, want = null, mode = 'design', trying = false, seq = 0, live = null, timer = null, idx = x => x, vars = {}, dead = false;
+  let src = o.data.definition || '', sel = null, mode = 'design', trying = false, seq = 0, live = null, timer = null, idx = x => x, vars = {}, dead = false;
   const canvas = h('div', { class: 'canvas screen' }), over = h('div', { class: 'over' }), frame = h('div', { class: 'frame' }, canvas, over), problem = h('div', {});
   const tree = h('div', { class: 'tree-box' }), props = h('div', { class: 'props' }), data = h('div', { class: 'data-box' });
-  let profiling = false;
+  let profiling = false, drawnSource = '';
   const performancePane = h('div', { class: 'props' }), config = pane('Component Configuration', null, props);
   const metrics = h('div', { class: 'cfg-tabs', role: 'group', 'aria-label': 'Inspector' });
   function inspector(on) {
@@ -46,51 +71,104 @@ export async function designer(st, body) {
         : h('p', { class: 'muted' }, 'No calls to display.'));
   }
   inspector(false);
-  const ed = exprEditor(src, { label: 'Interface expression', kind: 'interface', readonly: ro, height: '100%', check: false, vars: () => names(), onchange: v => { src = v; keep(); changed(); } });
-  const keep = () => { st.change.expression = src; st.change.params = o.data.params.map(p => ({ name: p.name, type: p.type, description: p.description || '' })); st.touch(); clearTimeout(keep.t); keep.t = setTimeout(() => past.record(), mode === 'code' ? 900 : 0); };
-  const changed = () => { clearTimeout(timer); timer = setTimeout(preview, 350); };
+  const ed = exprEditor(src, { label: 'Interface expression', kind: 'interface', readonly: ro, height: '100%', check: false, vars: () => names(), onchange: v => {
+    sel = S.follow(src, v, sel) || (pending && S.follow(current.src, v, current.sel)) || null;
+    src = v; keep(); seq++;
+    clearTimeout(timer); timer = setTimeout(preview, 350);
+  } });
   const names = () => [...o.data.params.map(p => ['ri!' + p.name, typeName(p.type)]), ...(S.locals(src) || []).map(v => ['local!' + v.name, 'local variable'])];
-  /** What was selected in each state, so undo and redo bring it back. */
-  const selAt = new Map(), state = () => JSON.stringify([src, o.data.params]);
-  const past = undoStack(() => JSON.stringify([src, o.data.params]), s => { [src, o.data.params] = JSON.parse(s); ed.value = src; want = selAt.get(s) ?? null; sel = null; st.change.expression = src; st.change.params = o.data.params; st.touch(); preview(); }, () => st.historyChanged());
-  st.useHistory({ get canUndo() { return past.canUndo; }, get canRedo() { return past.canRedo; }, undo: () => past.undo(), redo: () => past.redo() });
-  st.failed = e => { if (mode !== 'code') toast('The expression has a mistake. Open the expression view to see it', true); ed.problem(e.message); };
+  const touch = () => {
+    st.change.expression = src;
+    st.change.params = o.data.params.map(p => ({ name: p.name, type: p.type, description: p.description || '' }));
+    st.touch();
+  };
+  // Selection belongs to a visit to a state. Two visits with identical source
+  // can have different selections. Clicking alone must not add an undo step.
+  const snapshot = () => ({ src, params: JSON.stringify(o.data.params), sel });
+  let current = snapshot(), pending;
+  const past = undoStack(() => current, state => {
+    current = state; src = state.src; sel = state.sel; o.data.params = JSON.parse(state.params);
+    ed.value = src; touch(); drawData(); preview();
+  }, () => st.historyChanged());
+  const record = () => {
+    clearTimeout(pending); pending = null;
+    const next = snapshot();
+    if (current.src !== next.src || current.params !== next.params) { current = next; past.record(); }
+    else { current.sel = sel; st.historyChanged(); }
+  };
+  const keep = () => {
+    touch(); clearTimeout(pending);
+    if (mode === 'code' && document.activeElement === ed.ta) { pending = setTimeout(record, 900); st.historyChanged(); }
+    else record();
+  };
+  ed.ta.addEventListener('blur', () => { if (pending) record(); });
+  st.useHistory({
+    get canUndo() { return !!pending || past.canUndo; }, get canRedo() { return !pending && past.canRedo; },
+    undo: () => { if (pending) record(); past.undo(); }, redo: () => past.redo()
+  });
+  st.failed = e => { if (mode !== 'code') toast('The expression has a mistake. Open the expression view to see it', true); ed.problem(e.message, e.at); };
 
   /** Applies an edit made through the designer. `at` selects the component that starts there. */
-  const edit = (next, at) => { if (next == null || next === src) return; src = next; ed.value = src; want = at ?? sel?.[0] ?? null; keep(); selAt.set(state(), want); preview(); };
+  const edit = (next, at) => {
+    if (next == null) return;
+    if (next === src) {
+      const c = S.components(src).find(x => x.s === at);
+      if (c) choose([c.s, c.e]);
+      return;
+    }
+    const c = at != null && S.components(next).find(x => x.s === at);
+    sel = c ? [c.s, c.e] : S.follow(src, next, sel);
+    src = next; ed.value = src; keep(); preview();
+  };
 
   async function preview() {
+    clearTimeout(timer);
     if (dead) return; if (!body.isConnected && live) { dead = true; live.stop(); return; }
     const n = ++seq, text = src, measure = profiling; showPerformance(null);
     if (!text.trim()) { live?.stop(); live = null; sel = null; vars = {}; fill(problem); fill(over); fill(canvas, ro ? h('p', { class: 'empty' }, 'This interface is empty.') : templates()); drawTree(); drawProps(); drawData(); return; }
     try {
       const r = await api('POST', 'screen', { kind: 'preview', interface: o.uuid, performance: measure, expression: text, inputs: Object.fromEntries(o.data.params.map(p => [p.name, { expr: tests[p.name]?.expr || '', type: p.type }])) });
       if (n !== seq) return;
-      fill(problem); ed.note(''); live?.stop(); idx = S.byteIndex(text); vars = r.vars || {}; showPerformance(r.performance);
+      fill(problem); ed.note(''); live?.stop(); drawnSource = text; idx = S.byteIndex(text); vars = r.vars || {}; showPerformance(r.performance);
       live = runScreen(canvas, r, { design: true, performance: () => profiling, inspect: () => designing(), go: { to: () => toast('Links don’t leave the preview'), recordPath: () => '#' }, done: () => toast('The form would be submitted'), drawn, vars: (v, profile) => { if (n !== seq) return; showPerformance(profile); vars = v || vars; drawData(); } });
       if (profiling && !measure) live.refresh();
       if (!canvas.children.length) fill(canvas, h('p', { class: 'empty' }, 'Nothing is shown yet. Drag a component here.'));
       drawData();
     } catch (e) {
       if (n !== seq) return; const line = e.at ? text.slice(0, S.byteIndex(text)(e.at[0])).split('\n').length : null;
-      fill(problem, h('div', { class: 'notice row' }, h('span', { class: 'grow' }, 'The interface can’t be shown: ', e.message, line && ` (line ${line})`), mode !== 'code' && btn('Go to it', () => { setMode('code'); if (line) ed.goto(line); }, 'small'), past.canUndo && btn('Undo', () => past.undo(), 'small')));
+      fill(problem, h('div', { class: 'notice row' }, h('span', { class: 'grow' }, 'The interface can’t be shown: ', e.message, line && ` (line ${line})`), mode !== 'code' && btn('Go to it', () => { setMode('code'); if (line) ed.goto(line); }, 'small'), (pending || past.canUndo) && btn('Undo', () => { if (pending) record(); past.undo(); }, 'small')));
       ed.problem(e.message, line); drawTree(); drawProps();
     }
   }
   const designing = () => mode === 'design' && !trying;
-  const spanOf = e => { const [a, b] = e.dataset.span.split(',').map(Number); return [idx(a), idx(b)]; };
+  const spanOf = e => {
+    const span = e.dataset.span.split(',').map(Number).map(idx);
+    // A setting can commit on blur just before a click on another component.
+    return src === drawnSource ? span : S.follow(drawnSource, src, span);
+  };
   /** The nearest component written in this interface, not one inside a rule it calls. */
-  const own = t => { for (let e = t.closest?.('[data-cid]'); e && canvas.contains(e); e = e.parentElement?.closest('[data-cid]')) if (e.dataset.span && !called(e.dataset.cid) && S.callName(src, spanOf(e))) return e; return null; };
-  const elsOf = s => s ? [...canvas.querySelectorAll('[data-span]')].filter(x => !called(x.dataset.cid) && spanOf(x)[0] === s[0] && spanOf(x)[1] === s[1]) : [];
+  const own = t => {
+    for (let e = t.closest?.('[data-cid]'); e && canvas.contains(e); e = e.parentElement?.closest('[data-cid]')) {
+      if (!e.dataset.span || called(e.dataset.cid)) continue;
+      const span = spanOf(e);
+      if (span && S.callName(src, span)) return e;
+    }
+    return null;
+  };
+  const elsOf = s => s && src === drawnSource ? [...canvas.querySelectorAll('[data-span]')].filter(x => {
+    const [a, b] = spanOf(x);
+    return !called(x.dataset.cid) && a === s[0] && b === s[1];
+  }) : [];
   const chain = () => sel ? S.components(src).filter(c => c.s <= sel[0] && c.e >= sel[1] && isPart(c.name)) : [];
   function drawn() {
     canvas.classList.toggle('designing', designing());
-    if (want != null) { const c = S.components(src).find(x => x.s === want); sel = c ? [c.s, c.e] : null; want = null; }
-    else if (sel && !S.components(src).some(c => c.s === sel[0] && c.e === sel[1])) sel = null;
     if (designing() && !ro) for (const e of canvas.querySelectorAll('[data-span]')) if (!called(e.dataset.cid)) e.draggable = true;
-    mark(); drawTree(); drawProps();
+    mark(); drawTree();
+    // A property commits on blur. The next one may already contain an
+    // uncommitted draft when the previous preview returns.
+    if (!props.contains(document.activeElement) || !typing) drawProps();
   }
-  const choose = s => { sel = s; selAt.set(state(), s?.[0]); mark(); drawTree(); drawProps(); if (mode === 'code' && s) { ed.goto(src.slice(0, s[0]).split('\n').length); } };
+  const choose = s => { sel = s; if (!pending) current.sel = s; mark(); drawTree(); drawProps(); if (mode === 'code' && s) { ed.goto(src.slice(0, s[0]).split('\n').length); } };
 
   // Outlines and the name tag sit in a layer above the preview, so they never move its contents
   const box = (e, cls, ...k) => { const r = e.getBoundingClientRect(), f = frame.getBoundingClientRect(); return h('div', { class: cls, style: { left: r.left - f.left - 4 + 'px', top: r.top - f.top - 4 + 'px', width: r.width + 8 + 'px', height: r.height + 8 + 'px' } }, k); };
@@ -99,7 +177,7 @@ export async function designer(st, body) {
     if (trying) return fill(over); let els = elsOf(sel);
     // Parts without a shape of their own, such as grid columns, show the component they belong to
     if (sel && !els.length) for (const c of chain().reverse()) { els = elsOf([c.s, c.e]); if (els.length) break; }
-    const n = sel && S.callName(src, sel), h1 = hover && !els.includes(hover) && hover.isConnected ? hover : null;
+    const n = sel && S.callName(src, sel), h1 = src === drawnSource && hover && !els.includes(hover) && hover.isConnected ? hover : null;
     fill(over, h1 && box(h1, 'ol hov', h('span', { class: 'ol-tag' }, title(S.callName(src, spanOf(h1)) || ''))), els.map((e, i) => box(e, 'ol sel', i === 0 && designing() && h('span', { class: 'ol-tag' }, title(n), !ro && h('button', { type: 'button', 'aria-label': `Actions for ${title(n)}`, onclick: x => { x.stopPropagation(); actions(x.currentTarget); } }, icon('chevron-down'))))));
     for (const t of over.querySelectorAll('.ol-tag')) if (t.getBoundingClientRect().top < frame.parentNode.getBoundingClientRect().top + 2) t.classList.add('in');
   }
@@ -107,15 +185,35 @@ export async function designer(st, body) {
   canvas.addEventListener('pointermove', e => { if (!designing()) return; const t = own(e.target); if (t !== hover) { hover = t; mark(); } });
   canvas.addEventListener('pointerleave', () => { hover = null; mark(); });
   canvas.addEventListener('click', e => { if (!designing() || e.target.closest('.templates')) return; e.preventDefault(); e.stopPropagation(); const t = own(e.target); choose(t ? spanOf(t) : null); }, true);
-  canvas.addEventListener('contextmenu', e => { if (!designing() || ro) return; const t = own(e.target); if (!t) return; e.preventDefault(); choose(spanOf(t)); actions({ x: e.clientX, y: e.clientY }); });
+  canvas.addEventListener('contextmenu', e => {
+    if (!designing() || ro) return;
+    const t = own(e.target), point = { x: e.clientX, y: e.clientY };
+    if (!t && !clip) return;
+    e.preventDefault();
+    if (!t) return popMenu(point, [['file', 'Paste component', () => add(clip.code, null), { key: 'Ctrl+V' }]]);
+    choose(spanOf(t)); actions(point);
+  });
 
   // What can be done with the selected component
-  let clip = sessionStorage.getItem('pp-clip');
+  shareComponents();
   const act = {
     up: () => { const r = S.move(src, sel, -1); r && edit(r.src, r.at); }, down: () => { const r = S.move(src, sel, 1); r && edit(r.src, r.at); },
-    copy: () => { clip = S.copy(src, sel); sessionStorage.setItem('pp-clip', clip); toast('Copied'); }, cut: () => { act.copy(); act.remove(); },
-    paste: () => { if (clip) add(clip, sel); }, duplicate: () => { const r = S.insertBeside(src, sel, S.copy(src, sel)); r && edit(r.src, r.at); },
-    remove: () => { const s = sel, p = chain().at(-2); sel = null; edit(S.remove(src, s), p ? p.s : -1); },
+    copy: () => {
+      remember({ code: S.copy(src, sel), at: Date.now() });
+      channel?.postMessage(clip); toast('Copied');
+    },
+    cut: () => { act.copy(); act.remove(); },
+    paste: () => { if (clip) add(clip.code, sel); else toast('Copy a component first'); },
+    duplicate: () => {
+      const r = S.insertBeside(src, sel, S.copy(src, sel));
+      if (r) edit(r.src, r.at); else toast('Use the expression view to duplicate this component', true);
+    },
+    remove: () => {
+      const next = S.remove(src, sel);
+      if (next === src) return toast('Use the expression view to remove this component', true);
+      const sibling = S.neighbor(src, sel);
+      edit(next, sibling ?? chain().at(-2)?.s);
+    },
     parent: () => { const p = chain().at(-2); if (p) choose([p.s, p.e]); },
     wrap: (code, into) => { const c = S.copy(src, sel), w = S.insertInto(code, [0, code.length], into, c).src, at = sel[0], ind = /^[ \t]*/.exec(src.slice(src.lastIndexOf('\n', at - 1) + 1))[0]; edit(src.slice(0, at) + w.replace(/\n/g, '\n' + ind) + src.slice(sel[1]), at); },
     unwrap: () => { const n = S.callName(src, sel), kids = S.listItems(src, sel, INSIDE[n]); if (!kids?.length) return toast('There is nothing inside to keep', true); const at = sel[0], code = kids.map(k => S.copy(src, k)); let s = src, p = sel; for (const c of [...code].reverse()) { const r = S.insertBeside(s, p, c); if (!r) return; s = r.src; } const out = S.remove(s, p); edit(out, at); },
@@ -127,23 +225,36 @@ export async function designer(st, body) {
   };
   function actions(at) {
     if (!sel) return; const pos = S.siblings(src, sel), n = S.callName(src, sel), inside = INSIDE[n] && n !== 'sideBySideItem';
-    popMenu(at, [title(n), ['copy', 'Duplicate', act.duplicate, { key: 'Ctrl+D' }], ['copy', 'Copy', act.copy, { key: 'Ctrl+C' }], ['file', inside ? 'Paste inside' : 'Paste after', clip && act.paste, { key: 'Ctrl+V' }], null,
+    popMenu(at, [title(n), ['copy', 'Duplicate', act.duplicate, { key: 'Ctrl+D' }], ['copy', 'Copy', act.copy, { key: 'Ctrl+C' }], [null, 'Cut', act.cut, { key: 'Ctrl+X' }], ['file', inside ? 'Paste inside' : 'Paste after', clip && act.paste, { key: 'Ctrl+V' }], null,
       ['arrow-up', 'Move earlier', pos?.[0] > 0 && act.up, { key: 'Alt+↑' }], ['arrow-down', 'Move later', pos && pos[0] < pos[1] - 1 && act.down, { key: 'Alt+↓' }], ['chevron-right', 'Select parent', chain().length > 1 && act.parent, { key: 'Esc' }], null,
       ['section', 'Wrap in a section', () => act.wrap('a!sectionLayout(\n  label: "Section",\n  contents: {}\n)', 'contents')], ['card', 'Wrap in a card', () => act.wrap('a!cardLayout(\n  contents: {}\n)', 'contents')], ['times', 'Remove, but keep what’s inside', inside && n !== 'formLayout' && act.unwrap], null,
       ['code', 'Show in expression', act.code], ['external', 'Save as a new interface…', act.save], ['trash', 'Delete', act.remove, { danger: true, key: 'Del' }]]);
   }
   // Property inputs commit on change. Match clicking Save, which blurs them first.
   const saveKey = st.keys['ctrl+s'];
-  st.keys['ctrl+s'] = e => { if (props.contains(e.target) && e.target.matches('input')) e.target.blur(); return saveKey(e); };
-  const key = f => e => { if (!designing() || !sel || e.target.closest?.('input,textarea,select,dialog,.ctx') || getSelection()?.toString()) return false; f(); return true; };
-  if (!ro) Object.assign(st.keys, { 'ctrl+d': key(act.duplicate), delete: key(act.remove), backspace: key(act.remove), 'ctrl+c': key(act.copy), 'ctrl+x': key(act.cut), 'ctrl+v': key(act.paste), 'alt+arrowup': key(act.up), 'alt+arrowdown': key(act.down), 'ctrl+i': () => (data.querySelector('.add-input')?.click(), true) });
+  st.keys['ctrl+s'] = e => { if (props.contains(e.target) && e.target.matches('input,textarea')) e.target.blur(); return saveKey(e); };
+  // Keep native undo while a property is being typed. After Tab, an untouched
+  // property should not swallow undo of the setting that just committed.
+  let typing = false;
+  props.addEventListener('focusin', () => { typing = false; });
+  props.addEventListener('input', e => { typing = e.target.matches('input[type=text],textarea'); });
+  for (const k of ['ctrl+z', 'ctrl+shift+z', 'ctrl+y']) {
+    const original = st.keys[k];
+    st.keys[k] = e => {
+      if (!props.contains(e.target) || typing || !e.target.matches('input[type=text],textarea')) return original(e);
+      if (k === 'ctrl+z') past.undo(); else past.redo();
+      return true;
+    };
+  }
+  const key = f => e => { if (!designing() || (!sel && f !== act.paste) || e.target.closest?.('input,textarea,select,dialog,.ctx,[contenteditable=true]') || getSelection()?.toString()) return false; f(); return true; };
+  if (!ro) Object.assign(st.keys, { 'ctrl+d': key(act.duplicate), delete: key(act.remove), backspace: key(act.remove), 'ctrl+c': key(act.copy), 'ctrl+x': key(act.cut), 'ctrl+v': key(act.paste), 'alt+arrowup': key(act.up), 'alt+arrowdown': key(act.down), 'alt+arrowleft': key(act.up), 'alt+arrowright': key(act.down), 'ctrl+i': () => (data.querySelector('.add-input')?.click(), true) });
   Object.assign(st.keys, { escape: key(() => chain().length > 1 ? act.parent() : choose(null)), 'ctrl+m': () => (setMode(mode === 'code' ? 'design' : 'code'), true), 'ctrl+enter': () => (openTest(), true) });
 
   // Dragging from the palette, and moving what is already there
   let drag = null, drop = null;
   const line = h('div', { class: 'drop-line', hidden: true }), clear = () => { line.hidden = true; frame.classList.remove('dragging'); canvas.querySelectorAll('.drop-in').forEach(x => x.classList.remove('drop-in')); };
   frame.append(line);
-  canvas.addEventListener('dragstart', e => { const t = own(e.target); if (!t || ro || !designing()) return; e.stopPropagation(); sel = spanOf(t); drag = { move: [...sel] }; e.dataTransfer.setData('text/plain', title(S.callName(src, sel))); e.dataTransfer.effectAllowed = 'move'; setTimeout(() => { mark(); frame.classList.add('dragging'); }); });
+  canvas.addEventListener('dragstart', e => { const t = own(e.target); if (!t || ro || !designing()) return; e.stopPropagation(); sel = spanOf(t); current.sel = sel; drag = { move: [...sel] }; e.dataTransfer.setData('text/plain', title(S.callName(src, sel))); e.dataTransfer.effectAllowed = 'move'; setTimeout(() => { mark(); frame.classList.add('dragging'); }); });
   canvas.addEventListener('dragend', () => { drag = null; clear(); });
   frame.addEventListener('dragover', e => {
     if (!drag) return; e.preventDefault(); clear(); frame.classList.add('dragging'); let t = own(e.target); drop = null; if (!t) { if (S.components(src).length && !drag.move) line.hidden = true; return; }
@@ -152,7 +263,7 @@ export async function designer(st, body) {
     const row = drag.grid && t.closest('[data-t=columnsLayout][data-span]');
     if (row && own(row) === row && row.getBoundingClientRect().bottom - e.clientY <= 8) t = row;
     const s = spanOf(t), n = S.callName(src, s); if (drag.move && s[0] >= drag.move[0] && s[1] <= drag.move[1]) return;
-    const r = t.getBoundingClientRect(), up = t.parentElement.closest('[data-span]'), across = up && ACROSS.has(S.callName(src, spanOf(up)) || ''), p = across ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height, can = INSIDE[n], kids = can && S.listItems(src, s, can)?.length, edge = can ? (kids ? .12 : .25) : .5;
+    const r = t.getBoundingClientRect(), up = t.parentElement.closest('[data-span]'), across = up && spanOf(up) && ACROSS.has(S.callName(src, spanOf(up)) || ''), p = across ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height, can = INSIDE[n], kids = can && S.listItems(src, s, can)?.length, edge = can ? (kids ? .12 : .25) : .5;
     // Empty containers accept drops almost anywhere; full ones only near the edges or between children
     const how = p < edge ? 'before' : p > 1 - edge || !can ? 'after' : 'in'; if (n === 'columnLayout' && how !== 'in' && !/^a!columnLayout/.test(drag.code || (drag.move && src.slice(...drag.move)) || '')) { drop = [s, 'in']; t.classList.add('drop-in'); return; }
     drop = [s, how]; if (how === 'in') return t.classList.add('drop-in');
@@ -233,7 +344,7 @@ export async function designer(st, body) {
   const shut = new Set();
   function drawTree() {
     if (tree.hidden) return; const all = S.components(src).filter(c => isPart(c.name) && c.name !== 'localVariables');
-    const build = (from, to) => { const out = []; for (const c of all) if (c.s >= from && c.e <= to && !out.some(x => c.s < x.e && c.e <= x.e)) out.push(c); return out.map(c => { const a = S.args(src, [c.s, c.e]), l = S.literal(a.label ?? a.text ?? a.primaryText), k = build(c.s + 1, c.e - 1), key = c.s + c.name, on = sel?.[0] === c.s; return h('li', {}, h('div', { class: 'tree-row' + (on ? ' on' : '') }, k.length ? h('button', { type: 'button', class: 'twist', 'aria-label': shut.has(key) ? 'Expand' : 'Collapse', 'aria-expanded': String(!shut.has(key)), onclick: () => { shut.has(key) ? shut.delete(key) : shut.add(key); drawTree(); } }, icon(shut.has(key) ? 'chevron-right' : 'chevron-down')) : h('span', { class: 'twist' }), h('button', { type: 'button', class: 'tree-name', 'aria-current': on ? 'true' : null, draggable: !ro && 'true', ondragstart: e => { drag = { move: [c.s, c.e] }; e.dataTransfer.setData('text/plain', c.name); }, ondragend: () => { drag = null; clear(); }, onclick: () => { choose([c.s, c.e]); elsOf(sel)[0]?.scrollIntoView({ block: 'nearest' }); }, oncontextmenu: e => { if (ro) return; e.preventDefault(); choose([c.s, c.e]); actions({ x: e.clientX, y: e.clientY }); } }, title(c.name), l != null && l !== '' && h('span', { class: 'muted' }, ' ' + l))), k.length > 0 && !shut.has(key) && h('ul', {}, k)); }); };
+    const build = (from, to) => { const out = []; for (const c of all) if (c.s >= from && c.e <= to && !out.some(x => c.s < x.e && c.e <= x.e)) out.push(c); return out.map(c => { const a = S.args(src, [c.s, c.e]), l = S.literal(a.label ?? a.text ?? a.primaryText), k = build(c.s + 1, c.e - 1), key = c.s + c.name, on = sel?.[0] === c.s; return h('li', {}, h('div', { class: 'tree-row' + (on ? ' on' : '') }, k.length ? h('button', { type: 'button', class: 'twist', 'aria-label': shut.has(key) ? 'Expand' : 'Collapse', 'aria-expanded': String(!shut.has(key)), onclick: () => { shut.has(key) ? shut.delete(key) : shut.add(key); drawTree(); } }, icon(shut.has(key) ? 'chevron-right' : 'chevron-down')) : h('span', { class: 'twist' }), h('button', { type: 'button', class: 'tree-name', 'aria-current': on ? 'true' : null, draggable: !ro && 'true', ondragstart: e => { current.sel = sel = [c.s, c.e]; drag = { move: [c.s, c.e] }; e.dataTransfer.setData('text/plain', c.name); }, ondragend: () => { drag = null; clear(); }, onclick: () => { choose([c.s, c.e]); elsOf(sel)[0]?.scrollIntoView({ block: 'nearest' }); }, oncontextmenu: e => { if (ro) return; e.preventDefault(); choose([c.s, c.e]); actions({ x: e.clientX, y: e.clientY }); } }, title(c.name), l != null && l !== '' && h('span', { class: 'muted' }, ' ' + l))), k.length > 0 && !shut.has(key) && h('ul', {}, k)); }); };
     fill(tree, h('ul', { class: 'tree' }, build(0, src.length)), !all.length && h('p', { class: 'muted' }, 'Components appear here as you add them.')); tree.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
   }
 
@@ -253,11 +364,11 @@ export async function designer(st, body) {
     popMenu(at, [both ? 'Show and save the same variable' : 'Use a variable', ...ps.filter(p => !recs.includes(p)).map(p => [null, 'ri!' + p.name, use('ri!' + p.name)]), ...locs.map(v => [null, 'local!' + v.name, use('local!' + v.name)]), ...recs.map(p => ['database', `A field of ri!${p.name}…`, async () => { const r = await api('GET', 'studio/objects/' + enc(p.type.split('}')[1])); const d = dialog('Field of ri!' + p.name, h('div', { class: 'pal' }, r.data.fields.map(f => h('button', { type: 'button', onclick: () => { d.close(); use(`ri!${p.name}[${quoted(`recordType!${r.name}.fields.${f.name}`)}]`)(); } }, f.label || f.name, h('span', { class: 'muted' }, typeName(f.type)))))); }]), !ps.length && !locs.length && [null, 'There are no inputs or variables yet', null], null, ['plus', 'New rule input…', newInput], ['plus', 'New local variable…', newLocal]]);
   }
   function drawProps() {
-    const n = sel && S.callName(src, sel);
+    const n = !trying && sel && S.callName(src, sel);
     if (!n) return fill(props, h('p', { class: 'muted' }, trying ? 'Preview is on. Turn it off to select components.' : 'Select a component to change its settings.'));
     const a = S.args(src, sel), def = { ...(PARAMS[n] || { label: 'text' }) }; def.showWhen = 'expr'; if (a.labelPosition == null && def.helpTooltip && a.helpTooltip == null && n === 'gridField') delete def.helpTooltip;
     const ind = t => /^[ \t]*/.exec(src.slice(src.lastIndexOf('\n', t - 1) + 1))[0], pad = '\n' + (Object.values(a).some(x => x.includes('\n')) ? ind(sel[0]) + '  ' : ''), shown = v => (v || '').replaceAll(pad, '\n');
-    const set = (k, v) => { if (v != null && v === shown(a[k])) return; edit(S.setArg(src, sel, k, v?.replaceAll('\n', pad)), sel[0]); };
+    const set = (k, v) => { if (v != null && v === shown(S.args(src, sel)[k])) return; edit(S.setArg(src, sel, k, v?.replaceAll('\n', pad)), sel[0]); };
     for (const k of Object.keys(a)) if (!(k in def) && k !== INSIDE[n]) def[k] = 'expr';
     const crumbs = chain().length ? chain() : [{ s: sel[0], e: sel[1], name: n }], filter = input(search, { type: 'search', class: 'slim', placeholder: 'Search parameters', 'aria-label': 'Search parameters', oninput: e => { search = e.target.value; list(); } }), groups = h('div', {});
     const one = ([k, kind]) => {
@@ -354,12 +465,12 @@ export async function designer(st, body) {
   const seeValue = (n, v, more) => dialog(n, [more, h('pre', { class: 'out' }, JSON.stringify(v, (_, x) => x && typeof x === 'object' && '$obj' in x ? `${x.$obj}: ${x.label}` : x?.$date ?? x?.$dt ?? x?.$dec ?? x, 2) ?? 'null')], []);
   function drawData() {
     const ls = S.locals(src) || [], has = (d, n) => vars[d]?.[n.toLowerCase()];
-    fill(data, inputsPanel(st, { vars: vars.ri || {}, show: val, see: seeValue, changed: (from, to) => { if (from && to && from !== to) { src = S.rename(src, 'ri', from, to); ed.value = src; tests[to] = tests[from]; } keep(); preview(); drawData(); } }),
+    fill(data, inputsPanel(st, { vars: vars.ri || {}, show: val, see: seeValue, changed: (from, to) => { if (from && to && from !== to) { const next = S.rename(src, 'ri', from, to); sel = S.follow(src, next, sel); src = next; ed.value = src; tests[to] = tests[from]; } keep(); preview(); drawData(); } }),
       pane('Local Variables', !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Add local variable', title: 'New local variable', onclick: () => localBox(null) }, icon('plus-circle')), ls.length ? h('table', { class: 'mini' }, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Value'))), h('tbody', {}, ls.map(v => h('tr', {}, h('td', {}, h('button', { type: 'button', class: 'linkish', onclick: () => localBox(v) }, v.name)), h('td', {}, valueButton(v.name, val(has('local', v.name)), () => seeValue('local!' + v.name, has('local', v.name), h('p', {}, h('code', {}, v.value || 'null'))))))))) : h('p', { class: 'muted' }, 'None. Use them for values that change while the page is open.')));
   }
   function localBox(v, bind) {
     const n = input(v?.name || '', { readonly: ro }), e = exprEditor(v?.value || '', { label: 'Value', height: '180px', readonly: ro, vars: names });
-    const d = dialog(v ? 'local!' + v.name : 'New local variable', [field('Name', n), h('div', { class: 'f' }, h('div', { class: 'lbl' }, 'Value'), e.el)], ro ? [] : [...(v ? [['Delete', () => { if (S.tokensUse(src, 'local', v.name) > 1) throw new Error('This variable is still used. Remove it from the interface first'); edit(S.setLocal(src, v.name), -1); }, 'danger']] : []), ['Cancel', () => {}], [v ? 'Done' : 'Add', () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if ((S.locals(src) || []).some(x => x.name.toLowerCase() === n.value.toLowerCase() && x.name !== v?.name)) throw new Error('That name is taken'); if (bind) return bind(n.value, e.value); if (!src.trim()) src = '{}'; const keepSel = sel && S.copy(src, sel); edit(S.setLocal(src, v?.name ?? null, n.value, e.value), -1); if (keepSel) sel = null; drawData(); }, 'primary']]); if (!v) n.focus(); return d;
+    const d = dialog(v ? 'local!' + v.name : 'New local variable', [field('Name', n), h('div', { class: 'f' }, h('div', { class: 'lbl' }, 'Value'), e.el)], ro ? [] : [...(v ? [['Delete', () => { if (S.tokensUse(src, 'local', v.name) > 1) throw new Error('This variable is still used. Remove it from the interface first'); edit(S.setLocal(src, v.name), -1); }, 'danger']] : []), ['Cancel', () => {}], [v ? 'Done' : 'Add', () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if ((S.locals(src) || []).some(x => x.name.toLowerCase() === n.value.toLowerCase() && x.name !== v?.name)) throw new Error('That name is taken'); if (bind) return bind(n.value, e.value); if (!v && sel) { const r = S.addLocalAt(src, n.value, e.value, sel[0]); edit(r.src, r.at); } else edit(S.setLocal(src.trim() ? src : '{}', v?.name ?? null, n.value, e.value)); drawData(); }, 'primary']]); if (!v) n.focus(); return d;
   }
   const openTest = () => testBox(st, tests, () => { preview(); });
 
@@ -378,7 +489,7 @@ export async function designer(st, body) {
   const left = h('div', { class: 'pane flush' }, h('div', { class: 'pane-h' }, h('h2', { class: 'grow' }, 'Palette'), treeBtn), tabs, h('div', { class: 'pal-in' }, h('div', { class: 'find' }, search2, icon('search')), pal, tree)), right = h('div', { class: 'pane flush' }, metrics, data, config, performancePane), stage = h('div', { class: 'stage' }, problem, frame), code = h('div', { class: 'code-pane', hidden: true }, ed.el), s1 = splitter(left, 'palette', 'right', 170, 420), s2 = splitter(right, 'config', 'left', 260, 620), s3 = splitter(code, 'code', 'right', 320, 1200), a1 = handle(left, 'right', 'palette'), a2 = handle(right, 'left', 'configuration');
   const seg = h('div', { class: 'modes', role: 'group', 'aria-label': 'Mode' }, [['design', 'Design mode', 'cursor'], ['code', 'Expression mode', 'code']].map(([m, l, i]) => h('button', { type: 'button', data: { m }, 'aria-label': l, 'aria-pressed': String(m === mode), title: l + ' (Ctrl+M switches)', onclick: () => setMode(m) }, icon(i))));
   const left2 = () => { const off = trying || mode === 'code'; left.hidden = s1.hidden = a1.hidden = off; };
-  const tryIn = h('input', { type: 'checkbox', class: 'switch', onchange: () => { trying = tryIn.checked; if (trying) sel = null; left2(); live ? live.redraw() : null; mark(); drawProps(); } }), tryBtn = h('label', { class: 'one try', title: 'Use the interface as a person would' }, tryIn, 'Preview');
+  const tryIn = h('input', { type: 'checkbox', class: 'switch', onchange: () => { trying = tryIn.checked; left2(); live ? live.redraw() : null; mark(); drawProps(); } }), tryBtn = h('label', { class: 'one try', title: 'Use the interface as a person would' }, tryIn, 'Preview');
   function setMode(m) { mode = m; for (const b of seg.children) b.setAttribute('aria-pressed', String(b.dataset.m === m)); code.hidden = s3.hidden = m !== 'code'; left2(); live?.redraw(); mark(); drawProps(); if (m === 'code') ed.ta.focus({ preventScroll: true }); }
   // How it would look: in a site's colours, and on other screens
   let wide = '', site = ''; const look = s => { const b = brand(s); canvas.className = canvas.className.replace(/ ?br-\S+/g, '') + ' ' + b.cls; for (const k of ['--accent', '--accent-ink']) b.vars[k] ? canvas.style.setProperty(k, b.vars[k]) : canvas.style.removeProperty(k); };

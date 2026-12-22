@@ -2973,6 +2973,7 @@ def main():
         {"name": "Standard", "font": "serif"}, {"name": "Public & Co", "labelColor": "#012345"}]}
     route_permissions(adm, dee, ana, Client(a), app)
     process_priority(adm, app)
+    exercise_large_screens(adm)
     eq("only administrators manage CSS profiles", dee("PUT", css, profiles)[0], 403)
     eq("save CSS profiles", adm("PUT", css, profiles)[0], 200)
     eq("stale profiles refused", adm("PUT", css, profiles)[0], 409)
@@ -8379,6 +8380,19 @@ def exercise_export_text(adm, sql):
     assert c == 200,r
     eq("Excel reader preserves text, dates and line endings",[row["values"] for row in r["value"]],
        [["@Memo","Day"]]+[[s,"2024-02-29"] for s in values])
+
+def exercise_large_screens(adm):
+    from large_screens import screens
+    section("Saving one field on a large screen")
+    for name, expression in screens():
+        screen = Screen(adm, kind="preview", expression=expression)
+        eq(name + " opens", screen.status, 200)
+        eq(name + " saves", screen.send("Entry", "Moved")[0], 200)
+        eq(name + " echoes the edit", find(screen.ui, labelled("Entry"))["value"], "Moved")
+        if name == "edit":
+            rows = screen.ui[0]["rows"]
+            eq("only the first cell changed", [r["contents"]["value"] for r in rows], ["Moved"] + [""] * 199)
+
 
 if __name__ == "__main__":
     name = f"papillon-e2e-{os.getpid()}"
