@@ -956,6 +956,11 @@ impl<'a> PHost<'a> {
 }
 impl Drop for PHost<'_> { fn drop(&mut self) { if self.tx.get() && Rc::strong_count(&self.c) == 1 { let _ = self.c.borrow_mut().batch_execute("rollback"); } } }
 
+fn folder_name(name: &str) -> R<&str> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 255 { return err("A folder needs a name of 1 to 255 characters") }
+    Ok(name)
+}
 fn check_inputs(name: &str, a: &Fields, allowed: &[&str]) -> R<()> {
     if let Some(k) = a.keys().find(|k| !allowed.iter().any(|n| n.eq_ignore_ascii_case(k))) {
         return err(format!("a!{name}() doesn't support {k}"))
@@ -971,7 +976,7 @@ fn service_inputs_are_case_insensitive_and_report_typos() {
 fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null; f.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map_or(&N, |x| x.1) }
 fn xml_record(xml: &str, ty: &str, fields: Vec<(String,String)>) -> R<Value> {
     if fields.is_empty() { return err("Choose a custom data type with fields") }
-    let doc = roxmltree::Document::parse(xml).map_err(|_| ExprError::new("Invalid XML"))?;
+    let doc = papillon_package::xml::doc(xml).map_err(|_| ExprError::new("Invalid XML"))?;
     let root = doc.root_element();
     if root.attributes().len() != 0 || root.children().any(|n| n.is_text() && !n.text().unwrap_or_default().trim().is_empty()) {
         return err("Use a record containing only field elements")
@@ -1280,13 +1285,28 @@ impl Host for PHost<'_> {
             "sendemail" => { self.email(arg(a, "to"), arg(a, "subject"), arg(a, "body"), arg(a,"IsHTML").is_null() || arg(a,"IsHTML").truthy(), a)?; Value::Null }
             "addmemberstogroup" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "group"), arg(a, "newMembers"), false)?; Value::Null }
             "createfolder" => {
-                let parent = arg(a, "parentFolder");
-                if parent.is_empty() { return err("Choose a parent folder") }
+                check_inputs(name, a, &["name", "parentFolder", "parentKnowledgeCenter"])?;
+                let parent = [arg(a, "parentFolder"), arg(a, "parentKnowledgeCenter")].into_iter().find(|v| !v.is_empty()).ok_or_else(|| ExprError::new("Choose a parent folder"))?;
                 one("folder", self.create_folder(&arg(a, "name").to_text(), Some(parent))?)
             }
             "movedocument" => {
                 self.move_document(arg(a, "document"), arg(a, "destination"))?;
                 one("document", arg(a, "document").clone())
+            }
+            "movefolder" => {
+                check_inputs(name, a, &["folder", "destinationFolder", "destinationKC"])?;
+                let to = [arg(a, "destinationFolder"), arg(a, "destinationKC")].into_iter().find(|v| !v.is_empty()).ok_or_else(|| ExprError::new("Choose a destination folder"))?;
+                self.move_folder(&oid(arg(a, "folder")), &oid(to))?;
+                Value::Null
+            }
+            "editfolderproperties" | "editknowledgecenterproperties" => {
+                let which = if name == "editfolderproperties" { "folder" } else { "knowledgeCenter" };
+                check_inputs(name, a, &[which, "name"])?;
+                let id = self.made_folder(&oid(arg(a, which)))?;
+                let title = arg(a, "name").to_text();
+                let title = folder_name(&title)?;
+                self.c.borrow_mut().execute("update pp_folder set name=$2 where id=$1", &[&id, &title]).map_err(records::db)?;
+                Value::Null
             }
             "submituploadedfiles" => {
                 let Some(fields) = self.uploads.borrow().clone() else { return err("a!submitUploadedFiles() works only in the saveInto of a button or link on a screen") };
@@ -1298,19 +1318,35 @@ impl Host for PHost<'_> {
                 one("documents", Value::list(filed.iter().map(|d| Value::obj("document", d)).collect()))
             }
             // These do what the process step of the same name does, with its permission checks
-            "deletedocument" | "deletefolder" | "createknowledgecenter" | "editdocumentproperties" => {
+            "deletedocument" | "deletefolder" | "createknowledgecenter" | "deleteknowledgecenter" | "editdocumentproperties" | "lockdocument" | "unlockdocument"
+            | "createuser" | "deactivateuser" | "reactivateuser" | "updateuserprofile" | "updateusertype" | "creategroup" | "removegroupmembers" | "setgroupattributes" => {
                 let (step, names): (&str, &[(&str, &str)]) = match name {
+                    "lockdocument" => ("internal2.lockdocument", &[("document", "Document")]),
+                    "unlockdocument" => ("internal2.unlockdocument", &[("document", "Document")]),
+                    "deleteknowledgecenter" => ("internal2.deletefolder", &[("knowledgeCenter", "Content"), ("deleteSubfolders", "DeleteChildren")]),
+                    "createuser" => ("internal.adduser", &[("username", "UserName"), ("firstName", "FirstName"), ("lastName", "LastName"), ("email", "Email")]),
+                    "deactivateuser" => ("internal2.deactivateuser", &[("user", "User")]),
+                    "reactivateuser" => ("ReactivateUsers", &[("user", "Users")]),
+                    "updateuserprofile" => ("papillon.update-user-profile", &[("user", "User"), ("firstName", "firstName"), ("lastName", "lastName"), ("email", "email"), ("supervisor", "supervisor"), ("timeZone", "zone")]),
+                    "updateusertype" => ("internal2.changeusertype", &[("user", "User"), ("newUserType", "UserType")]),
+                    "creategroup" => ("internal3.createGroup", &[("name", "Name"), ("description", "Description"), ("parent", "Parent_Group")]),
+                    "removegroupmembers" => ("papillon.remove-group-members", &[("group", "Group"), ("members", "UsersAndGroups")]),
+                    "setgroupattributes" => ("internal2.setgroupattributes", &[("group", "Group"), ("attributes", "Attributes")]),
                     "deletedocument" => ("internal2.deletedocument", &[("document", "Content")]),
-                    "deletefolder" => ("internal2.deletefolder", &[("folder", "Content")]),
+                    "deletefolder" => ("internal2.deletefolder", &[("folder", "Content"), ("deleteSubfolders", "DeleteChildren")]),
                     "createknowledgecenter" => ("papillon.create-knowledge-center", &[("name", "Name")]),
                     _ => ("papillon.edit-document-properties", &[("document", "Document"), ("name", "Name"), ("description", "Description")]),
                 };
                 // An input this version doesn't carry out must not look as if it had been
-                if let Some((k, _)) = a.iter().find(|(k, v)| !v.is_empty() && !names.iter().any(|(n, _)| n.eq_ignore_ascii_case(k))) { return err(format!("a!{name}() doesn't support {k}")) }
+                if let Some((k, _)) = a.iter().find(|(k, v)| !v.is_empty() && !matches!(v, Value::Bool(false)) && !names.iter().any(|(n, _)| n.eq_ignore_ascii_case(k))) { return err(format!("a!{name}() doesn't support {k}")) }
                 let inputs = names.iter().map(|(from, to)| (to.to_string(), arg(a, from).clone())).collect();
                 if let Some((first, _)) = names.first() { if arg(a, first).is_empty() { return err(format!("Set {first}")) } }
                 let out = self.smart_service(step, &inputs)?;
-                if name == "createknowledgecenter" { one("newKnowledgeCenter", out.get("NewKnowledgeCenter").cloned().unwrap_or(Value::Null)) } else { Value::Null }
+                match name {
+                    "createknowledgecenter" => one("newKnowledgeCenter", out.get("NewKnowledgeCenter").cloned().unwrap_or(Value::Null)),
+                    "creategroup" => one("newGroup", out.get("Group").cloned().unwrap_or(Value::Null)),
+                    _ => Value::Null,
+                }
             }
             "cancelprocess" => {
                 let id = arg(a, "processId").int().ok_or_else(|| ExprError::new("Set processId to the process to cancel"))?;
@@ -1798,13 +1834,31 @@ impl PHost<'_> {
         Ok(())
     }
     fn create_folder(&self, name: &str, parent: Option<&Value>) -> R<Value> {
-        let name = name.trim();
-        if name.is_empty() || name.chars().count() > 255 { return err("A new folder needs a name of 1 to 255 characters") }
+        let name = folder_name(name)?;
         let parent = parent.map(oid);
         if let Some(p) = &parent { self.can_add_to(p, false)? }
         let id = format!("f-{}", &crate::auth::token()[..20]);
         self.c.borrow_mut().execute("insert into pp_folder(id,name,parent,created_by) values ($1,$2,$3,$4)", &[&id, &name, &parent, &self.user.username]).map_err(records::db)?;
         Ok(Value::obj("folder", &id))
+    }
+    /// Folders made while running can be renamed, moved and deleted by whoever made them. Those that packages bring are part of the design.
+    fn made_folder(&self, id: &str) -> R<String> {
+        if self.reg.get(id).is_some() || id.starts_with("record:") { return err("Folders that come with an application can't be changed by a process") }
+        let by = self.c.borrow_mut().query_opt("select created_by from pp_folder where id=$1 for update", &[&id]).map_err(records::db)?.map(|r| r.get::<_, String>(0));
+        let Some(by) = by else { return err("This folder doesn't exist") };
+        if !self.ours(&by)? { return err("A process can only change folders made by whoever runs it or started it") }
+        Ok(id.to_string())
+    }
+    fn move_folder(&self, id: &str, to: &str) -> R<()> {
+        // One move at a time, so two crossing moves can't put each folder inside the other
+        self.c.borrow_mut().execute("select pg_advisory_xact_lock(hashtext('papillon folder moves'))", &[]).map_err(records::db)?;
+        let id = self.made_folder(id)?;
+        self.can_add_to(to, false)?;
+        let inside = self.c.borrow_mut().query_opt("with recursive up(id,parent) as (select id,parent from pp_folder where id=$1
+            union select f.id,f.parent from pp_folder f join up on f.id=up.parent) select 1 from up where id=$2", &[&to, &id]).map_err(records::db)?.is_some();
+        if inside { return err("A folder can't move into itself or a folder inside it") }
+        self.c.borrow_mut().execute("update pp_folder set parent=$2 where id=$1", &[&id, &to]).map_err(records::db)?;
+        Ok(())
     }
     /// Only uploaded documents move or go. Documents that packages bring are part of the design.
     fn uploaded(&self, d: &Value) -> R<String> {

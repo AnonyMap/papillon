@@ -2237,7 +2237,9 @@ def main():
     s = browser("folder", 'tofolder("b-root")'); s.send("Look", {"level": 0, "index": 0}); eq("a folder browser opens and selects, without documents", (columns(s), chosen(s) != "nothing"), ([["Archive", "New"], []], True))
     s = browser("documentAndFolder", 'tofolder("b-root")', ", readOnly: true"); eq("read-only still browses", (s.send("Look", {"level": 0, "index": 0})[0], columns(s), chosen(s)), (200, [["Archive", "New"], ["memo"]], "nothing"))
     eq("but selects nothing", s.send("Look", {"level": 1, "index": 0})[0], 400)
-    users = f'togroup("{groups["EQ Users"]}")'
+    crew = next(g["uuid"] for g in adm("GET", "/suite/api/admin/groups")[1] if g["name"] == "EQ Users")
+    assert sql(f"insert into pp_group_member values ('{crew}','ana',false) on conflict do nothing")
+    users = f'togroup("{crew}")'
     s = browser("user", users); at = [n["label"] for n in find(s.ui, labelled("Look"))["levels"][0]].index("Ana T")
     eq("a user browser selects a member", (s.send("Look", {"level": 0, "index": at})[0], chosen(s)), (200, "ana"))
     eq("and a second click clears it", (s.send("Look", {"level": 0, "index": at})[0], chosen(s)), (200, "nothing"))
@@ -4650,6 +4652,25 @@ def main():
     eq("delete a document on a screen",service20(adm,f'a!deleteDocument(document:{doc22})'),200)
     eq("the document is gone",sql_one(f"select count(*) from pp_document where id='{moved}'"),"0")
     eq("delete the empty folder",service20(adm,f'a!deleteFolder(folder:tofolder("{dest20}"))'),200)
+    folder_named = lambda n: sql_one(f"select id from pp_folder where name='{n}'")
+    for n, parent in (("Outer", runtime), ("Inner", None), ("Aside", runtime)):
+        eq(f"create {n}", service20(adm, f'a!createFolder(name:"{n}",parentKnowledgeCenter:tofolder("{parent or folder_named("Outer")}"))'), 200)
+    outer, inner, aside = map(folder_named, ("Outer", "Inner", "Aside"))
+    eq("move a folder", (service20(adm, f'a!moveFolder(folder:tofolder("{aside}"),destinationFolder:tofolder("{inner}"))'), sql_one(f"select parent from pp_folder where id='{aside}'")), (200, inner))
+    check("but not into one inside it", service20(adm, f'a!moveFolder(folder:tofolder("{outer}"),destinationFolder:tofolder("{aside}"))') != 200)
+    check("nor into itself", service20(adm, f'a!moveFolder(folder:tofolder("{outer}"),destinationKC:tofolder("{outer}"))') != 200)
+    check("nor by another designer", service20(dee, f'a!moveFolder(folder:tofolder("{aside}"),destinationFolder:tofolder("{outer}"))') != 200 and service20(dee, f'a!editFolderProperties(folder:tofolder("{aside}"),name:"Mine")') != 200)
+    eq("rename a folder", (service20(adm, f'a!editFolderProperties(folder:tofolder("{aside}"),name:"Beside")'), folder_named("Beside")), (200, aside))
+    check("a folder with folders in it stays", service20(adm, f'a!deleteFolder(folder:tofolder("{outer}"))') != 200)
+    eq("unless they go too", (service20(adm, f'a!deleteFolder(folder:tofolder("{outer}"),deleteSubfolders:true())'), folder_named("Beside")), (200, ""))
+    held = adm.upload("held.txt", b"1")
+    eq("lock a document on a screen", (service20(adm, f'a!lockDocument(document:todocument("{held}"))'), sql_one(f"select locked_by from pp_document where id='{held}'")), (200, "admin"))
+    check("another designer can't unlock it", service20(dee, f'a!unlockDocument(document:todocument("{held}"))') != 200)
+    eq("and unlock it", (service20(adm, f'a!unlockDocument(document:todocument("{held}"))'), sql_one(f"select coalesce(locked_by,'') from pp_document where id='{held}'")), (200, ""))
+    for call in ('a!createUser(username:"sneak",firstName:"S",lastName:"N",email:"s@example.com")', 'a!deactivateUser(user:touser("ben"))', 'a!updateUserType(user:touser("dee"),newUserType:2)', f'a!removeGroupMembers(group:togroup("{groups["EQ Users"]}"),members:touser("ana"))', 'a!createGroup(name:"Sneaks")'):
+        check(call.split("(")[0] + " is for processes an administrator saved, not screens", service20(adm, call) != 200)
+    eq("and nothing changed", (sql_one("select count(*) from pp_user where username='sneak'"), sql_one("select active from pp_user where username='ben'"), sql_one("select role from pp_user where username='dee'")), ("0", "t", "designer"))
+    eq("names of earlier versions run as the current one", adm("POST", "/suite/api/studio/test", {"expression": 'isusermemberofgroup_21r2("ana", null) & "/" & a!isNullOrEmpty_24r1("")'})[1].get("value"), "false/true")
     eq("create a top folder",service20(adm,'a!createKnowledgeCenter(name:"A22 files")'),200)
     check("the top folder is there",sql_one("select count(*) from pp_folder where name='A22 files' and parent is null") == "1")
     wait22 = model("A22 Waiting",[("answer","Text")],[step(0,"core.0","Start",[1]),
@@ -4921,7 +4942,7 @@ def main():
     # Nor may a store reach one by a detour: restoring an old version, or a data type that grows to match a record type
     pay = S + "objects/" + r["uuid"]; first = adm("GET", pay)[1]["version"]
     c, r = adm("PUT", pay, {"version": first, "lists": {"entities": []}}); check("the administrator takes the table away again", c == 200, r)
-    c, r = adm("PUT", pay, {"version": adm("GET", pay)[1]["version"], "roles": {"data_store_editor": {"users": ["dee"]}, "data_store_administrator": {"users": ["admin"]}}}); assert c == 200, r
+    c, r = adm("PUT", pay, {"version": adm("GET", pay)[1]["version"], "roles": {k: {"users": ["dee" if "editor" in k.lower() or "author" in k.lower() else "admin"]} for k in adm("GET", pay)[1]["data"]["roles"] if not k.lower().startswith("deny")}}); assert c == 200, r
     first = adm("GET", pay)[1]["version"]
     c, r = adm("PUT", pay, {"version": first, "lists": {"entities": [{"name": "pay", "type": spy["uuid"]}]}}); assert c == 200, r
     first = adm("GET", pay)[1]["version"]

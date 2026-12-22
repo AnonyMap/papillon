@@ -381,9 +381,10 @@ pub fn builder(lc: &str) -> Option<(&'static str, &'static [&'static str])> { BU
 /// Removes the platform prefix and version suffix: `SYSTEM_SYSRULES_textField_v1` is `textField`.
 /// Newer versions write `urn:appian:function:v1:a:update`, sometimes with `?okey=a!itsOtherName`.
 pub fn sysrule(id: &str) -> Option<&str> {
-    if let Some(n) = id.strip_prefix("urn:appian:function:v1:a:") { return Some(match n.split_once("?okey=a!") { Some((_, o)) => o, None => n.split('?').next().unwrap_or(n) }) }
+    if let Some(n) = id.strip_prefix("urn:appian:function:v1:a:") { return Some(match n.split_once("?okey=a!") { Some((_, o)) => o, None => crate::parser::unversioned(n.split('?').next().unwrap_or(n)) }) }
     let n = id.strip_prefix("SYSTEM_SYSRULES_")?;
     let n = match n.rfind("_v") { Some(i) if n[i + 2..].chars().all(|c| c.is_ascii_digit()) && i + 2 < n.len() => &n[..i], _ => n };
+    let n = crate::parser::unversioned(n);
     // Some versions add a bare number instead, like startProcess3. Drop it only for names Papillon knows.
     let base = n.trim_end_matches(|c: char| c.is_ascii_digit());
     Some(if base.len() < n.len() && (component_name(base).is_some() || builder(base).is_some() || VERSIONED.iter().any(|v| v.eq_ignore_ascii_case(base))) { base } else { n })

@@ -191,6 +191,20 @@ a!cancelProcess|Saving|processId, onSuccess, onError|Cancels a running process
 a!completeTask|Saving|taskId, taskInputs, onSuccess, onError|Completes a task assigned to this person
 a!createFolder|Saving|name, parentFolder, onSuccess, onError|Creates a folder for documents
 a!createKnowledgeCenter|Saving|name, onSuccess, onError|Creates a top folder for documents
+a!deleteKnowledgeCenter|Saving|knowledgeCenter, deleteSubfolders, onSuccess, onError|Deletes a top folder
+a!editKnowledgeCenterProperties|Saving|knowledgeCenter, name, onSuccess, onError|Renames a top folder
+a!moveFolder|Saving|folder, destinationFolder, destinationKC, onSuccess, onError|Moves a folder and what's in it
+a!editFolderProperties|Saving|folder, name, onSuccess, onError|Renames a folder
+a!lockDocument|Saving|document, onSuccess, onError|Stops other people replacing a document
+a!unlockDocument|Saving|document, onSuccess, onError|Lets others replace it again
+a!createUser|Saving|username, firstName, lastName, email, onSuccess, onError|Creates an account, in a process
+a!deactivateUser|Saving|user, onSuccess, onError|Turns an account off, in a process
+a!reactivateUser|Saving|user, onSuccess, onError|Turns an account back on, in a process
+a!updateUserProfile|Saving|user, firstName, lastName, email, supervisor, timeZone, onSuccess, onError|Changes an account, in a process
+a!updateUserType|Saving|user, newUserType, onSuccess, onError|Makes someone an administrator, in a process
+a!createGroup|Saving|name, description, parent, onSuccess, onError|Creates a group, in a process
+a!removeGroupMembers|Saving|group, members, onSuccess, onError|Takes people out of a group, in a process
+a!setGroupAttributes|Saving|group, attributes, onSuccess, onError|Sets a group's attributes, in a process
 a!moveDocument|Saving|document, destination, onSuccess, onError|Moves uploaded documents to a folder
 a!editDocumentProperties|Saving|document, name, description, onSuccess, onError|Renames or describes an uploaded document
 a!deleteDocument|Saving|document, onSuccess, onError|Deletes uploaded documents

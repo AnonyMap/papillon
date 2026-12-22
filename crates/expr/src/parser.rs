@@ -38,7 +38,14 @@ const TALLEST: u32 = 1000;
 struct P<'a> { t: Vec<Token>, i: usize, id: u32, len: usize, depth: u32, heights: Vec<u32>, _s: &'a str }
 
 pub fn split_name(n: &str) -> (String, String) {
-    match n.split_once('!') { Some((d, r)) => (d.to_lowercase(), r.to_string()), None => (String::new(), n.to_string()) }
+    match n.split_once('!') { Some((d, r)) => (d.to_lowercase(), if d.eq_ignore_ascii_case("a") { unversioned(r) } else { r }.to_string()), None => (String::new(), unversioned(n).to_string()) }
+}
+/// Appian keeps earlier versions of a function under names like `gridField_25r3`. They run as the current one.
+pub fn unversioned(n: &str) -> &str {
+    let Some((base, v)) = n.rsplit_once('_') else { return n };
+    let b = v.as_bytes();
+    let version = (4..=5).contains(&b.len()) && b[..2].iter().chain(&b[3..]).all(u8::is_ascii_digit) && b[2].eq_ignore_ascii_case(&b'r');
+    if version && !base.is_empty() { base } else { n }
 }
 
 pub fn parse(src: &str) -> Result<Arc<Expr>> {
@@ -256,4 +263,11 @@ pub fn walk(e: &Arc<Expr>, f: &mut impl FnMut(&Arc<Expr>)) {
         ExprKind::Dot(a, _) | ExprKind::Neg(a) | ExprKind::Percent(a) => walk(a, f),
         _ => {}
     }
+}
+
+#[test]
+fn versions_of_functions() {
+    assert_eq!(split_name("a!gridField_25r3"), ("a".into(), "gridField".into()));
+    assert_eq!(split_name("leftb_26R8"), ("".into(), "leftb".into()));
+    for kept in ["rule!grid_25r3", "a!decisiondesigner_cache", "my_25x3", "a!_25r3", "x_2025r3", "é_25r€"] { assert_eq!(split_name(kept).1, kept.split_once('!').map_or(kept, |p| p.1)) }
 }
