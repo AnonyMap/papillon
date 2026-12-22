@@ -519,7 +519,7 @@ button[aria-disabled=true] { opacity: .65; cursor: progress; }
 .list-table { min-width: 0; }
 .list-table > .row { margin-block: 10px; flex-wrap: wrap; }
 .list-table > .row input { flex: 1 1 12rem; max-width: 26rem; }
-.list-table td, .list-table .nm, .list-table a, .side-layout .head h1 { white-space: normal; overflow-wrap: anywhere; }
+:is(.list-table, .guidance) :is(td, .nm, a), .side-layout .head h1 { white-space: normal; overflow-wrap: anywhere; }
 .list-table td { max-width: 34rem; }
 .problem-details summary { cursor: pointer; }
 .problem-details pre { max-height: 32vh; max-width: min(36rem, 70vw); white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; }
@@ -533,3 +533,11 @@ button[aria-disabled=true] { opacity: .65; cursor: progress; }
 .table.edit .row-handle { cursor: grab; white-space: nowrap; width: 1%; }
 .table.edit .row-handle button { cursor: grab; }
 .tip.dismissed .tip-text { display: none; }
+
+.entry-control { display: flex; align-items: center; position: relative; }
+.entry-control > input:first-child { flex: 1; min-width: 0; }
+.entry-control > input[aria-hidden] { position: absolute; right: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+
+.head > h1, .news .entry, .grid-head > h3 { overflow-wrap: anywhere; }
+.head > select, .guidance .row > select.slim { min-width: 0; max-width: 100%; }
+.record-views [role=tab] { max-width: 100%; flex-shrink: 0; white-space: normal; overflow-wrap: anywhere; }

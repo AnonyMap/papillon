@@ -316,7 +316,22 @@ export async function securityBox(id, st, title, after) {
   const draw = () => fill(box, parent && h('p', { style: { marginBottom: '12px' } }, 'Folder: ', h('strong', {}, parent.name), '. Roles marked “Inherited” also include that folder’s people.'), !has(/admin/i) && h('p', { class: 'notice' }, 'No one is an administrator here, so only Papillon administrators can change this security.'), Object.entries(roles).some(([, v]) => v.users.length) && h('p', { class: 'notice' }, 'Individual people are listed. Groups are easier to look after, and move between environments.'),
     table(['Role', 'People and groups', 'From folder', ''], Object.entries(roles).sort((a, b) => rank(a) - rank(b)).map(([r, v]) => [label(r), h('div', { class: 'row' }, ...['groups', 'users'].flatMap(k => v[k].map(x => h('span', { class: 'chip' }, icon(k === 'groups' ? 'users' : 'user'), k === 'groups' ? name(x) : x, can && h('button', { type: 'button', 'aria-label': 'Remove ' + name(x), onclick: () => { v[k] = v[k].filter(y => y !== x); changed = true; draw(); } }, icon('times'))))), v.all && 'Everyone', !v.groups.length && !v.users.length && !v.all && h('span', { class: 'muted' }, 'No one')), v.inherit ? 'Inherited' : '–', can && btn('Add', () => add(v), 'small')])));
   const add = v => { const q = input('', { placeholder: 'Type a name', 'aria-label': 'Person or group' }), out = h('div', { class: 'pal switch' }), d = dialog('Add to role', [q, out]); const find = async () => { const r = await api('GET', 'people?q=' + enc(q.value)); fill(out, r.map(x => h('button', { type: 'button', onclick: () => { const k = x.$obj === 'group' ? 'groups' : 'users'; if (!v[k].includes(x.id)) v[k].push(x.id); changed = true; d.close(); draw(); } }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))); }; q.oninput = act(find); q.focus(); };
-  draw(); const d = dialog(title || 'Security of ' + o.name, box, can ? [['Cancel', () => {}], ['Save', async () => { if (!changed) return; const r = await api('PUT', 'studio/objects/' + enc(id), { version: st?.o.version ?? o.version, roles: Object.fromEntries(Object.entries(roles).map(([r, v]) => [r, { users: v.users, groups: v.groups }])) }); if (st) { st.o.version = r.version; st.o.data.roles = roles; } toast('Security saved'); }, 'primary']] : [], 'big'); if (after) d.el.addEventListener('close', after);
+  const save = async () => {
+    if (!changed) return;
+    const r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, roles: Object.fromEntries(Object.entries(roles).map(([r, v]) => [r, { users: v.users, groups: v.groups }])) });
+    // The security dialog loaded its own snapshot. Do not advance an older editor.
+    if (st && (r.merged || st.o.version !== o.version)) {
+      if (!st.dirty) { toast('Security saved'); return st.again(); }
+      st.stale = true;
+      toast('Security saved. Copy your other edits and reload before saving again.', true);
+      return;
+    }
+    if (st) { st.o.version = r.version; st.o.data.roles = roles; }
+    toast('Security saved');
+  };
+  draw();
+  const d = dialog(title || 'Security of ' + o.name, box, can ? [['Cancel', () => {}], ['Save', save, 'primary']] : [], 'big');
+  if (after) d.el.addEventListener('close', after);
 }
 export async function versionsBox(id, done, st) {
   const u = 'studio/objects/' + enc(id), [o, r] = await Promise.all([api('GET', u), api('GET', u + '/versions')]), all = [{ version: o.version, at: null, by: '' }, ...r.filter(v => v.version !== o.version)];
@@ -342,12 +357,16 @@ async function editor(id, app) {
     if (saving || !st.dirty || !st.can) return;
     if (st.savingDraft) return toast('Wait for the draft to finish saving', true);
     if (st.stale) {
-      dialog('Reload before saving again', [h('p', {}, 'Your last save was merged with someone else\'s, and this tab doesn\'t show their changes yet. Saving from it again could undo theirs or yours.'), h('p', {}, 'Copy the edits you still need, then reload.')], [['Keep editing', () => {}, 'primary']]);
+      dialog('Reload before saving again', [h('p', {}, 'This tab doesn’t show the latest version. Another save could overwrite changes.'), h('p', {}, 'Copy the edits you still need, then reload.')], [['Keep editing', () => {}, 'primary']]);
       return;
     }
     saving = true; status();
-    const submitted = edits;
-    let r; try { r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, ...st.collect() }); } catch (e) {
+    let r, submitted;
+    try {
+      if (st.beforeSave && !await st.beforeSave()) return;
+      submitted = edits;
+      r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, ...st.collect() });
+    } catch (e) {
       if (e.code === 409) {
         dialog('Changes not saved', [h('p', {}, e.message), h('p', {}, 'Your edits are still in this tab. Copy them before reloading.')], [['Keep editing', () => {}, 'primary']]);
         return;

@@ -72,7 +72,8 @@ def slow_browser(g, url):
 
 
 def timing(g, url):
-    g.route("**/studio/objects/bench", lambda r: r.fulfill(json=model(2)) if r.request.method == "GET" else r.abort())
+    current = model(2)
+    g.route("**/studio/objects/bench", lambda r: r.fulfill(json=current) if r.request.method == "GET" else r.abort())
     g.goto(url + "/suite/design/object/bench")
     node = g.locator(".modeler .node").first
     node.press("Enter")
@@ -131,7 +132,8 @@ def timing(g, url):
     assert saved["priority"] == 0 and saved["refresh"] and saved["reentry"] == "keep"
     assert saved["timers"][0]["amounts"] == [["hours", "2"]]
     assert saved["multi"]["after"] == "count" and saved["multi"]["count"] == "2"
-    pending[0].fulfill(json=dict(at="2026-01-01T00:00:00Z"))
+    current["draft"] = dict(at="2026-01-01T00:00:00Z")
+    pending[0].fulfill(json=current["draft"])
     expect(g.get_by_text("Draft saved, but newer edits are still unsaved")).to_be_visible()
     expect(g.locator(".dirty")).to_have_text("Unsaved changes")
     with g.expect_request("**/studio/objects/bench/draft"):

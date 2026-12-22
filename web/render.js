@@ -206,6 +206,98 @@ function textHints(v) {
     (!purpose && /^(amount|total due|price|cost)( \([A-Z]{3}\))?$/i.test(label) ? 'decimal' : null);
   return { autocomplete, inputmode };
 }
+// Keep the editable string separate from the canonical value sent to the server.
+function separators(locale) {
+  let parts;
+  try { parts = new Intl.NumberFormat(locale?.replaceAll('_', '-') || undefined).formatToParts(12345.6); }
+  catch { parts = new Intl.NumberFormat().formatToParts(12345.6); }
+  const part = type => parts.find(p => p.type === type)?.value;
+  return { decimal: part('decimal'), group: part('group') };
+}
+export function fieldValue(type, raw, locale = session.user?.locale) {
+  const s = raw.trim();
+  if (!s) return '';
+  if (type === 'Integer' || type === 'Decimal') {
+    const { decimal, group } = separators(locale), [whole, fraction, ...rest] = s.replace(/^[+-]/, '').split(decimal);
+    const bad = () => { throw new Error(type === 'Integer' ? 'Enter a whole number, for example 1234.' : 'Enter a number, for example 1234' + decimal + '56.'); };
+    if (rest.length || fraction != null && (type === 'Integer' || !/^\d+$/.test(fraction))) bad();
+    const groups = group && whole.includes(group) ? whole.split(group) : whole.split(/\s/);
+    if (groups.length > 1 ? !/^\d{1,3}$/.test(groups[0]) || groups.slice(1).some(x => !/^\d{3}$/.test(x)) :
+        !/^\d+$/.test(whole) && (whole || !fraction)) bad();
+    const value = (s.startsWith('-') ? '-' : '') + (groups.join('') || '0') + (fraction ? '.' + fraction : '');
+    if (!Number.isFinite(+value)) bad();
+    return value;
+  }
+  const [date, time, ...extra] = type === 'Time' ? ['', s] : s.split(/[T ]/);
+  if (type !== 'Time' && (!/^\d{4}-\d\d-\d\d$/.test(date) || date.startsWith('0000') ||
+      !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date || type === 'Date' && time != null))
+    throw new Error('Enter a real date as YYYY-MM-DD, for example 2028-02-29.');
+  if (type === 'Date') return date;
+  if (extra.length || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))
+    throw new Error('Enter a time from 00:00 to 23:59' + (type === 'Time' ? '.' : ' after the date, for example 2028-02-29 14:30.'));
+  return type === 'Time' ? time : date + 'T' + time;
+}
+
+// Native date inputs clear impossible dates before change fires. Keep a text
+// input as the source of truth and offer the browser picker alongside it.
+export function entryControl(e, type) {
+  const native = { Date: 'date', DateTime: 'datetime-local', Time: 'time' }[type];
+  if (!native || !e.showPicker) return e;
+  const picker = h('input', { type: native, tabindex: -1, 'aria-hidden': 'true', onchange: () => {
+    e.value = picker.value;
+    e.dispatchEvent(new Event('input', { bubbles: true }));
+    e.dispatchEvent(new Event('change', { bubbles: true }));
+    e.focus();
+  } });
+  return h('div', { class: 'entry-control' }, e, picker, h('button', { type: 'button', class: 'icon-btn', disabled: e.disabled,
+    'aria-label': type === 'Time' ? 'Open clock' : 'Open calendar', onclick: () => {
+      picker.value = e.value;
+      picker.showPicker();
+    } }, icon(type === 'Time' ? 'clock' : 'calendar')));
+}
+
+function formatted(type, show = plain) {
+  return (v, cx) => {
+    if (v.readOnly) return typed(type === 'Date' ? 'date' : 'text')(v, cx);
+    const id = v['#id'], draft = cx.invalid?.get(id);
+    const value = String(show(v.value) ?? '');
+    const e = h('input', { type: 'text', disabled: v.disabled, value: draft?.raw ?? (type === 'Decimal' ? value.replace('.', separators(session.user?.locale).decimal) : value),
+      style: type === 'Date' ? { textAlign: v.align?.toLowerCase() } : null,
+      placeholder: v.placeholder || { Date: 'YYYY-MM-DD', DateTime: 'YYYY-MM-DD HH:MM' }[type],
+      inputmode: { Integer: 'numeric', Decimal: 'decimal' }[type],
+      ...typing(v, raw => {
+        let x;
+        try { x = fieldValue(type, raw); }
+        catch (err) {
+          cx.invalid?.set(id, { raw, message: err.message });
+          error(err.message);
+          return;
+        }
+        cx.invalid?.delete(id);
+        error('');
+        change(v, cx, !x ? null : type === 'Date' ? { $date: x } : type === 'DateTime' ? { $wall: x, $zone: timeZone() } :
+          type === 'Integer' && Number.isSafeInteger(+x) ? +x : x);
+      }) });
+    const field = wrap(v, cx, entryControl(e, type)), msgs = field.querySelector('.msgs');
+    function error(message) {
+      if (message) {
+        e.dataset.invalid = text(v.validationGroup).trim().toLowerCase();
+        e.setAttribute('aria-invalid', 'true');
+        e.setAttribute('aria-describedby', msgs.id);
+        msgs.setAttribute('role', 'alert');
+        fill(msgs, h('p', { class: 'error' }, message));
+      } else if (e.hasAttribute('data-invalid')) {
+        delete e.dataset.invalid;
+        e.removeAttribute('aria-invalid');
+        e.removeAttribute('aria-describedby');
+        msgs.removeAttribute('role');
+        fill(msgs);
+      }
+    }
+    if (draft) error(draft.message);
+    return field;
+  };
+}
 function typed(type, read = x => x, show = plain, extra = {}) {
   return (v, cx) => {
     const textAlign = type === 'date' && { LEFT: 'left', CENTER: 'center', RIGHT: 'right' }[v.align];
@@ -470,7 +562,7 @@ function button(v, cx) {
       ...c && v.color !== 'NEGATIVE' && (st === 'SOLID' ? { background: c, borderColor: c, color: on(c) } : { color: st === 'OUTLINE' && on(c) !== '#fff' ? 'var(--ink)' : c, borderColor: st === 'OUTLINE' ? c : null })
     }, disabled: v.disabled, title: v.tooltip, 'aria-label': !text(v.label) && text(v.accessibilityText || v.tooltip || v.icon || 'Button'),
     onclick: async () => {
-      if (!await confirmed(v, cx)) return;
+      if (cx.blocked?.(v) || !await confirmed(v, cx)) return;
       const body = { value: null, submit: !!v.submit, validate: v.validate };
       if (!v.loadingIndicator) return cx.send(id, body);
       busy(true);
@@ -527,7 +619,7 @@ function anchor(v, cx, ...content) {
     }
     case 'documentDownloadLink': return h('a', { href: '/suite/api/documents/' + encodeURIComponent(v.document?.id ?? v.document ?? '') }, content);
     case 'safeLink': { const u = SAFE(text(v.uri)); return u ? h('a', { href: u, target: v.openLinkIn === 'SAME_TAB' ? null : '_blank', rel: 'noopener noreferrer' }, content) : h('span', {}, content); }
-    case 'dynamicLink': case 'submitLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: async e => { e.stopPropagation(); if (await confirmed(v, cx)) cx.send(v['#id'], { value: null, submit: v['#t'] === 'submitLink' }); } }, content);
+    case 'dynamicLink': case 'submitLink': return h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: async e => { e.stopPropagation(); if (!cx.blocked?.(v) && await confirmed(v, cx)) cx.send(v['#id'], { value: null, submit: v['#t'] === 'submitLink' }); } }, content);
     default: return h('span', {}, content);
   }
 }
@@ -1074,7 +1166,7 @@ function grid(v, cx) {
     search && smart && h('p', { class: 'help' }, smart + ' search is unavailable. Searching by keyword.'), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
     h('div', { style: { height, border: v.borderStyle === 'LIGHT_WITH_OUTER_BORDERS' ? '1px solid var(--line)' : null }, role: 'region', tabindex: 0, 'aria-label': text(v.label) || 'Grid', class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: v.shadeAlternateRows ? 'table shaded' : 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label), helpTip(c), c.accessibilityText && h('span', { class: 'sr' }, text(c.accessibilityText))); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
-    notices(v, cx), total > size && h('div', { class: 'pager' }, `${from}–${Math.min(from + size - 1, total)}` + (v.pagingControls === 'STANDARD' ? '' : ' of ' + total),
+    notices(v, cx), total > size && h('div', { class: 'pager', 'aria-live': 'polite' }, `${from}–${Math.min(from + size - 1, total)}` + (v.pagingControls === 'STANDARD' ? '' : ' of ' + total),
       v.pagingControls === 'ROW_COUNT' && h('button', { type: 'button', class: 'btn small', disabled: from <= 1, onclick: () => op({ start: 1 }) }, 'First'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right')),
       v.pagingControls === 'ROW_COUNT' && h('button', { type: 'button', class: 'btn small', disabled: from + size > total, onclick: () => op({ start: Math.floor((total - 1) / size) * size + 1 }) }, 'Last')));
 }
@@ -1492,6 +1584,7 @@ function wizard(v, cx) {
   if (errs.length && !on(st[cx.tabs.get(key) ?? 0])) { const i = st.findIndex(on); if (i >= 0) cx.tabs.set(key, i); }
   const cur = Math.min(cx.tabs.get(key) ?? 0, st.length - 1), to = i => () => { cx.tabs.set(key, i); cx.redraw(key); };
   const next = () => {
+    if (cx.blocked?.({ validate: true })) return;
     // Validation messages show once a field is tried; required ones are added here
     const need = {}; let stop = false;
     walk(st[cur]?.contents, x => { if (text(x.validationGroup).trim()) return; const id = x['#id']; cx.tried?.add(id); const late = list(x.validations).filter(waits).map(says).find(Boolean); if (late) need[id] = late; if (list(x.validations).some(says)) stop = true; else if (x.required && !x.readOnly && !x.disabled && blank(x.value)) { need[id] = text(x.requiredMessage) || `${text(x.label) || 'This field'} is required`; stop = true; } });
@@ -1809,8 +1902,8 @@ const C = {
   sideBySideLayout: columns, sideBySideItem: (v, cx) => h('div', { style: width(v.width) }, kids(v.item, cx)),
   tabLayout: tabs, wizardLayout: wizard, dashboardLayout: (v, cx) => h('div', { class: 'cols' }, h('div', { class: 'col' }, kids(v.firstColumnContents, cx)), h('div', { class: 'col' }, kids(v.secondColumnContents, cx))),
   textField: typed('text'), encryptedTextField: typed('password'), barcodeField: typed('text'), signatureField: signature, styledTextEditorField: (v, cx) => v.readOnly ? wrap(v, cx, styledText(text(v.value))) : wrap(v, cx, styledEditor(v, cx, x => change(v, cx, x)), { group: 'group' }),
-  integerField: typed('text', s => /^-?[\d,\s]+$/.test(s) ? +s.replace(/[,\s]/g, '') : s, plain, { inputmode: 'numeric' }), floatingPointField: typed('text', s => s.replace(/[,\s]/g, ''), plain, { inputmode: 'decimal' }),
-  dateField: typed('date', s => ({ $date: s })), dateTimeField: typed('datetime-local', s => ({ $wall: s, $zone: timeZone() }), v => {
+  integerField: formatted('Integer'), floatingPointField: formatted('Decimal'),
+  dateField: formatted('Date'), dateTimeField: formatted('DateTime', v => {
     if (!v) return '';
     const parts = new Intl.DateTimeFormat('en-CA', { timeZone: timeZone(), hourCycle: 'h23',
       year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -1857,6 +1950,18 @@ export function runScreen(el, opened, o) {
   // Tells the page there is work here to lose if the session ends
   let typed = false;
   el.addEventListener('input', () => { el.dataset.touched = ''; typed = true; });
+  let conflict;
+  function failed(e) {
+    if (e.code === 409 || opened.task && /isn.t assigned to you|no longer open/.test(e.message)) {
+      if (!conflict) {
+        conflict = h('p', { class: 'notice bad', role: 'alert', tabindex: -1 }, e.message, opened.task
+          ? ' Copy any unsaved entries, then return Home and check your tasks.'
+          : ' Copy any unsaved entries before reopening the form.');
+        el.prepend(conflict);
+      }
+      conflict.focus();
+    } else if (o.error) o.error(e); else toast(e.message, true);
+  }
   const post = o.event || (b => api('POST', 'event', b));
   // What people did that the server hasn't answered yet, oldest first. A change stays here until it is saved, so a
   // dropped connection can't lose it. Each has a key: the server runs it once and answers a repeat with the screen as it is.
@@ -1915,7 +2020,8 @@ export function runScreen(el, opened, o) {
     observer.observe(el);
   }
   let lastPage;
-  const cx = { uploads: new Map(), get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: step => draw(step), picks: new Map(), defaults: new Set(), legends: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false, openIn) => {
+  const cx = { invalid: new Map(), uploads: new Map(), get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: step => draw(step), picks: new Map(), defaults: new Set(), legends: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false, openIn) => {
+    if (conflict) { conflict.focus(); return; }
     if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
     // A queued second click would otherwise inherit the first submit's new revision.
     if (body.submit && submitting) return;
@@ -1933,10 +2039,10 @@ export function runScreen(el, opened, o) {
     const frames = [...el.querySelectorAll('iframe[data-component]:not([inert])')];
     if (frames.length) body.componentValidations = Object.fromEntries(frames.map(f => [f.dataset.field, f.nextElementSibling.textContent]));
     el.classList.toggle('busy', ++busy > 0);
-    const seen = presses, shifted = shifts, press = !('value' in body), order = !!body.value?.order;
+    const seen = presses, shifted = shifts, press = !isChange(body), order = !!body.value?.order;
     queue = queue.then(async () => {
       try {
-        if (finished || stopped) return;
+        if (finished || stopped || conflict) return;
         if (!body.refresh && !order && !picking && byPlace(id) && (press ? seen !== presses : shifted !== shifts)) {
           soon();
           return toast('The rows changed before that was sent. Check them and try again', true);
@@ -1998,7 +2104,7 @@ export function runScreen(el, opened, o) {
         soon();
         if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.msgs[role=alert]') || el.querySelector('.error'))?.focus?.());
       } catch (e) {
-        if (o.error) o.error(e); else toast(e.message, true);
+        failed(e);
         // Rows moved on the page go back to the order that was kept
         if (body.value?.order) soon();
       }
@@ -2010,6 +2116,14 @@ export function runScreen(el, opened, o) {
     });
     return queue;
   } };
+  // Match the server's validation groups. Cancel and skipValidation still work.
+  cx.blocked = v => {
+    const group = text(v.validationGroup).trim().toLowerCase();
+    if (v.skipValidation || !(v.validate ?? (v.submit || v['#t'] === 'submitLink' || group))) return false;
+    const bad = [...el.querySelectorAll('input[data-invalid]:enabled')].find(x => x.dataset.invalid === group);
+    bad?.focus();
+    return !!bad;
+  };
   // Read-only requests wait for prior edits and never advance the screen.
   const query = (id, args) => {
     const found = queue.then(() => finished ? null : post({ screen: opened.screen, revision, id, ...args })).catch(e => { if (o.error) o.error(e); else toast(e.message, true); });
@@ -2024,7 +2138,7 @@ export function runScreen(el, opened, o) {
   // The task before this one in a chain opens again, in the same place
   async function enter(task) {
     opened = await api('POST', 'screen', { kind: 'task', id: task });
-    outbox.length = 0;
+    conflict = null; cx.invalid.clear(); outbox.length = 0;
     opening = true; typed = false; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.defaults.clear(); cx.legends.clear(); o.chain(opened.title);
     schedule(opened.refreshMs); if (opened.responsive) watchWidth();
     soon();
@@ -2050,6 +2164,7 @@ export function runScreen(el, opened, o) {
     const peers = root => [...root.querySelectorAll('button,a,input,select,textarea,summary,[tabindex="0"]')].filter(x => x.closest('[data-owner]') === root);
     const index = owner && peers(owner).indexOf(a);
     const back = keepEditor(el);
+    if (drawnShifts !== shifts) for (const id of cx.invalid.keys()) if (byPlace(id)) cx.invalid.delete(id);
     const children = [render(ui, cx), opened.task?.back && !o.design && h('p', {}, h('button', { type: 'button', class: 'btn', data: { f: '#back' }, onclick: goBack }, 'Go back'))].flat(9).filter(Boolean);
     // Chromium fires change and blur while replacing the focused input.
     // The replacement below carries its draft and saves on a real blur.
@@ -2057,7 +2172,7 @@ export function runScreen(el, opened, o) {
       [child, ...child.querySelectorAll('[data-f]')] : []).filter(x => x.dataset.f === keep.f)[keep.i];
     const ignore = e => e.stopImmediatePropagation();
     if (replacement && keep.text) a.addEventListener('change', ignore, true);
-    try { fill(el, ...children); }
+    try { fill(el, conflict, ...children); }
     finally { if (replacement && keep.text) a.removeEventListener('change', ignore, true); }
     back();
     if (owner) {
@@ -2066,7 +2181,9 @@ export function runScreen(el, opened, o) {
       if (next && next.tagName === a.tagName) {
         const details = next.closest('details');
         if (details && a.closest('details')?.open) details.open = true;
-        next.focus({ preventScroll: true });
+        const target = next.disabled && next.closest('.pager') ?
+          next.closest('.pager').querySelector('button:enabled') : next;
+        target?.focus({ preventScroll: true });
       }
     }
     if (replacement) {

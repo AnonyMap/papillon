@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Where people use apps: home, sites, records, tasks and start forms.
-import { visit, where, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { visit, where, listTable, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
 import { plain, runScreen, historyPages, downloads } from './render.js';
 
 let live = null;
@@ -17,7 +17,19 @@ export async function open(seg) {
   if (a === 'records' && r[0]) return lone({ kind: 'recordList', type: r[0] }, 'home', 'Done');
   return home();
 }
-const taskList = t => t.length ? h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, ['Task', 'From', 'Waiting since', ...(t.some(x => x.deadline) ? ['Due'] : [])].map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, t.map(x => h('tr', {}, h('td', {}, link('/suite/tasks/' + x.id, x.name), x.priority !== 1 && h('span', { class: 'badge' + (x.priority === 0 ? ' warn' : ''), style: { marginLeft: '8px' } }, x.priority === 0 ? 'High priority' : 'Low priority')), h('td', {}, x.process), h('td', {}, ago(x.at)), t.some(y => y.deadline) && h('td', {}, x.deadline ? h('span', { class: new Date(x.deadline) < new Date() ? 'overdue' : '', title: new Date(x.deadline).toLocaleString(undefined, { timeZone: timeZone() }) }, new Date(x.deadline) < new Date() ? 'Overdue' : new Date(x.deadline).toLocaleString(undefined, { timeZone: timeZone(), dateStyle: 'medium', timeStyle: 'short' })) : '–')))))) : h('p', { class: 'muted' }, 'Nothing is waiting for you.');
+function taskList(tasks) {
+  const due = tasks.some(x => x.deadline);
+  const deadline = x => {
+    if (!x) return '–';
+    const date = new Date(x), late = date < new Date(), title = date.toLocaleString(undefined, { timeZone: timeZone() });
+    return h('time', { datetime: x, class: late ? 'overdue' : '', title }, (late ? 'Overdue · ' : '') +
+      date.toLocaleString(undefined, { timeZone: timeZone(), dateStyle: 'medium', timeStyle: 'short' }));
+  };
+  return listTable(['Task', 'From', 'Waiting since', ...(due ? ['Due'] : [])], tasks.map(x => [
+    [link('/suite/tasks/' + x.id, x.name), x.priority === 1 ? null : h('span', { class: 'badge' + (x.priority === 0 ? ' warn' : ''), style: { marginLeft: '8px' } }, x.priority === 0 ? 'High priority' : 'Low priority')],
+    x.process, ago(x.at), ...(due ? [deadline(x.deadline)] : [])
+  ]), 'Nothing is waiting for you.');
+}
 function processAlerts(d) {
   return (d.processAlerts || []).map(a => h('div', { class: 'row block' }, h('strong', {}, a.message),
     btn('Dismiss', async ev => { const row = ev.currentTarget.closest('.block'); await api('POST', 'process-alerts/' + a.id + '/dismiss', {}); row.remove(); }, 'small')));
@@ -102,24 +114,35 @@ async function news(record = null, panel = null) {
   const prompt = h('p', { class: 'muted', hidden: true }, 'Choose a feed to write a post.');
   const message = h('textarea', { rows: 3, maxlength: 10000, placeholder: 'Write a post. Mention someone with @username', 'aria-label': 'New post' });
   const send = h('button', { class: 'btn primary', type: 'submit' }, 'Post');
+  const posts = new Map();
   const composer = h('form', { class: 'block', hidden: true, onsubmit: async ev => {
     ev.preventDefault();
     if (!feed || !message.value.trim() || send.disabled) return;
-    send.disabled = true;
+    send.disabled = message.readOnly = pickF.disabled = true;
     try {
       await api('POST', 'news', { feed, message: message.value, tags: record ? [{ recordType: record.type, identifier: record.id }] : [] });
-      message.value = '';
+      posts.delete(feed); message.value = '';
       await load(true);
-    } catch (e) { toast(e.message, true); } finally { send.disabled = false; }
+    } catch (e) { toast(e.message, true); } finally { send.disabled = message.readOnly = pickF.disabled = false; }
   } }, message, send);
   const pickF = h('select', { 'aria-label': 'Feed' }), list = h('div', { class: 'news' }), more = h('div', {});
   let feed = record ? '' : query.get('feed') || '', last = null, revision = 0;
-  const entry = e => { const c = h('textarea', { rows: 1, placeholder: 'Write a comment', 'aria-label': 'Comment on this entry' });
-    return h('article', { class: 'block entry' }, h('div', { class: 'row muted' }, h('strong', {}, e.author), h('span', {}, '·'), h('span', {}, e.feed), h('span', { class: 'grow' }), h('time', { datetime: e.at, title: new Date(e.at).toLocaleString(undefined, { timeZone: timeZone() }) }, ago(e.at))),
+  const drafts = new Map();
+  const entry = e => { const c = h('textarea', { rows: 1, value: drafts.get(e.id) || '', oninput: () => drafts.set(e.id, c.value), placeholder: 'Write a comment', 'aria-label': 'Comment on this entry' });
+    return h('article', { class: 'block entry', tabindex: -1 }, h('div', { class: 'row muted' }, h('strong', {}, e.author), h('span', {}, '·'), h('span', {}, e.feed), h('span', { class: 'grow' }), h('time', { datetime: e.at, title: new Date(e.at).toLocaleString(undefined, { timeZone: timeZone() }) }, ago(e.at))),
       h('p', { class: 'msg' }, e.message),
       e.tags.map(t => link('/suite/records/' + enc(t.recordType) + '/' + enc(t.identifier), 'Record ' + t.identifier)),
       e.comments.length > 0 && h('ul', { class: 'comments' }, e.comments.map(x => h('li', {}, h('strong', {}, x.author), ' ', x.message, ' ', h('span', { class: 'muted' }, ago(x.at))))),
-      h('form', { class: 'row', onsubmit: async ev => { ev.preventDefault(); if (!c.value.trim()) return; try { await api('POST', `news/${e.id}/comments`, { message: c.value }); toast('Comment added'); await load(true); } catch (x) { toast(x.message, true); } } }, c, h('button', { type: 'submit', class: 'btn small' }, 'Comment'))); };
+      h('form', { class: 'row', onsubmit: async ev => {
+        ev.preventDefault();
+        if (!c.value.trim() || c.readOnly) return;
+        c.readOnly = true;
+        try {
+          await api('POST', `news/${e.id}/comments`, { message: c.value });
+          drafts.delete(e.id); c.value = ''; toast('Comment added'); await load(true);
+        } catch (x) { toast(x.message, true); } finally { c.readOnly = false; }
+      } }, c, h('button', { type: 'submit', class: 'btn small' }, 'Comment')));
+  };
   const load = async (fresh) => {
     if (fresh) last = null;
     const current = ++revision;
@@ -127,12 +150,22 @@ async function news(record = null, panel = null) {
     if (revision !== current) return;
     prompt.hidden = !!feed || !d.feeds.length;
     composer.hidden = !feed || !d.feeds.some(f => f.uuid === feed);
+    pickF.disabled = send.disabled || !d.feeds.length;
     if (!last) fill(pickF, h('option', { value: '' }, 'All feeds'), d.feeds.map(f => h('option', { value: f.uuid, selected: f.uuid === feed }, f.name)));
     const items = d.entries.map(entry);
     if (fresh || !last) fill(list, items.length ? items : h('p', { class: 'muted' }, 'No posts here.')); else list.append(...items);
+    if (!fresh && more.contains(document.activeElement)) (items[0] || list.lastElementChild)?.focus();
     last = d.next; fill(more, d.more && btn('Show older', () => load(false), 'small'));
   };
-  pickF.onchange = () => { feed = pickF.value; if (!record) history.replaceState({}, '', '/suite/news' + (feed ? '?feed=' + enc(feed) : '')); load(true); };
+  pickF.onchange = async () => {
+    posts.set(feed, message.value);
+    feed = pickF.value;
+    message.value = posts.get(feed) || '';
+    composer.hidden = true;
+    fill(more); fill(list);
+    if (!record) history.replaceState({}, '', '/suite/news' + (feed ? '?feed=' + enc(feed) : ''));
+    try { await load(true); } catch (e) { toast(e.message, true); }
+  };
   const body = [h('div', { class: 'head row' }, h(record ? 'h2' : 'h1', { class: 'grow' }, 'News'), target ? link('/suite/news', 'All news') : pickF), !target && prompt, !target && composer, list, more];
   if (panel) fill(panel, body); else shell('news', body, 'News');
   await load(true);
@@ -147,7 +180,12 @@ async function lone(src, active, done) {
   const here = visit(), o = await api('POST', 'screen', src);
   here();
   const change = async (action, username) => {
-    await api('POST', 'tasks/' + src.id + '/' + action, { username });
+    try { await api('POST', 'tasks/' + src.id + '/' + action, { username }); }
+    catch (e) {
+      if (e.code !== 409 && !/isn.t assigned to you/.test(e.message)) throw e;
+      dialog('Task changed', [h('p', {}, e.message), h('p', {}, 'Copy any unsaved entries, then return Home and check your tasks.')]);
+      return false;
+    }
     go(action === 'accept' ? location.pathname : '/suite/', true);
   };
   const reassign = () => {
@@ -184,7 +222,15 @@ async function record([type, id, view], base) {
   const { hex, dark } = brand(), color = hex(o.record.headerColor);
   const style = color ? { backgroundColor: color, padding: '1rem', color: dark(color) ? '#fff' : '#111' } : {};
   const body = [h('div', { class: 'head', style }, h('h1', { style: { color: 'inherit' } }, o.title), actionBar(o.record.actions, { recordType: type, id: key }, result => go(result.recordGone ? (base || b + '/' + enc(type)) : location.pathname, true))),
-    vs.length > 1 && h('div', { class: 'tabs' }, h('div', { role: 'tablist' }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history, type !== 'papillon-user' && discussion];
+    vs.length > 1 && h('div', { class: 'tabs record-views' }, h('div', { role: 'tablist', 'aria-label': 'Record views', onkeydown: e => {
+      const i = [...e.currentTarget.children].indexOf(e.target);
+      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: vs.length - 1 }[e.key];
+      if (next == null) return;
+      e.preventDefault();
+      e.target.tabIndex = -1;
+      const tab = e.currentTarget.children[(next + vs.length) % vs.length];
+      tab.tabIndex = 0; tab.focus();
+    } }, vs.map((v, i) => h('button', { type: 'button', role: 'tab', tabindex: (view ? v.url === view : !i) ? 0 : -1, 'aria-selected': String(view ? v.url === view : !i), onclick: () => go(`${here}/${enc(v.url)}`) }, v.name)))), box, history, type !== 'papillon-user' && discussion];
   if (!base) shell('home', body, o.title);
   const screen = runScreen(box, o, { go: nav(b), record: update, done: () => {} });
   live = screen;

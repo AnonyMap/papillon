@@ -1,8 +1,10 @@
+import { entryControl, fieldValue } from './render.js';
 import { term, setTerminology } from './terms.js';
 // Admin console, for whoever runs the servers.
 import { visit, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, loadProblem, problemDetails, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
 const enc = encodeURIComponent, PAGES = { overview: 'Overview', get health() { return term('healthcheck'); }, branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
+  if (session.user.role !== 'admin' && ['users', 'groups'].includes(p)) throw new Error('Only administrators can manage users and groups. Ask an administrator for help.');
   const f = V[p]; if (!f) throw new Error('There is no such page.');
   const here = visit();
   let body;
@@ -135,7 +137,13 @@ const V = {
   async groups() {
     const l = await api('GET', 'admin/groups');
     const set = async (g, id, group, remove) => { await api('POST', `admin/groups/${enc(g)}/members`, { id, group, remove }); reload(); };
-    const add = g => { const q = input('', { placeholder: 'Type a name' }), out = h('div', { class: 'pal' }), d = dialog('Add to ' + g.name, [field('Person or group', q), out]); q.oninput = act(async () => { const r = q.value ? await api('GET', 'people?q=' + enc(q.value)) : []; fill(out, ...r.map(x => h('button', { type: 'button', onclick: act(async () => { await set(g.uuid, x.id, x.$obj === 'group'); d.close(); }) }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))); }); q.focus(); };
+    const add = g => { const q = input('', { placeholder: 'Type a name' }), out = h('div', { class: 'pal' }), d = dialog('Add to ' + g.name, [field('Person or group', q), out]); q.oninput = act(async () => {
+      const term = q.value.trim();
+      fill(out);
+      if (!term) return;
+      const r = await api('GET', 'people?q=' + enc(term));
+      if (term !== q.value.trim()) return;
+      fill(out, !r.length && h('p', { role: 'status' }, 'No matching people or groups.'), ...r.map(x => h('button', { type: 'button', onclick: act(async () => { await set(g.uuid, x.id, x.$obj === 'group'); d.close(); }) }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))); }); q.focus(); };
     const rules = g => {
       const fields = [['department', 'Department'], ['username', 'Username'], ['supervisor', 'Supervisor']];
       const rows = h('div', {}), addRule = (r = {}) => {
@@ -245,11 +253,20 @@ const V = {
     };
     const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
     const checks = days.map((_, i) => h('input', { type: 'checkbox', checked: cal.days.includes(i + 1) }));
-    const start = input(cal.start.slice(0, 5), { type: 'time' }), end = input(cal.end.slice(0, 5), { type: 'time' });
+    const start = input(cal.start.slice(0, 5)), end = input(cal.end.slice(0, 5));
+    const hours = (label, x) => {
+      const group = field(label, x);
+      group.append(entryControl(x, 'Time'));
+      return group;
+    };
     const holidays = h('textarea', { rows: 6, placeholder: '2026-12-25', value: cal.holidays.join('\n') });
     const save = async () => {
       const selected = checks.flatMap((c, i) => c.checked ? [i + 1] : []);
       if (!selected.length) return toast('Choose at least one working day', true);
+      for (const x of [start, end]) {
+        try { x.value = fieldValue('Time', x.value); }
+        catch (e) { x.focus(); return toast(e.message, true); }
+      }
       if (!start.value || !end.value || start.value >= end.value) return toast('Close after opening on the same day', true);
       await api('PUT', path, { zone: zone.value, days: selected, start: start.value + ':00', end: end.value + ':00', holidays: holidays.value.split(/\s+/).filter(Boolean) });
       toast('Business calendar saved');
@@ -260,7 +277,7 @@ const V = {
         name.toLowerCase() !== 'default' && btn('Delete calendar', remove, 'small danger')),
       h('section', { class: 'block' }, h('h2', {}, 'Working days'),
         h('div', { class: 'row' }, days.map((day, i) => h('label', { class: 'one' }, checks[i], day))),
-        h('div', { class: 'row' }, field('Opening time', start), field('Closing time', end)),
+        h('div', { class: 'row' }, hours('Opening time', start), hours('Closing time', end)),
         field('Holidays', holidays, 'Enter one date per line in YYYY-MM-DD format.'),
         h('div', { class: 'btn-row' }, btn('Cancel', reload), btn('Save calendar', save, 'primary')))];
   },

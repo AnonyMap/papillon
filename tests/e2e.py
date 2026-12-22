@@ -2879,6 +2879,7 @@ def main():
     profiles = {"revision": 0, "default": "Standard", "profiles": [
         {"name": "Standard", "font": "serif"}, {"name": "Public & Co", "labelColor": "#012345"}]}
     route_permissions(adm, dee, ana, Client(a), app)
+    process_priority(adm, app)
     eq("only administrators manage CSS profiles", dee("PUT", css, profiles)[0], 403)
     eq("save CSS profiles", adm("PUT", css, profiles)[0], 200)
     eq("stale profiles refused", adm("PUT", css, profiles)[0], 409)
@@ -8151,6 +8152,20 @@ def exercise_mapped_excel(adm, plugin_step, sql, sql_one):
     check("duplicate key reports the mapped column",duplicate["status"]=="paused" and "Row 3, column 6 (id)" in str(duplicate),duplicate)
     eq("typed dates, times, fractions and flags",sql_one("select id,shift_date,starts,fraction::float8,approved from appdata.rtc_hours order by id"),
        "11|2024-01-01|06:00:00|0.125|t\n12|2024-01-02|12:00:00|0.75|f")
+
+def process_priority(adm, app):
+    section("Process properties")
+    path = "/suite/api/studio/objects"
+    code, created = adm("POST", path, dict(kind="processModel", name="Round trip priority", app=app))
+    assert code == 200, created
+    path += "/" + created["uuid"]
+    obj = adm("GET", path)[1]
+    for priority in (0, 2, None):
+        obj["model"]["priority"] = priority
+        eq("save process priority", adm("PUT", path, dict(version=obj["version"], model=obj["model"]))[0], 200)
+        obj = adm("GET", path)[1]
+        eq("reopen process priority", obj["model"].get("priority"), priority)
+
 
 if __name__ == "__main__":
     name = f"papillon-e2e-{os.getpid()}"
