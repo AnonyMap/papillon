@@ -89,6 +89,9 @@ pub struct Node {
     pub notify: bool,
     /// Papillon extension. Missing in older packages, which allow handoffs.
     pub disable_reassignment: bool,
+    /// What is still possible then: "pool" for the people it was first given to, "none" for not even a return
+    /// to the group, and "" for a return only. Older nodes know the switch above alone and allow less, not more.
+    pub handoff: String,
     pub schedule: Option<crate::schedule::Schedule>,
     pub message_start: bool,
     pub message_filter: String,
@@ -251,6 +254,7 @@ fn node(n: X) -> Node {
     o.join = match n.txt("papillonJoin").as_str() { "all" => Join::All, "first" => Join::First, _ => Join::Each };
     o.run_as_designer = n.txt("papillonRunAsDesigner") == "true";
     o.disable_reassignment = n.txt("papillonDisableReassignment") == "true";
+    o.handoff = Some(n.txt("papillonHandoff")).filter(|h| o.disable_reassignment && matches!(h.as_str(), "pool" | "none")).unwrap_or_default();
     o.notify = n.txt("notify") != "false";
     o.lane = n.txt("lane").trim().parse().ok();
     o.own_assignees = n.txt("overrideLaneAssignment") == "true";
@@ -471,7 +475,10 @@ fn new_node(n: &Node) -> String {
     let start = if n.message_start { "<papillonMessageStart>true</papillonMessageStart>" } else { "" };
     let filter = if n.message_filter.is_empty() { String::new() } else { format!("<papillonMessageFilter>{}</papillonMessageFilter>", esc(&n.message_filter)) };
     let actor = if n.run_as_designer { "<papillonRunAsDesigner>true</papillonRunAsDesigner>" } else { "" };
-    let handoff = if n.disable_reassignment { "<papillonDisableReassignment>true</papillonDisableReassignment>" } else { "" };
+    let handoff = if !n.disable_reassignment { String::new() } else {
+        let kind = if n.handoff.is_empty() { String::new() } else { format!("<papillonHandoff>{}</papillonHandoff>", esc(&n.handoff)) };
+        format!("<papillonDisableReassignment>true</papillonDisableReassignment>{kind}")
+    };
     let priority = n.priority.map(|p| format!("<priority id=\"{p}\"/>")).unwrap_or_default();
     let (refresh, back) = (n.refresh, n.allows_back);
     let (keep, replace) = (n.reentry == "keep", n.reentry == "replace");
@@ -574,6 +581,10 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
         if n.disable_reassignment != o.disable_reassignment {
             if let Some(c) = x.child("papillonDisableReassignment") { e.text(c, &n.disable_reassignment.to_string()) }
             else if let Some(c) = x.child("ac") { e.insert(c.range().start, "<papillonDisableReassignment>true</papillonDisableReassignment>".into()) }
+        }
+        if n.handoff != o.handoff {
+            if let Some(c) = x.child("papillonHandoff") { e.text(c, &n.handoff) }
+            else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<papillonHandoff>{}</papillonHandoff>", esc(&n.handoff))) }
         }
         if n.notify != o.notify { if let Some(c) = x.child("notify") { e.text(c, &n.notify.to_string()) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<notify>{}</notify>", n.notify)) } }
         if n.allows_back != o.allows_back { put(&mut e, "allowsBack", n.allows_back.to_string()) }

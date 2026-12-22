@@ -2447,7 +2447,7 @@ impl ProcHost for PHost<'_> {
             let mut c = self.c.borrow_mut();
             c.execute("delete from pp_task_assignee where task=$1", &[&id]).map_err(records::db)?;
             // Back in the new people's lists, for anyone to accept
-            c.execute("update pp_task set status='assigned',owner=null,return_groups='{}' where id=$1", &[&id]).map_err(records::db)?;
+            c.execute("update pp_task set status='assigned',owner=null,return_groups='{}',pool=null where id=$1", &[&id]).map_err(records::db)?;
             for a in &reassign {
                 let (k, i) = match a { Value::Obj(o) => (o.kind.clone(), o.id.clone()), v => { let s = v.to_text(); (if self.reg.get(&s).is_some_and(|o| o.kind == "group") { "group" } else { "user" }.into(), s) } };
                 c.execute("insert into pp_task_assignee values ($1,$2,$3) on conflict do nothing", &[&id, &k, &i]).map_err(records::db)?;

@@ -306,6 +306,19 @@ fn designer_is_explicit_and_survives_model_edits() {
 }
 
 #[test]
+fn who_can_get_a_task_survives_model_edits() {
+    let (_, mut xml) = blank("Handoff", "", "");
+    let mut m = parse(&xml).unwrap();
+    m.nodes.push(n(2, "internal.17", &[1]));
+    for (disabled, handoff) in [(true, "pool"), (true, ""), (true, "none"), (false, ""), (true, "pool"), (false, "")] {
+        (m.nodes[2].disable_reassignment, m.nodes[2].handoff) = (disabled, handoff.into());
+        xml = write(&xml, &m).unwrap();
+        m = parse(&xml).unwrap();
+        assert_eq!((m.nodes[2].disable_reassignment, m.nodes[2].handoff.as_str()), (disabled, handoff));
+    }
+}
+
+#[test]
 fn join_on_new_and_saved_nodes_round_trips() {
     let (_,mut xml) = blank("Join","","");
     let mut m = parse(&xml).unwrap();

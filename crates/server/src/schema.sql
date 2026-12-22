@@ -415,3 +415,5 @@ alter table pp_task add column if not exists priority int not null default 1;
 alter table pp_task add column if not exists previous bigint;
 -- Somebody stepped back to this task: its inputs are what they typed there
 alter table pp_task add column if not exists restored boolean not null default false;
+-- Whom a task was first given to, kept from its first handoff on: user:name and group:id
+alter table pp_task add column if not exists pool text[];

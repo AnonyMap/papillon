@@ -590,10 +590,10 @@ def studio(g, url, tag, shot, done, network=True):
     def assignment():
         g.locator(".node.on").dblclick()
         button("Assignment", dlg()).click()
-        return dlg().get_by_label("Allow reassignment to another person")
-    assignment().uncheck(); press("Cancel")
-    expect(assignment()).to_be_checked()
-    dlg().get_by_label("Allow reassignment to another person").uncheck()
+        return dlg().get_by_label("Who can get the task from its owner")
+    assignment().select_option("none"); press("Cancel")
+    expect(assignment()).to_have_value("")
+    dlg().get_by_label("Who can get the task from its owner").select_option("pool")
     button("Time limits", dlg()).click()
     dlg().get_by_label("Deadline", exact=True).select_option("after"); dlg().get_by_label("Deadline: unit").select_option("hours")
     press("Add escalation"); press("Add a time limit"); dlg().get_by_label("Step to go to").select_option(label="Work it out"); shot(g, "designer-task-limits")
@@ -605,7 +605,7 @@ def studio(g, url, tag, shot, done, network=True):
     file_("Save Draft"); expect(g.locator(".ed-head .dirty")).to_have_text("Draft, not published"); g.reload()
     expect(g.locator(".ed-newer")).to_contain_text("This is a draft saved by"); expect(g.locator(".lane")).to_have_count(2); shot(g, "designer-draft")
     g.locator(".node", has_text="User input task").dblclick(); button("Assignment", dlg()).click()
-    expect(dlg().get_by_label("Allow reassignment to another person")).not_to_be_checked(); press("Cancel")
+    expect(dlg().get_by_label("Who can get the task from its owner")).to_have_value("pool"); press("Cancel")
     button("Discard Draft").click(); press("Discard"); expect(g.locator(".ed-newer")).not_to_contain_text("draft"); expect(g.locator(".lane")).to_have_count(0); done("a process model's draft is saved, opens again and is discarded")
 
     create("Process Report", f"{tag} My Tasks"); expect(g.get_by_label("Expression of column 1").first).to_be_visible(); expect(g.get_by_text("c4", exact=True)).to_be_visible(); shot(g, "designer-process-report"); done("a process report is made with starting columns")

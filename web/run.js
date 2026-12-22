@@ -192,7 +192,7 @@ async function lone(src, active, done) {
   };
   const reassign = () => {
     const user = h('input', { autofocus: true });
-    dialog('Reassign task', h('label', {}, 'Username', user), [['Cancel', () => {}], ['Reassign', () => change('reassign', user.value), 'primary']]);
+    dialog('Reassign task', [h('label', {}, 'Username', user), o.task.pool && h('p', { class: 'muted' }, 'Choose someone this task was first given to, also through a group.')], [['Cancel', () => {}], ['Reassign', () => change('reassign', user.value), 'primary']]);
   };
   const actions = src.kind === 'recordList' ? actionBar(o.record?.actions, { recordType: src.type }, () => go(location.pathname, true)) : o.task && h('div', { class: 'head' }, h('h1', {}, o.title),
     o.task.shared && btn('Accept task', () => change('accept')),

@@ -3621,10 +3621,10 @@ def main():
     eq("a direct open cannot supply link parameters", adm("POST", "/suite/api/screen", {"kind": "start", "model": pk, "#parameters": {"b": 666}})[0], 400)
 
     section("Step reassignment permissions")
-    def set_reassignment(disabled):
+    def set_reassignment(disabled, handoff=""):
         obj = adm("GET", S+"objects/"+mid)[1]
         task = next(n for n in obj["model"]["nodes"] if n["kind"] == "internal.17")
-        task["disableReassignment"] = disabled
+        task.update(disableReassignment=disabled, handoff=handoff)
         assert adm("PUT", S+"objects/"+mid, {"version":obj["version"], "model":obj["model"]})[0] == 200
     set_reassignment(True)
     assert Screen(adm, kind="start", model=mid).send("Start")[0] == 200
@@ -3641,6 +3641,29 @@ def main():
     tid = next(t["id"] for t in ben("GET", "/suite/api/tasks")[1] if t["name"] == "Group mail")
     eq("new processes use the re-enabled setting", adm("POST", f"/suite/api/tasks/{tid}/reassign", {"username":"ben"})[0], 200)
     assert Screen(ben, kind="task", id=tid).send("Done")[0] == 200
+    def held(handoff):
+        set_reassignment(True, handoff)
+        assert Screen(adm, kind="start", model=mid).send("Start")[0] == 200
+        tid = next(t["id"] for t in ben("GET", "/suite/api/tasks")[1] if t["name"] == "Group mail")
+        assert ben("POST", f"/suite/api/tasks/{tid}/accept")[0] == 200
+        return tid, f"/suite/api/tasks/{tid}/"
+    tid, path = held("pool")
+    eq("the pool setting survives a save", [(n["disableReassignment"], n["handoff"]) for n in adm("GET", S+"objects/"+mid)[1]["model"]["nodes"] if n["kind"] == "internal.17"], [(True, "pool")])
+    shown = Screen(ben, kind="task", id=tid).r["task"]
+    eq("the form says it stays in the group", (shown["reassign"], shown["pool"], shown["return"]), (True, True, True))
+    eq("someone outside the group is refused", ben("POST", path+"reassign", {"username":"ana"}, node=b)[0], 403)
+    eq("and the task stays where it was", Screen(ben, kind="task", id=tid).r["task"]["id"], tid)
+    eq("a group member can get it", ben("POST", path+"reassign", {"username":"ZED"})[0], 200)
+    eq("and hand it back to the first owner", zed("POST", path+"reassign", {"username":"ben"}, node=b)[0], 200)
+    eq("administrators keep to the group too", adm("POST", path+"reassign", {"username":"ana"})[0], 403)
+    eq("it can still go back to the group", ben("POST", path+"return")[0], 200)
+    assert Screen(zed, kind="task", id=tid).send("Done")[0] == 200
+    tid, path = held("none")
+    shown = Screen(ben, kind="task", id=tid).r["task"]
+    eq("nothing is offered", (shown["reassign"], shown["return"]), (False, False))
+    eq("neither works", [who("POST", path+x, {"username":"zed"})[0] for who in (ben, adm) for x in ("reassign", "return")], [403]*4)
+    assert Screen(ben, kind="task", id=tid).send("Done")[0] == 200
+    set_reassignment(False)
 
     section("Task time limits")
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Approval With Limits", "app": app}); assert c == 200, r

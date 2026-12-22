@@ -294,9 +294,18 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
 pub struct Task { pub can_go_back: bool, pub restored: bool, pub process_name: String, pub started: chrono::NaiveDateTime, pub priority: i32, pub instance: Option<J>, pub types: J, pub version: i32, pub shared: bool, pub can_return: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
 impl Task {
     fn allows_back(&self) -> bool { self.instance.is_none() && self.model.nodes.iter().any(|n| n.id == self.node && n.allows_back) }
-    pub fn can_reassign(&self, user: &User) -> bool {
-        (!self.shared || user.admin()) && self.model.nodes.iter().any(|n| n.id == self.node && !n.disable_reassignment)
+    /// Who can get this task from its owner: "any", "pool", "return" for only the group it came from, or "none".
+    /// Administrators keep to it too. They can finish the task or cancel the process instead.
+    pub fn handoff(&self) -> &str {
+        match self.model.nodes.iter().find(|n| n.id == self.node) {
+            Some(n) if !n.disable_reassignment => "any",
+            Some(n) if n.handoff == "pool" => "pool",
+            Some(n) if n.handoff.is_empty() => "return",
+            _ => "none",
+        }
     }
+    pub fn can_reassign(&self, user: &User) -> bool { (!self.shared || user.admin()) && matches!(self.handoff(), "any" | "pool") }
+    pub fn can_give_back(&self) -> bool { self.can_return && self.handoff() != "none" }
 }
 /// Opens a task if it is this person's to do.
 pub fn task(h: &PHost, id: i64) -> Result<Task> { task_with(h, id, true) }
@@ -331,11 +340,12 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
         return deny(403, "Accept the task before reassigning it")
     }
     let mut c = h.c.borrow_mut();
-    if action == "reassign" {
+    if action != "accept" {
         // Serialize with an upgrade that might change this step's permissions.
         let version: i32 = c.query_one("select model_version from pp_process where id=$1 for share", &[&t.process])?.get(0);
         if version != t.version { return deny(409, "The process was upgraded. Reopen the task") }
-        if !t.can_reassign(&h.user) { return deny(403, "This step doesn't allow reassignment") }
+        if action == "reassign" && !t.can_reassign(&h.user) { return deny(403, "This step doesn't allow reassignment") }
+        if action == "return" && t.can_return && !t.can_give_back() { return deny(403, "This step doesn't allow returning the task") }
     }
     if action == "return" {
         if !t.can_return { return deny(409, "This task has no group to return to") }
@@ -348,6 +358,14 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
             return deny(400, "Enter an active username")
         };
         let owner: String = row.get(0);
+        if action == "reassign" && t.handoff() == "pool" {
+            let mut allowed = vec![format!("user:{}", owner.to_lowercase())];
+            if let Some(u) = crate::auth::load(&mut c, &owner)? { allowed.extend(u.groups.iter().map(|g| format!("group:{g}"))) }
+            if !c.query_one("select coalesce(pool && $2,false) from pp_task where id=$1", &[&id, &allowed])?.get::<_, bool>(0) {
+                return deny(403, "This step can only be passed to the people and groups it was first given to")
+            }
+        }
+        c.execute("update pp_task set pool=(select array_agg(kind||':'||case when kind='user' then lower(id) else id end) from pp_task_assignee where task=$1) where id=$1 and pool is null", &[&id])?;
         if t.shared {
             c.execute("update pp_task set return_groups=array(select id from pp_task_assignee where task=$1 and kind='group') where id=$1", &[&id])?;
         }

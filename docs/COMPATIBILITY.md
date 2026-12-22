@@ -185,7 +185,7 @@ Use `a!writeToMultipleDataStoreEntities(valuesToStore: ...)` with a list of `a!e
 
 In a save, use `a!exportDataStoreEntityToExcel` or `a!exportDataStoreEntityToCsv` with named inputs `entity`, `documentName` (without extension) and `saveInFolder`. Optional inputs are `filters`, either `selection` or `aggregation` from an entity query, and `includeHeader` (default true). The caller needs access to the data store and permission to add documents to the folder. Hidden fields and row restrictions from record types sharing the table apply. The query size limit, export row and file limits, spreadsheet escaping and Excel marking apply. Each call creates a file and passes `fv!newDocument` to `onSuccess`. Updating documents, custom sheet layouts and alternate delimiters are unsupported.
 
-`a!acceptTask(taskId: ...)` and `a!reassignTask(taskId: ..., assignee: ...)` use the task page's permissions. Supply one active user or username. Both support onSuccess and onError. Monitor can retry failed steps, and Repair can resume a selected rule or error step. Neither pauses or resumes a whole process.
+`a!acceptTask(taskId: ...)` and `a!reassignTask(taskId: ..., assignee: ...)` use the task page's permissions, including the step's choice of who can get the task from its owner. Appian also lets process managers reassign past that choice. Papillon doesn't. Supply one active user or username. Both support onSuccess and onError. Monitor can retry failed steps, and Repair can resume a selected rule or error step. Neither pauses or resumes a whole process.
 
 ## Nested entity queries
 
