@@ -815,3 +815,26 @@ fn first_gateway_rule_keeps_the_empty_list_settings() {
     assert!(!parse(&xml).unwrap().nodes.last().unwrap().recurring);
     assert!(parse(&xml.replace("isRecurring=\"false\"", "isRecurring=\"true\"")).unwrap().nodes.last().unwrap().recurring);
 }
+#[test] fn a_step_reached_again_while_open() {
+    // The first task's two paths both lead to the review, one after the other
+    for (how, open, tasks) in [("", 2, 2), ("keep", 1, 1), ("replace", 1, 2)] {
+        let ana = || vec![Assignee { kind: "user".into(), value: "ana".into() }];
+        let (mut review, mut ask) = (n(2, "internal.17", &[3]), n(1, "internal.17", &[2]));
+        review.assignees = ana(); review.reentry = how.into(); ask.assignees = ana();
+        let m = Model { nodes: vec![n(0, "core.0", &[1, 2]), ask, review, n(3, "core.1", &[])], ..Default::default() };
+        let h = H::default(); let (mut s, mut p, _) = go(&m, &h, &[]); let e = eng(&m, &h);
+        let first = s.tokens.iter().find(|t| t.node == 2).unwrap().id;
+        let t = s.tokens.iter().find(|t| t.node == 1).unwrap().clone();
+        e.finish(&mut s, &mut p, &t, Fields::new()).unwrap();
+        assert_eq!(e.run(&mut s, &mut p), Flow::Active);
+        assert_eq!(s.tokens.iter().filter(|t| t.node == 2).count(), open, "{how}");
+        assert_eq!(h.tasks.borrow().len() - 1, tasks, "{how}");
+        assert_eq!(s.tokens.iter().any(|t| t.id == first), how != "replace");
+    }
+    let (_, xml) = blank("Rota", "", ""); let mut m = parse(&xml).unwrap();
+    let mut t = n(5, "internal.17", &[]); t.reentry = "keep".into(); m.nodes.push(t);
+    let xml = write(&xml, &m).unwrap(); let mut m = parse(&xml).unwrap();
+    assert_eq!(m.nodes.last().unwrap().reentry, "keep");
+    m.nodes.last_mut().unwrap().reentry = "replace".into();
+    assert_eq!(parse(&write(&xml, &m).unwrap()).unwrap().nodes.last().unwrap().reentry, "replace");
+}

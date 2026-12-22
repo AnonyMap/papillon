@@ -4115,6 +4115,29 @@ def main():
         conditions=["false"], timers=[{"amounts":[["minutes","0.03"]],"to":None,"absolute":""}]), step(2,"core.1","End",[])])
     eq("false rule waits", started(rule,{})["status"], "active")
     check("timer can win against a rule", until(lambda: sql_one(f"select status from pp_process where model='{rule}'") == "completed"))
+    section("Waiting to start, moving on early and priorities")
+    later = model("PRI Later", [("ran","Text")], [step(0,"core.0","Start",[1]),step(1,"internal.16","Later",[2],
+        timers=[{"amounts":[["hours","3"]],"to":None,"absolute":""}],outputs=[{"target":"ran","expr":'"yes"'}]),step(2,"core.1","End",[])])
+    run = started(later,{}); eq("a step that starts later waits first",(run["status"],run["variables"]["ran"]),("active",None))
+    late = f"kind='timer' and payload->>'process'=(select id::text from pp_process where model='{later}')"
+    check("until its time",sql_one(f"select run_at > now()+interval '170 minutes' from pp_job where {late}")=="t")
+    assert sql(f"update pp_job set run_at=now() where {late}")
+    check("and then runs",until(lambda: sql_one(f"select status||(pvs->>'ran') from pp_process where model='{later}'")=="completedyes"))
+    votes = model("PRI Votes", [], [step(0,"core.0","Start",[1]),step(1,"internal.17","PRI Vote",[2],priority=0,
+        form={"expression":'a!formLayout(label:tp!priority,buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',"interface":None,"inputs":[]},
+        multi={"kind":4,"expr":"3","after":"count","count":"2"},assignees=[{"kind":"user","value":"ben"}],
+        escalations=[{"amounts":[["days","1"]],"reassign":[],"email":[],"message":"","priority":"low"}]),
+        step(2,"internal.16","Count",[3]),step(3,"core.1","End",[])])
+    started(votes,{})
+    mine = lambda: [t for t in ben("GET","/suite/api/tasks")[1] if t["name"]=="PRI Vote"]
+    eq("three high priority tasks",[t["priority"] for t in mine()],[0,0,0])
+    passed_on = lambda: sql_one(f"select coalesce(state->'done'->>'2','0')||status from pp_process where model='{votes}'")
+    first = Screen(ben,kind="task",id=mine()[0]["id"]); check("a form can show its priority","High" in first.text(),first.r)
+    eq("one vote isn't enough",(first.send("Done")[0],passed_on()),(200,"0active"))
+    eq("two are, and the third stays open",(Screen(ben,kind="task",id=mine()[0]["id"]).send("Done")[0],passed_on(),len(mine())),(200,"1active",1))
+    assert sql(f"update pp_job set run_at=now() where kind='escalation' and payload->>'process'=(select id::text from pp_process where model='{votes}')")
+    check("an escalation changes the priority",until(lambda: [t["priority"] for t in mine()]==[2]),mine())
+    eq("the last one ends the process without moving on again",(Screen(ben,kind="task",id=mine()[0]["id"]).send("Done")[0],passed_on()),(200,"1completed"))
     poll = model("MSG Poll", [("approved","Boolean")], [step(0,"core.0","Start",[1]),
         step(1,"core.7","Rule",[2],conditions=["pv!approved"]),step(2,"core.1","End",[])])
     eq("rule event waits for a true condition", started(poll,{})["status"], "active")

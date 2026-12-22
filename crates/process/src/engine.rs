@@ -235,6 +235,18 @@ impl<'a> Engine<'a> {
         let n = self.node(t.node)?;
         if let Some(r) = &t.results { return self.outputs(s, pvs, t, &self.host.user(), Value::from_storage(r).fields().cloned().unwrap_or_default()) }
         let ctx = Ctx::new(self.host);
+        if !n.reentry.is_empty() && !t.delayed && t.instance.is_none() {
+            let open = |x: &Token| x.node == n.id && x.id != t.id && !matches!(x.state.as_str(), "ready" | "error");
+            if s.tokens.iter().any(open) {
+                if n.reentry == "keep" {
+                    s.tokens.retain(|x| x.id != t.id);
+                    self.log(s, n.id, "not started again", &n.name);
+                    return Ok(false)
+                }
+                s.tokens.retain(|x| !open(x));
+                self.log(s, n.id, "replaced", &n.name);
+            }
+        }
         if n.delays() && !t.delayed && t.instance.is_none() {
             let env = self.env(pvs, None);
             let mut due = None;

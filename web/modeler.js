@@ -239,7 +239,7 @@ export async function modeler(st, body) {
   function align(k) { const l = [...sel].map(node), v = Math.round(l.reduce((s, n) => s + n[k], 0) / l.length / 10) * 10; l.forEach(n => { n[k] = v; }); touch(); draw(); }
   function add(kind, pos, extra = {}, join) {
     const from = only(), id = Math.max(0, ...m.nodes.map(n => n.id)) + 1, [x, y] = pos || (from ? [from.x + 180, from.y] : [view[0] + view[2] / 2, view[1] + view[3] / 2]);
-    const n = { id, uuid: '', kind, name: label(kind), x: snap(x), y: snap(y), params: [], outputs: [], to: [], rules: [], defaultTo: null, assignees: [], form: null, sub: null, multi: null, timers: [], conditions: [], exceptions: [], terminate: false, notify: kind === 'internal.17', priority: null, deadline: null, escalations: [], lane: null, ownAssignees: false };
+    const n = { id, uuid: '', kind, name: label(kind), x: snap(x), y: snap(y), params: [], outputs: [], to: [], rules: [], defaultTo: null, assignees: [], form: null, sub: null, multi: null, timers: [], conditions: [], exceptions: [], terminate: false, notify: kind === 'internal.17', priority: null, reentry: '', deadline: null, escalations: [], lane: null, ownAssignees: false };
     if (kind === TASK) { n.assignees = [{ kind: 'expression', value: 'pp!initiator' }]; n.form = { expression: '', interface: null, inputs: [] }; }
     if (kind === SUB) n.sub = { model: '', asynchronous: false, inputs: [], outputs: [] };
     if (kind === 'core.7') n.timers = [{ amounts: [['minutes', '5']], to: null, absolute: '' }];
@@ -419,7 +419,8 @@ export async function modeler(st, body) {
         E(mu, 'expr', 'List expression', 'For example, a!groupMembers(cons!Reviewers). Assign the task to tp!instanceItem for one task per member.', { compact: true })] : kind === '4' && E(mu, 'expr', 'How many times', 'Up to 1,000'),
         mu && h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: !!mu.sequential, disabled: ro, onchange: e => { mu.sequential = e.target.checked; } }), 'Run one instance at a time'),
         mu && !mu.sequential && field('Move on', select([['', 'When every instance is done'], ['first', 'When the first instance is done'], ['count', 'When a number of instances are done'], ['each', 'Each time an instance is done']], mu.after || '', { disabled: ro, onchange: e => { mu.after = e.target.value; again(); } }), mu.after && 'The other instances stay open'),
-        mu && !mu.sequential && mu.after === 'count' && E(mu, 'count', 'How many have to be done', null, { compact: true })); }]);
+        mu && !mu.sequential && mu.after === 'count' && E(mu, 'count', 'How many have to be done', null, { compact: true }),
+        k !== SCRIPT && field('If the flow comes back while this step is open', select([['', 'Start it another time'], ['keep', 'Leave the open one'], ['replace', 'End the open one and start again']], w.reentry || '', { disabled: ro, onchange: e => { w.reentry = e.target.value; } }))); }]);
     if ([TASK, 'core.7', 'papillon.receive-message'].includes(k) || (k === SUB && !w.sub?.asynchronous)) pages.push([k === TASK ? 'Time limits' : 'Exceptions', function page(b) {
       const again = () => page(b), units = ['minutes', 'hours', 'days'];
       const after = (amounts, what) => { if (!amounts.length) amounts.push(['hours', '1']); const a = amounts[0]; return [input(a[1], { 'aria-label': `${what}: how many`, class: 'short', readonly: ro, onchange: e => { a[1] = e.target.value; } }), select(units.includes(a[0]) ? units : [...units, a[0]], a[0], { 'aria-label': `${what}: unit`, disabled: ro, onchange: e => { a[0] = e.target.value; } })]; };
