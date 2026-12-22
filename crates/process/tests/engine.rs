@@ -2,11 +2,12 @@ use papillon_expr::{value::Fields, ExprError, Host, Value};
 use papillon_process::{model::*, *};
 use std::cell::RefCell;
 
-#[derive(Default)] struct H { tasks: RefCell<Vec<(i64, String, String)>>, timers: RefCell<Vec<i64>>, subs: RefCell<Vec<(String, Fields)>>, services: RefCell<Vec<String>>, fail: RefCell<bool> }
+#[derive(Default)] struct H { allow: RefCell<bool>, tasks: RefCell<Vec<(i64, String, String)>>, timers: RefCell<Vec<i64>>, subs: RefCell<Vec<(String, Fields)>>, services: RefCell<Vec<String>>, fail: RefCell<bool> }
 impl Host for H {}
 impl RecordCheck for H {
     fn check_update(&self, update: &RecordUpdate, _: &Fields) -> Result<bool, ExprError> {
         assert_eq!(update.original["title"], "Before");
+        if *self.allow.borrow() { return Ok(true) }
         Err(ExprError::new("changed"))
     }
 }
@@ -641,6 +642,32 @@ fn first_gateway_rule_keeps_the_empty_list_settings() {
     assert_eq!((s.tokens.len(), s.tokens[0].state.as_str()), (1, "error"));
     assert!(s.tokens[0].message.contains("no"), "{}", s.tokens[0].message);
     assert!(p["left"].is_null());
+    assert_eq!(e.run(&mut s, &mut p), Flow::Failed);
+}
+#[test] fn a_failed_output_keeps_the_check_on_the_record() {
+    let mut w = n(1, "internal3.write_records_to_source", &[2]); w.outputs = vec![out("left", "error(\"no\")")];
+    let m = Model { pvs: vec![pv("left", "Integer")], nodes: vec![n(0, "core.0", &[1]), w, n(2, "core.1", &[])], ..Default::default() };
+    let h = H::default(); let e = eng(&m, &h); let mut s = e.start(); let mut p = Fields::new();
+    s.update = Some(RecordUpdate { record_type: "car".into(), key: 1.into(), original: serde_json::json!({"title":"Before"}) });
+    *h.allow.borrow_mut() = true;
+    assert_eq!(e.run(&mut s, &mut p), Flow::Failed);
+    // Someone else edits the record before the retry
+    *h.allow.borrow_mut() = false; e.retry(&mut s);
+    assert_eq!(e.run(&mut s, &mut p), Flow::Failed);
+    assert_eq!(s.tokens[0].message, "changed");
+}
+#[test] fn a_message_whose_output_fails_shows_the_error_on_the_step() {
+    let mut t = n(1, "core.7", &[2]); t.outputs = vec![out("left", "ac!Body.total")];
+    t.timers = vec![Timer { amounts: vec![("days".into(), "1".into())], ..Default::default() }];
+    let m = Model { pvs: vec![pv("left", "Integer")], nodes: vec![n(0, "core.0", &[1]), t, n(2, "core.1", &[])], ..Default::default() };
+    let h = H::default(); let (mut s, mut p, _) = go(&m, &h, &[]);
+    let (e, t) = (eng(&m, &h), s.tokens[0].clone());
+    let body = |k: &str| Fields::from([("Body".into(), Value::map(Fields::from([(k.into(), Value::Int(3))])))]);
+    let mut good = (s.clone(), p.clone());
+    e.arrive(&mut good.0, &mut good.1, &t, body("total")).unwrap();
+    assert_eq!((e.run(&mut good.0, &mut good.1), good.1["left"].clone()), (Flow::Completed, Value::Int(3)));
+    e.arrive(&mut s, &mut p, &t, body("other")).unwrap();
+    assert_eq!((s.tokens.len(), s.tokens[0].state.as_str()), (1, "error"));
     assert_eq!(e.run(&mut s, &mut p), Flow::Failed);
 }
 #[test] fn settings_missing_from_an_imported_step_are_saved() {

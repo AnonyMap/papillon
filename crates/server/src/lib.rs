@@ -156,7 +156,7 @@ fn work(app: &'static App, tidy: bool) {
     let mut last = std::time::Instant::now() - std::time::Duration::from_secs(3600);
     while !app.draining.load(Ordering::SeqCst) {
         if tidy && last.elapsed().as_secs() > 600 { last = std::time::Instant::now(); if let Err(e) = app.pool.get().map_err(Into::into).and_then(|mut c| proc::cleanup(&mut c, &app.cfg)) { crate::store::note_failure(&e); app.log.error(&format!("cleanup failed: {e:#}")) } }
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| proc::work(app)));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| proc::work(app, !tidy)));
         match r { Ok(Ok(true)) => {} Ok(Ok(false)) => std::thread::sleep(std::time::Duration::from_millis(500)), Ok(Err(e)) => { crate::store::note_failure(&e); app.log.error(&format!("job worker: {e:#}")); std::thread::sleep(std::time::Duration::from_secs(3)) } Err(_) => { app.log.error("job worker crashed and was restarted"); std::thread::sleep(std::time::Duration::from_secs(3)) } }
     }
 }

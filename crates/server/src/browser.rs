@@ -127,7 +127,7 @@ fn handle(b: Bytes) -> Result<(J, Vec<u8>)> {
         Some("sample") => { sample(a)?; return Ok((json!({ "code": 200, "headers": [] }), vec![])) }
         // What an engine node does all the time: timers, waiting steps and email
         Some("work") => {
-            while proc::work(a)? {}
+            while proc::work(a, true)? {}
             if j["beat"] == true { crate::beat(a)? }
             // One synchronous worker serves all tabs. Use elapsed time because
             // browsers can suspend the three-second timer in the background.

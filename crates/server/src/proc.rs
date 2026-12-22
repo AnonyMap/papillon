@@ -194,7 +194,7 @@ fn resume(h: &PHost, id: i64, act: &dyn Fn(&Engine, &mut State, &mut Fields) -> 
     persist(h, &e, &mut s, &pvs, f)?;
     h.pid.set(outer);
     if let (Flow::Completed, Some(p), Some(t)) = (f, r.get::<_, Option<i64>>(5), r.get::<_, Option<i64>>(6)) {
-        resume(h, p, &|e, s, v| { let Some(k) = s.tokens.iter().find(|x| x.id == t && x.state == "sub").cloned() else { return Ok(false) }; e.finish(s, v, &k, pvs.clone())?; Ok(true) })?;
+        resume(h, p, &|e, s, v| { let Some(k) = s.tokens.iter().find(|x| x.id == t && x.state == "sub").cloned() else { return Ok(false) }; e.arrive(s, v, &k, pvs.clone())?; Ok(true) })?;
     }
     Ok(true)
 }
@@ -368,10 +368,11 @@ pub fn cancel(h: &PHost, id: i64) -> Result<()> {
 
 /// Takes one due job, if any. The row lock makes sure only one node runs it,
 /// and a node that dies mid-job releases it for another.
-pub fn work(app: &App) -> Result<bool> {
+/// Without `mail` it leaves email for another worker: a slow mail server must not hold up timers and scheduled starts.
+pub fn work(app: &App, mail: bool) -> Result<bool> {
     let mut c = app.pool.get()?;
     c.batch_execute("begin")?;
-    let row = c.query_opt("select id,kind,payload,attempts from pp_job where run_at <= now() order by run_at limit 1 for update skip locked", &[]);
+    let row = c.query_opt("select id,kind,payload,attempts from pp_job where run_at <= now() and ($1 or kind not like 'email%') order by run_at limit 1 for update skip locked", &[&mail]);
     let row = match row { Ok(Some(r)) => r, o => { let _ = c.batch_execute("rollback"); o?; return Ok(false) } };
     let (id, kind, p, tries): (i64, String, J, i32) = (row.get(0), row.get(1), row.get(2), row.get(3));
     c.batch_execute("savepoint job")?;
@@ -522,7 +523,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
                 resume(&h, id, &|e, s, v| {
                     let Some(t) = s.tokens.iter().find(|x| x.id == token && x.state == "message").cloned() else { return Ok(false) };
                     let inputs = [("Sender".into(), p["sender"].as_str().map(|u| Value::obj("user", u)).unwrap_or(Value::Null)), ("Body".into(), Value::from_json(&p["body"])), ("Correlation".into(), Value::text(&t.correlation))];
-                    e.finish(s, v, &t, inputs.into_iter().collect())?;
+                    e.arrive(s, v, &t, inputs.into_iter().collect())?;
                     Ok(true)
                 })?;
             }
@@ -546,9 +547,14 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
             let h = PHost::new(app, app.pool.get()?, user)?;
             let Some(o) = h.reg.get(p["recordType"].as_str().unwrap_or("")) else { return Ok(()) };
             let t = crate::records::Table::record(&h.reg, &o)?;
-            h.begin()?;
-            h.recalc(&t, None, 1_000_000)?;
-            h.commit()
+            // A few hundred at a time, so saves wait only briefly
+            let mut last = None;
+            loop {
+                h.begin()?;
+                last = h.recalc(&t, None, last.as_ref(), 500)?;
+                h.commit()?;
+                if last.is_none() { return Ok(()) }
+            }
         }
         "escalation" => {
             let id = p["process"].as_i64().context("bad job")?;
@@ -570,7 +576,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
                 use lettre::{transport::smtp::authentication::Credentials, SmtpTransport, Transport};
                 let files = c.query("select name,bytes from pp_mail_attachment where mail=$1 order by position", &[&id])?.iter().map(|f| (f.get(0),f.get(1))).collect();
                 let message = email_message(app.cfg.get("smtp.from"), [r.get(0),r.get(4),r.get(5),r.get(6)], r.get(1), r.get(2), r.get(3),files)?;
-                let mut t = SmtpTransport::starttls_relay(app.cfg.get("smtp.host"))?.port(app.cfg.int("smtp.port") as u16);
+                let mut t = SmtpTransport::starttls_relay(app.cfg.get("smtp.host"))?.port(app.cfg.int("smtp.port") as u16).timeout(Some(std::time::Duration::from_secs(30)));
                 if !app.cfg.get("smtp.user").is_empty() { t = t.credentials(Credentials::new(app.cfg.get("smtp.user").into(), app.cfg.get("smtp.password").into())) }
                 t.build().send(&message)?;
                 c.execute("update pp_outbox set status='sent' where id=$1", &[&id])?;

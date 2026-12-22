@@ -360,8 +360,6 @@ impl<'a> Engine<'a> {
             if let Some(update) = &s.update { protected = self.host.check_update(update, &inputs)? }
         }
         let results = if matches!(n.kind.as_str(), "core.0" | "core.7" | "internal.16") { Fields::new() } else { self.host.smart_service(&n.kind, &inputs)? };
-        // The process's own write is the change it was protecting. Later writes are its own
-        if protected { s.update = None; }
         // The step doesn't pause: the process carries on with Success and Error, as Appian documents. The history says why.
         if n.kind == "internal3.integration" && results.get("Success").is_some_and(|v| !v.truthy()) {
             let error = results.get("Error").unwrap_or(&Value::Null);
@@ -371,7 +369,11 @@ impl<'a> Engine<'a> {
         }
         let mut ac = inputs;
         ac.extend(results);
-        self.outputs(s, pvs, t, &self.host.user(), ac)
+        let on = self.outputs(s, pvs, t, &self.host.user(), ac)?;
+        // The process's own write is the change it was protecting. Later writes are its own.
+        // If its outputs fail, the write is undone and a retry still needs the check
+        if protected { s.update = None; }
+        Ok(on)
     }
 
     fn inputs(&self, ctx: &Ctx, n: &Node, env: &Env) -> R<Fields> {
@@ -592,23 +594,26 @@ impl<'a> Engine<'a> {
         self.log(s, n.id, "timed out", &n.name);
         self.push(s, to, n.id);
     }
+    /// Something a step waited for has come: a timer, a message or a subprocess's results. A failure here must show on
+    /// the step like any other. Failing the job instead would leave the process waiting for something that never comes again.
+    pub fn arrive(&self, s: &mut State, pvs: &mut Fields, t: &Token, ac: Fields) -> R<()> {
+        let n = self.node(t.node)?;
+        let before = pvs.clone();
+        if let Err(e) = self.host.run_node(&self.model.uuid, t.node, &mut || self.finish(s, pvs, t, ac.clone())) {
+            *pvs = before;
+            s.tokens.retain(|x| x.id != t.id);
+            s.tokens.push(Token { state: "error".into(), message: e.message.clone(), ..t.clone() });
+            self.log(s, t.node, "error", &format!("{}: {}", n.name, e.message));
+        }
+        Ok(())
+    }
     /// A timer fired. Returns false if its token has already moved on.
     pub fn timer(&self, s: &mut State, pvs: &mut Fields, token: i64) -> R<bool> {
         let Some(t) = s.tokens.iter().find(|t| t.id == token).cloned() else { return Ok(false) };
         let n = self.node(t.node)?;
         match t.state.as_str() {
             "timer" => if let Some(to) = t.exception_to { self.timeout(s, &t, n, to) }
-                else {
-                    // A failure here must show on the step like any other. Failing the job instead would leave the
-                    // process waiting for a timer that never fires again
-                    let before = pvs.clone();
-                    if let Err(e) = self.host.run_node(&self.model.uuid, t.node, &mut || self.finish(s, pvs, &t, Fields::new())) {
-                        *pvs = before;
-                        s.tokens.retain(|x| x.id != token);
-                        s.tokens.push(Token { state: "error".into(), message: e.message.clone(), ..t.clone() });
-                        self.log(s, t.node, "error", &format!("{}: {}", n.name, e.message));
-                    }
-                },
+                else { self.arrive(s, pvs, &t, Fields::new())? },
             "rule" => if let Some(x) = s.tokens.iter_mut().find(|x| x.id == token) { x.state = "ready".into() },
             "task" => { // an exception timer replaces the task's normal exit
                 // Existing waiting tasks predate saved exception destinations.

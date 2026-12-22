@@ -20,7 +20,7 @@ fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 /// `calc` is a custom record field's expression: its column is worked out from the rest of the record whenever it is written.
 pub struct Col { pub name: String, pub column: String, pub ty: String, pub key: bool, pub uuid: String, pub calc: Option<String>, live: Option<(usize, Arc<papillon_expr::Expr>)>, measure: Option<Arc<papillon_expr::Expr>> }
 #[derive(Clone)]
-pub struct Table { pub id: String, pub name: String, pub cols: Vec<Col>, pub rt: Option<Obj> }
+pub struct Table { pub id: String, pub name: String, pub cols: Vec<Col>, pub rt: Option<Obj>, /** SQL to read instead of the table: the same rows with values worked out for this query. */ over: Option<String> }
 
 // Export the same visible columns the grid renders, including link labels.
 fn cell(v: &J) -> String {
@@ -125,8 +125,8 @@ fn pg(t: &str) -> &'static str {
     match short(t).to_lowercase().as_str() { "integer" | "int" | "long" => "bigint", "decimal" | "double" | "float" => "double precision", "boolean" => "boolean", "date" => "date", "datetime" | "timestamp" => "timestamp", "time" => "time", _ => "text" }
 }
 impl Col {
-    // A field calculated when read is also kept from the last save. SQL uses (filters, ordering, grouping, row security,
-    // relationships) use that kept value, so record types that relied on it keep working
+    // A field calculated when read is also kept from the last save. Row security, relationships and tables too large for
+    // `current` use that kept value in SQL, so record types that relied on it keep working
     fn stored(&self) -> R<&Self> { Ok(self) }
     /// Worked out from related records on every read, never stored.
     pub fn measured(&self) -> bool { self.measure.is_some() }
@@ -158,7 +158,7 @@ impl Table {
             ty: field["type"].as_str().unwrap().into(), key: field["key"] == true,
             uuid: String::new(), calc: None, live: None, measure: None,
         }).collect();
-        Ok(Table { id: String::new(), name: name.into(), cols, rt: None })
+        Ok(Table { id: String::new(), name: name.into(), cols, rt: None, over: None })
     }
     pub fn record(reg: &Registry, o: &Obj) -> R<Table> {
         if Self::source_rule(o).is_some() { return err(format!("{} is backed by a read-only expression rule", o.name)) }
@@ -172,10 +172,10 @@ impl Table {
         if Self::source_rule(o).is_some() && cols.is_empty() { return err("Define fields for the expression source") }
         if !cols.is_empty() {
             let src = o.data["source"].as_str().unwrap_or("");
-            if Self::source_rule(o).is_some() { return Ok(Table { id: o.uuid.clone(), name: o.name.clone(), cols, rt: Some(o.clone()) }) }
+            if Self::source_rule(o).is_some() { return Ok(Table { id: o.uuid.clone(), name: o.name.clone(), cols, rt: Some(o.clone()), over: None }) }
             if o.data["sourceType"] == "EXPRESSION" || src.starts_with("urn:appian:record:source:") { return err(format!("{} gets its records from an expression or a connected system, which isn't supported yet", o.name)) }
             let (t, _) = src.split_once('@').unwrap_or((src, ""));
-            return Ok(Table { id: o.uuid.clone(), name: if t.is_empty() { o.name.to_lowercase() } else { t.to_lowercase() }, cols, rt: Some(o.clone()) });
+            return Ok(Table { id: o.uuid.clone(), name: if t.is_empty() { o.name.to_lowercase() } else { t.to_lowercase() }, cols, rt: Some(o.clone()), over: None });
         }
         match o.data["entity"].as_str() { Some(e) => Table::entity(reg, e).map(|mut t| { t.rt = Some(o.clone()); t.id = o.uuid.clone(); t }), None => err(format!("{} has no data source Papillon can read", o.name)) }
     }
@@ -221,7 +221,7 @@ impl Table {
             }
             cols.push(Col { column: f["column"].as_str().unwrap_or(&name).to_lowercase(), ty, key, uuid: String::new(), name, calc: None, live: None, measure: None });
         }
-        Ok(Table { id: t.uuid.clone(), name: t.data["table"].as_str().unwrap_or(&t.name).to_lowercase(), cols, rt: None })
+        Ok(Table { id: t.uuid.clone(), name: t.data["table"].as_str().unwrap_or(&t.name).to_lowercase(), cols, rt: None, over: None })
     }
     fn events(&self) -> Option<String> {
         use sha2::{Digest, Sha256};
@@ -342,7 +342,7 @@ impl Table {
         run(c, &sql, &[bind(id, &key.ty)?])?;
         Ok(())
     }
-    pub fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
+    pub fn sql(&self) -> String { self.over.clone().unwrap_or_else(|| format!("appdata.{}", ident(&self.name))) }
     /// Recheck both the visible field and the guarded row at download time.
     pub fn has_image(&self, c: &mut impl GenericClient, reg: &Registry, guards: &Guards, field: &str, row: &str, number: i64, reader: &dyn papillon_expr::Host) -> R<bool> {
         let Some(col) = self.cols.iter().find(|x| x.uuid == field && x.calc.is_none() && pg(&x.ty) == "bigint") else { return Ok(false) };
@@ -950,7 +950,12 @@ impl Q<'_> {
             _ if get("#t").to_text() == "queryLogicalExpression" => {
                 let skip = skip_empty || get("ignoreFiltersWithEmptyValues").truthy();
                 let mut v = vec![];
-                for k in ["filters", "logicalExpressions"] { for x in get(k).items() { v.extend(self.filter_at(t, &x, skip, items, list)?) } }
+                for k in ["filters", "logicalExpressions"] { for x in get(k).items() {
+                    // A search looks only in the fields this person sees. The rule below would match every row
+                    if get("#search").truthy() && self.hidden_field(x.field("field").unwrap_or(&Value::Null)) { continue }
+                    v.extend(self.filter_at(t, &x, skip, items, list)?)
+                } }
+                if v.is_empty() && get("#search").truthy() { return Ok(Some("false".into())) }
                 let (j, not) = match get("operator").to_text().to_uppercase().as_str() { "OR" => (" or ", false), "AND" | "" => (" and ", false), "NAND" => (" and ", true), o => return err(format!("Unknown logical operator {o}")) };
                 Ok((!v.is_empty()).then(|| format!("{}({})", if not { "not " } else { "" }, v.join(j))))
             }
@@ -1097,6 +1102,46 @@ fn rows(c: &mut impl GenericClient, t: &Table, cols: &[String], tail: &str, args
         t.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect())
 }
 
+/// The most rows whose read-time fields are worked out so one query can filter, sort or group by them.
+const CURRENT: usize = 10_000;
+/// Whether a query's filters, sorting or grouping use a field that is calculated when read.
+fn uses_live(reg: &Registry, t: &Table, v: &Value) -> bool {
+    match v {
+        Value::Obj(o) if o.kind == "recordField" => reg.field(&o.id).is_some_and(|(_, rels, f)| rels.is_empty() && f.is_some_and(|f| t.cols.iter().any(|c| c.live.is_some() && f["uuid"] == c.uuid.as_str()))),
+        Value::Text(s) => t.cols.iter().any(|c| c.live.is_some() && c.name.eq_ignore_ascii_case(s)),
+        Value::List(l) => l.iter().any(|v| uses_live(reg, t, v)),
+        v => v.fields().is_some_and(|f| f.values().any(|v| uses_live(reg, t, v))),
+    }
+}
+/// The table with its read-time fields worked out now, and the values as the SQL's first argument. None when there are
+/// too many rows: those keep the values from the last save.
+fn current(c: &mut impl GenericClient, reg: &Registry, t: &Table, guards: &Guards, reader: &dyn papillon_expr::Host) -> R<Option<(Table, String)>> {
+    let Ok(k) = t.key() else { return Ok(None) };
+    let mut q = Q { reg, args: vec![], guards, guarding: false, reader: Some(reader), active: vec![], measuring: false };
+    let g = q.guard_on(t, 0)?;
+    let from = format!("from {} t0 where true{g} limit {}", t.sql(), CURRENT + 1);
+    if run(c, &format!("select count(*) from (select 1 {from}) x"), &q.args)?[0].get::<_, i64>(0) > CURRENT as i64 { return Ok(None) }
+    let mut rs = rows(c, t, &stored(t), &format!("where true{g} limit {CURRENT}"), &q.args, None)?;
+    t.refresh(&papillon_expr::Ctx::new(reader), &mut rs)?;
+    let live: Vec<usize> = (0..t.cols.len()).filter(|&i| t.cols[i].live.is_some()).collect();
+    let mut data = vec![];
+    for r in &rs {
+        let mut o = serde_json::Map::from_iter([("k".to_string(), serde_json::json!(bind(&r[&k.name], &k.ty)?))]);
+        for &i in &live { o.insert(format!("v{i}"), serde_json::json!(bind(&r[&t.cols[i].name], &t.cols[i].ty)?)); }
+        data.push(J::Object(o));
+    }
+    let mut now = t.clone();
+    let (mut names, mut values) = (vec!["k text".to_string()], vec![]);
+    for &i in &live {
+        let col = &mut now.cols[i];
+        col.column = format!("lv_{}", col.column);
+        names.push(format!("v{i} text"));
+        values.push(format!(", l.v{i}::{} as {}", pg(&col.ty), ident(&col.column)));
+    }
+    now.over = Some(format!("(select b.*{} from {} b left join json_to_recordset($1::text::json) as l({}) on l.k = b.{}::text)", values.concat(), t.sql(), names.join(", "), ident(&k.column)));
+    Ok(Some((now, J::Array(data).to_string())))
+}
+
 pub fn query(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, guards: &Guards, reader: &impl QueryReader) -> R<QueryResult> {
     query_rows(c, reg, t, a, guards, reader, None)
 }
@@ -1108,6 +1153,15 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
     let max_kb = None;
     let get = |k: &str| a.get(k).cloned().unwrap_or(Value::Null);
     let mut q = Q { reg, args: vec![], guards, guarding: false, reader: Some(reader), active: vec![], measuring: false };
+    let mut now = None;
+    if t.cols.iter().any(|c| c.live.is_some()) {
+        let grouped = [get("aggregation"), get("fields")].into_iter().filter(|v| v.field("#t").is_some());
+        let sort = get("pagingInfo").field("sort").cloned().unwrap_or(Value::Null);
+        if ["filters", "filter", "logicalExpression"].map(get).into_iter().chain([sort]).chain(grouped).any(|v| uses_live(reg, t, &v)) {
+            now = current(c, reg, t, guards, reader)?;
+        }
+    }
+    let t = match &now { Some((now, values)) => { q.args.push(Some(values.clone())); now } None => t };
     let mut wh = vec![];
     wh.extend(q.guard(t, 0)?);
     // An entity has no record type. Apply every matching record policy before
@@ -1349,6 +1403,8 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
     let id: Arc<str> = Arc::from(t.id.as_str());
     Ok(QueryResult { columns: headings, rows: rs.into_iter().map(|r| Value::Typed(id.clone(), Arc::new(r))).collect(), total, start, batch, ids, sort: p.field("sort").cloned().unwrap_or(Value::Null) })
 }
+/// The most related records one request loads for each relationship.
+const RELATED: usize = 50_000;
 /// Loads related records one relationship at a time and nests them under the relationship's name.
 fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want: &[Vec<J>], depth: usize, ctx: &papillon_expr::Ctx) -> R<()> {
     if rs.is_empty() || depth > 5 { return Ok(()) }
@@ -1371,7 +1427,9 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         // Cast the keys to the target's type so its index is used, when both sides share a type. Otherwise a
         // key that can't be cast (text pointing at a number) would fail the whole query instead of matching nothing
         let matches = if pg(&fc.ty) == pg(&tc.ty) { format!("t0.{} = any($1::text[]::{}[])", ident(&b), pg(&tc.ty)) } else { format!("t0.{}::text = any($1::text[])", ident(&b)) };
-        let found = c.query(&format!("select {} from {} t0 where {matches}{gw} order by 1 limit 10000", cols.join(", "), to.sql()), &p).map_err(db)?;
+        let found = c.query(&format!("select {} from {} t0 where {matches}{gw} order by 1 limit {}", cols.join(", "), to.sql(), RELATED + 1), &p).map_err(db)?;
+        // Leaving some out would make totals and lists quietly wrong
+        if found.len() > RELATED { return err(format!("These {} records have more than {RELATED} related {} records. Ask for fewer at a time, or query {} directly", t.name, to.name, to.name)) }
         let mut sub: Vec<Fields> = found.iter().map(|r| to.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect()).collect();
         let deeper: Vec<Vec<J>> = want.iter().filter(|x| x.len() > depth + 1 && x[depth]["uuid"] == r["uuid"]).cloned().collect();
         to.refresh(ctx, &mut sub)?;
@@ -1557,16 +1615,24 @@ pub fn visible(c: &mut impl GenericClient, reg: &Registry, t: &Table, id: &Value
 /// The different values of one column, from records this person can see: the choices of a user filter.
 pub fn distinct(c: &mut impl GenericClient, reg: &Registry, t: &Table, col: &Col, guards: &Guards, reader: &dyn papillon_expr::Host) -> R<Vec<String>> {
     let mut q = Q { reg, args: vec![], guards, guarding: false, reader: Some(reader), active: vec![], measuring: false };
+    let now = if col.live.is_some() { current(c, reg, t, guards, reader)? } else { None };
+    let (t, col) = match &now { Some((now, values)) => { q.args.push(Some(values.clone())); (now, now.col(&col.name)?) } None => (t, col) };
     let g = q.guard_on(t, 0)?;
     let x = q.column(t, 0, col.stored()?)?;
     Ok(run(c, &format!("select distinct {x}::text from {} t0 where {x} is not null{g} order by 1 limit 200", t.sql()), &q.args)?.iter().map(|r| r.get(0)).collect())
 }
-/// Rows to work custom fields out for: the one with this key, or every row (at most `limit`).
-pub fn calc_rows(c: &mut impl GenericClient, t: &Table, id: Option<&Value>, limit: i64) -> R<Vec<Fields>> {
+/// Rows to work custom fields out for: the one with this key, or the next `limit` after a key. Those stay locked, so a
+/// save made meanwhile waits instead of having its values replaced by older ones.
+pub fn calc_rows(c: &mut impl GenericClient, t: &Table, id: Option<&Value>, after: Option<&Value>, limit: i64) -> R<Vec<Fields>> {
     let k = t.key()?;
     match id {
         Some(v) => { let a = vec![bind(v, &k.ty)?]; rows(c, t, &stored(t), &format!("where t0.{} = $1::text::{}", ident(&k.column), pg(&k.ty)), &a, None) }
-        None => rows(c, t, &stored(t), &format!("order by t0.{} limit {limit}", ident(&k.column)), &[], None),
+        None => {
+            let (key, ty) = (ident(&k.column), pg(&k.ty));
+            let a = match after { Some(v) => vec![bind(v, &k.ty)?], None => vec![] };
+            let from = if a.is_empty() { String::new() } else { format!("where t0.{key} > $1::text::{ty} ") };
+            rows(c, t, &stored(t), &format!("{from}order by t0.{key} limit {limit} for update of t0"), &a, None)
+        }
     }
 }
 /// Stores the custom fields worked out for one row.

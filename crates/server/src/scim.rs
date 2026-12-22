@@ -90,7 +90,7 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
             let (first, last, email) = (s(&j["name"]["givenName"]), s(&j["name"]["familyName"]), email_of(&j));
             let mut t = c.transaction()?;
             // No password: they sign in through the identity provider
-            t.execute("insert into pp_user(username,first_name,last_name,email,role,active) values ($1,$2,$3,$4,'user',$5)", &[&name, &first, &last, &email, &(j["active"] != false)])?;
+            t.execute("insert into pp_user(username,first_name,last_name,email,role,active) values ($1,$2,$3,$4,'user',$5)", &[&name, &first, &last, &email, &(j["active"].is_null() || truthy(&j["active"]))])?;
             t.execute("insert into pp_group_member values ('SYSTEM_GROUP_ROLE_APPLICATION_USERS',$1,false) on conflict do nothing", &[&name])?;
             enterprise(&mut t, &name, &j[ENT])?;
             crate::store::audit(&mut t, &by, "user-create", &name, "provisioned")?;
@@ -108,8 +108,9 @@ fn serve(app: &App, r: &Req, seg: &[&str]) -> R<Resp> {
                 // Providers that don't map the extension leave it out: what an administrator set stays
                 if j[ENT].is_object() { enterprise(&mut t, &name, &j[ENT])?; }
             }
-            let on = j["active"] != false;
-            set_active(&mut t, &name, on, &by)?;
+            // A change that doesn't mention the status leaves it: it must not turn a disabled account back on
+            let on = if j["active"].is_null() { t.query_one("select active from pp_user where username=$1", &[&name])?.get(0) } else { truthy(&j["active"]) };
+            if !j["active"].is_null() { set_active(&mut t, &name, on, &by)?; }
             changed(&mut t, &by, &name, on, &before)?;
             t.commit()?;
             Ok(out(200, user(&mut c, &name, &base)?.unwrap_or_default()))

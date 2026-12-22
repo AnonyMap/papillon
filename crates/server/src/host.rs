@@ -508,7 +508,7 @@ impl<'a> PHost<'a> {
     fn refresh_rows(&self, t: &Table, w: Vec<Value>) -> R<Vec<Value>> {
         let Some(key) = t.cols.iter().find(|c| c.key) else { return Ok(w) };
         for rt in self.calculated(&t.name) {
-            for row in &w { if let Some(id) = row.fields().and_then(|f| f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key.name)).map(|x| x.1.clone())) { self.recalc(&rt, Some(&id), 1)?; } }
+            for row in &w { if let Some(id) = row.fields().and_then(|f| f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key.name)).map(|x| x.1.clone())) { self.recalc(&rt, Some(&id), None, 1)?; } }
         }
         Ok(w)
     }
@@ -517,8 +517,9 @@ impl<'a> PHost<'a> {
         self.reg.of("recordType").iter().filter_map(|o| Table::record(&self.reg, o).ok()).filter(|r| r.name == table && r.cols.iter().any(|c| c.calc.is_some() && !c.measured())).collect()
     }
     /// Works out custom fields for one record, or for up to `limit` records when `id` is None.
-    pub fn recalc(&self, rt: &Table, id: Option<&Value>, limit: i64) -> R<usize> {
-        let rows = records::calc_rows(&mut **self.c.borrow_mut(), rt, id, limit)?;
+    /// Works out and stores the custom fields of one row, or of the next `limit` after a key. Returns the last key seen.
+    pub fn recalc(&self, rt: &Table, id: Option<&Value>, after: Option<&Value>, limit: i64) -> R<Option<Value>> {
+        let rows = records::calc_rows(&mut **self.c.borrow_mut(), rt, id, after, limit)?;
         let ctx = papillon_expr::Ctx::new(self);
         let key = rt.cols.iter().find(|c| c.key).map(|c| c.name.clone()).unwrap_or_default();
         for mut f in rows.iter().cloned() {
@@ -536,7 +537,7 @@ impl<'a> PHost<'a> {
             }
             records::set_calc(&mut **self.c.borrow_mut(), rt, &k, &vals)?;
         }
-        Ok(rows.len())
+        Ok(rows.last().and_then(|f| f.get(&key).cloned()))
     }
     fn page_url(&self, domain: &str, page: &Value) -> R<String> {
         let key = oid(page);
@@ -956,6 +957,8 @@ impl<'a> PHost<'a> {
 }
 impl Drop for PHost<'_> { fn drop(&mut self) { if self.tx.get() && Rc::strong_count(&self.c) == 1 { let _ = self.c.borrow_mut().batch_execute("rollback"); } } }
 
+/// Smart service functions Papillon refuses in expressions; their process steps work.
+const GROUPS_AND_ACCOUNTS: &[&str] = &["addmemberstogroup", "createuser", "deactivateuser", "reactivateuser", "updateuserprofile", "updateusertype", "creategroup", "removegroupmembers", "setgroupattributes", "editgroup", "deletegroup", "addadminstogroup", "removegroupadmins"];
 fn folder_name(name: &str) -> R<&str> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 255 { return err("A folder needs a name of 1 to 255 characters") }
@@ -1283,7 +1286,8 @@ impl Host for PHost<'_> {
                 one("processInfo", process_info(r))
             }
             "sendemail" => { self.email(arg(a, "to"), arg(a, "subject"), arg(a, "body"), arg(a,"IsHTML").is_null() || arg(a,"IsHTML").truthy(), a)?; Value::Null }
-            "addmemberstogroup" => { self.admin_only("add people to groups")?; self.group_edit(arg(a, "group"), arg(a, "newMembers"), false)?; Value::Null }
+            // An expression can come from a rule or screen any designer edits, so it never changes accounts or groups
+            _ if GROUPS_AND_ACCOUNTS.contains(&name) => return err(format!("a!{name}() changes accounts or groups, which only a step in a process model saved by an administrator can do. Use the step there, and a!startProcess() to run it")),
             "createfolder" => {
                 check_inputs(name, a, &["name", "parentFolder", "parentKnowledgeCenter"])?;
                 let parent = [arg(a, "parentFolder"), arg(a, "parentKnowledgeCenter")].into_iter().find(|v| !v.is_empty()).ok_or_else(|| ExprError::new("Choose a parent folder"))?;
@@ -1318,20 +1322,11 @@ impl Host for PHost<'_> {
                 one("documents", Value::list(filed.iter().map(|d| Value::obj("document", d)).collect()))
             }
             // These do what the process step of the same name does, with its permission checks
-            "deletedocument" | "deletefolder" | "createknowledgecenter" | "deleteknowledgecenter" | "editdocumentproperties" | "lockdocument" | "unlockdocument"
-            | "createuser" | "deactivateuser" | "reactivateuser" | "updateuserprofile" | "updateusertype" | "creategroup" | "removegroupmembers" | "setgroupattributes" => {
+            "deletedocument" | "deletefolder" | "createknowledgecenter" | "deleteknowledgecenter" | "editdocumentproperties" | "lockdocument" | "unlockdocument" => {
                 let (step, names): (&str, &[(&str, &str)]) = match name {
                     "lockdocument" => ("internal2.lockdocument", &[("document", "Document")]),
                     "unlockdocument" => ("internal2.unlockdocument", &[("document", "Document")]),
                     "deleteknowledgecenter" => ("internal2.deletefolder", &[("knowledgeCenter", "Content"), ("deleteSubfolders", "DeleteChildren")]),
-                    "createuser" => ("internal.adduser", &[("username", "UserName"), ("firstName", "FirstName"), ("lastName", "LastName"), ("email", "Email")]),
-                    "deactivateuser" => ("internal2.deactivateuser", &[("user", "User")]),
-                    "reactivateuser" => ("ReactivateUsers", &[("user", "Users")]),
-                    "updateuserprofile" => ("papillon.update-user-profile", &[("user", "User"), ("firstName", "firstName"), ("lastName", "lastName"), ("email", "email"), ("supervisor", "supervisor"), ("timeZone", "zone")]),
-                    "updateusertype" => ("internal2.changeusertype", &[("user", "User"), ("newUserType", "UserType")]),
-                    "creategroup" => ("internal3.createGroup", &[("name", "Name"), ("description", "Description"), ("parent", "Parent_Group")]),
-                    "removegroupmembers" => ("papillon.remove-group-members", &[("group", "Group"), ("members", "UsersAndGroups")]),
-                    "setgroupattributes" => ("internal2.setgroupattributes", &[("group", "Group"), ("attributes", "Attributes")]),
                     "deletedocument" => ("internal2.deletedocument", &[("document", "Content")]),
                     "deletefolder" => ("internal2.deletefolder", &[("folder", "Content"), ("deleteSubfolders", "DeleteChildren")]),
                     "createknowledgecenter" => ("papillon.create-knowledge-center", &[("name", "Name")]),
@@ -1344,7 +1339,6 @@ impl Host for PHost<'_> {
                 let out = self.smart_service(step, &inputs)?;
                 match name {
                     "createknowledgecenter" => one("newKnowledgeCenter", out.get("NewKnowledgeCenter").cloned().unwrap_or(Value::Null)),
-                    "creategroup" => one("newGroup", out.get("Group").cloned().unwrap_or(Value::Null)),
                     _ => Value::Null,
                 }
             }
@@ -1867,11 +1861,15 @@ impl PHost<'_> {
         let by = self.c.borrow_mut().query_opt("select created_by from pp_document where id=$1 and portal_screen is null", &[&id]).map_err(records::db)?.map(|r| r.get::<_, String>(0));
         let Some(by) = by else { return err("This document doesn't exist") };
         if !self.ours(&by)? { return err("A process can only move or delete documents uploaded by whoever runs it or started it") }
-        // Another visitor's file acting as the same service account isn't this portal process's to change
-        if let (Some(from), Some(here)) = (crate::http::portal_origin(self, &id).map_err(x)?, crate::http::portal_here(self).map_err(x)?) {
+        self.same_visitor(&id)?;
+        Ok(id)
+    }
+    /// Another visitor's file acting as the same service account isn't this portal screen's or process's to change.
+    fn same_visitor(&self, id: &str) -> R<()> {
+        if let (Some(from), Some(here)) = (crate::http::portal_origin(self, id).map_err(x)?, crate::http::portal_here(self).map_err(x)?) {
             if from != here { return err("This document doesn't exist") }
         }
-        Ok(id)
+        Ok(())
     }
     /// Whether something made by `by` is this process's to change: an administrator runs it, or `by` is whoever runs it or started it.
     pub(crate) fn ours(&self, by: &str) -> R<bool> {
@@ -1886,6 +1884,7 @@ impl PHost<'_> {
         Ok(())
     }
     fn lock_document(&self, id: &str, lock: bool) -> R<()> {
+        self.same_visitor(id)?;
         let mut c = self.c.borrow_mut();
         let row = c.query_opt("select created_by,locked_by from pp_document where id=$1 and portal_screen is null for update", &[&id])
             .map_err(records::db)?.ok_or_else(|| x("Choose an existing document"))?;
@@ -1914,6 +1913,11 @@ impl PHost<'_> {
         let docs: i64 = self.c.borrow_mut().query_one("select count(*) from pp_document where folder=$1", &[&id]).map_err(records::db)?.get(0);
         if !children && (docs > 0 || !subs.is_empty()) { return err("This folder isn't empty. Set DeleteChildren to delete what's in it too") }
         for s in subs { self.delete_folder(&s, true, depth + 1)? }
+        // On a screen or in a portal, emptying a folder needs the same rights as deleting each file in it
+        if self.pid.get() == 0 || crate::http::portal_here(self).map_err(x)?.is_some() {
+            let files: Vec<String> = self.c.borrow_mut().query("select id from pp_document where folder=$1 for update", &[&id]).map_err(records::db)?.iter().map(|r| r.get(0)).collect();
+            for f in files { self.uploaded(&Value::obj("document", f))?; }
+        }
         let mut c = self.c.borrow_mut();
         c.execute("delete from pp_document where folder=$1", &[&id]).map_err(records::db)?;
         c.execute("delete from pp_folder where id=$1", &[&id]).map_err(records::db)?;

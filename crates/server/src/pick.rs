@@ -137,10 +137,14 @@ fn other_suggestions(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, q: &str) -> Res
         out.extend(h.reg.of("group").iter().filter(|g| g.name.to_lowercase().contains(&low) && within.as_ref().is_none_or(|w| w.contains(&g.uuid))).take(LIMIT).map(|g| (Value::obj("group", &g.uuid), g.name.clone())));
     }
     if k.contains("Document") {
-        let found: Vec<(String, String)> = h.c.borrow_mut().query("select id, name from pp_document where portal_screen is null and name ilike $1 order by name, id limit 500", &[&like])?.iter().map(|r| (r.get(0), r.get(1))).collect();
+        // The person's own files come first, so other people's can't crowd them out
+        let found: Vec<(String, String, bool)> = h.c.borrow_mut().query("select id, name, lower(created_by) is not distinct from lower($2) as own from pp_document where portal_screen is null and name ilike $1 order by own desc, name, id limit 500", &[&like, &h.user.username])?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
+        // Access through processes, tasks and records takes several queries a file, so only so many are looked into
+        let mut slow = 0;
         let before = out.len();
-        for (id, name) in found {
+        for (id, name, own) in found {
             if out.len() - before == LIMIT { break }
+            if !own && !h.user.admin() && h.reg.get(&id).is_none() { slow += 1; if slow > 100 { continue } }
             let v = Value::obj("document", &id);
             if crate::http::can_download(h, &id).unwrap_or(false) && allowed(h, c, &v)? { out.push((v, name)) }
         }

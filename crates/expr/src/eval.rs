@@ -1422,6 +1422,8 @@ impl<'h> Ctx<'h> {
         if pie { cats.truncate(cfg.field("dataLimit").and_then(Value::int).unwrap_or(100).clamp(1, 5000) as usize); }
         // Empty calendar intervals can greatly outnumber the rows. Index once for all series and links.
         let split = !pie && groups.len() > 1;
+        let cells = cats.len() * if split { distinct("g1").len() } else { measures.len() };
+        if cells > 100_000 { return Err(ExprError::new("This chart has more than 100,000 points. Choose a shorter range, a larger interval or fewer series")) }
         let mut points = HashMap::new();
         for row in &rows {
             let group = row.field("g0").map(Value::to_text).unwrap_or_default();
@@ -1491,7 +1493,7 @@ impl<'h> Ctx<'h> {
                     ].into_iter().collect())).collect();
                     let mut all = q.shift_remove("filters").map(|v| v.items()).unwrap_or_default();
                     all.push(Value::map([("#t".into(), Value::text("queryLogicalExpression")),
-                        ("operator".into(), Value::text("OR")), ("filters".into(), Value::list(filters))].into_iter().collect()));
+                        ("#search".into(), Value::Bool(true)), ("operator".into(), Value::text("OR")), ("filters".into(), Value::list(filters))].into_iter().collect()));
                     q.insert("filters".into(), Value::list(all));
                 } else { q.insert("searchText".into(), s); }
             }

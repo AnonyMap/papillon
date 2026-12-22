@@ -140,6 +140,8 @@ fn receive(app: &App, row: &postgres::Row, stream: impl Read + Write) -> Result<
         .into_iter().filter(|id| i64::from(*id) > last).collect();
     ids.sort_unstable();
     let max = app.cfg.int("upload.max-mb").min(75) * 1024 * 1024;
+    // A turned-off account or a changed model isn't any message's fault: mail waits until someone fixes the mailbox
+    target(app, &mut app.pool.get()?, row.get(7), row.get(8))?;
     for uid in ids.into_iter().take(10) {
         if app.draining.load(Ordering::SeqCst) { break }
         let sizes = session.uid_fetch(uid.to_string(), "(UID RFC822.SIZE)").context("Cannot check message size")?;
@@ -198,10 +200,11 @@ fn listed_senders() {
     assert!(senders(&json!("localhost")).is_err());
 }
 
+const UNREADY: &str = "The mailbox's account or process model isn't ready";
 /// Database, storage and mailbox trouble is worth retrying; anything about the message itself isn't.
 fn passing(e: &anyhow::Error) -> bool {
     e.chain().any(|x| x.downcast_ref::<postgres::Error>().is_some_and(|e| e.code().is_none_or(|c| !about_the_data(c.code())))
-        || x.is::<r2d2::Error>() || x.is::<crate::s3::Unavailable>() || x.to_string() == "Mailbox changed")
+        || x.is::<r2d2::Error>() || x.is::<crate::s3::Unavailable>() || ["Mailbox changed", UNREADY].contains(&x.to_string().as_str()))
 }
 /// Whether PostgreSQL refused the values themselves: bad data (class 22) or a broken constraint (23). Sending them again can't help.
 fn about_the_data(state: &str) -> bool { state.starts_with("22") || state.starts_with("23") }
@@ -210,6 +213,7 @@ fn only_passing_trouble_holds_a_mailbox() {
     assert!(about_the_data("22P05") && about_the_data("23505"));
     assert!(!about_the_data("40P01") && !about_the_data("57P01") && !about_the_data("53300"));
     assert!(passing(&anyhow::anyhow!("Mailbox changed")));
+    assert!(passing(&anyhow::anyhow!("The user is inactive").context(UNREADY).context("again")));
     assert!(!passing(&anyhow::anyhow!("Too many attachments")));
 }
 fn skip(app: &App, row: &postgres::Row, validity: i64, uid: i64, why: &str) -> Result<()> {
@@ -223,7 +227,7 @@ fn skip(app: &App, row: &postgres::Row, validity: i64, uid: i64, why: &str) -> R
 fn deliver(app: &App, row: &postgres::Row, validity: i64, uid: i64, raw: &[u8]) -> Result<()> {
     let mail = MessageParser::default().parse(raw).context("Invalid message")?;
     let mut c = app.pool.get()?;
-    let (user, o) = target(app, &mut c, row.get(7), row.get(8))?;
+    let (user, o) = target(app, &mut c, row.get(7), row.get(8)).context(UNREADY)?;
     let h = PHost::new(app, c, user)?;
     h.begin()?;
     // Fence out expired workers and edits, even when two nodes fetched the same message.

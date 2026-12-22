@@ -433,7 +433,8 @@ def exercise_model_functions(adm, dee, sql, sql_one):
     eq("groups page in name order", value(f'group(a!groupsByType("{kind}",a!pagingInfo(2,1)).data[1],"name")'), "BFR West")
     eq("group page bound", test(f'a!groupsByType("{kind}",a!pagingInfo(1,10001))')[0], 400)
     assert sql("""create table appdata.bfr_boxes(id integer primary key, units integer);
-        insert into appdata.bfr_boxes values(1,4)""")
+        insert into appdata.bfr_boxes values(1,4);
+        insert into appdata.bfr_boxes select i, i from generate_series(1001,2300) i""")
     fields = adm("GET",studio+"tables/bfr_boxes")[1]
     rt = create("recordType","BFR Boxes",table="bfr_boxes",importTable=True,fields=fields)
     path = studio+"objects/"+rt
@@ -453,11 +454,23 @@ def exercise_model_functions(adm, dee, sql, sql_one):
                    dict(name="liveLabel",type="Text",custom=True,expr=label("today()"))])
     c, r = adm("PUT",path,dict(version=source["version"],lists=dict(fields=source["data"]["fields"]+custom)))
     assert c == 200, r
-    check("saved calculation", until(lambda: sql_one("select cf_twice from appdata.bfr_boxes") == "8"))
+    check("saved calculation", until(lambda: sql_one("select cf_twice from appdata.bfr_boxes where id=1") == "8"))
+    check("saved for every row, over several batches", until(lambda: sql_one("select count(*) from appdata.bfr_boxes where cf_twice=units*2") == 1301))
+    assert sql("delete from appdata.bfr_boxes where id>1")
     eq("nested saved calculation",sql_one("select cf_savedlabel from appdata.bfr_boxes"),"Box 6")
     assert sql("update appdata.bfr_boxes set cf_plusyear=0,cf_livelabel='old'")
     eq("nested live calculation",value("a!queryRecordByIdentifier(recordType:'recordType!BFR Boxes',identifier:1).liveLabel"),"Box 6")
     eq("live calculation",value("a!queryRecordByIdentifier(recordType:'recordType!BFR Boxes',identifier:1).plusYear"), time.gmtime().tm_year+4)
+    now = time.gmtime().tm_year
+    assert sql("insert into appdata.bfr_boxes(id,units,cf_plusyear) values(2,9,0),(3,1,99999)")
+    boxes = lambda more: value(f"a!queryRecordType(recordType:'recordType!BFR Boxes',{more}).data.id")
+    year = "'recordType!BFR Boxes.fields.plusYear'"
+    eq("filter on a live field", boxes(f'filters:a!queryFilter({year},">",{now+3}),pagingInfo:a!pagingInfo(1,10,a!sortInfo({year},false))'), [2,1])
+    eq("sort and page by a live field", [value(f"a!queryRecordType(recordType:'recordType!BFR Boxes',pagingInfo:a!pagingInfo({i},1,a!sortInfo({year},true))).data[1].id") for i in (1,2,3)], [3,1,2])
+    eq("group by a live field", value(f"""a!queryRecordType(recordType:'recordType!BFR Boxes',fields:a!aggregationFields(
+        groupings:a!grouping({year},"y"),measures:a!measure(function:"COUNT",field:'recordType!BFR Boxes.fields.id',alias:"n")),
+        pagingInfo:a!pagingInfo(1,10,a!sortInfo("y",true))).data.y"""), [now+1,now+4,now+9])
+    assert sql("delete from appdata.bfr_boxes where id>1")
     eq("reader preserves snapshot",sql_one("select cf_plusyear from appdata.bfr_boxes"),"0")
     eq("readable record field",value(f"a!doesUserHaveAccess({ref})"),True)
     eq("record field sorts break ties before paging", value(f"""todatasubset(
@@ -470,6 +483,17 @@ def exercise_model_functions(adm, dee, sql, sql_one):
     assert c == 200, r
     eq("visible key",value("a!doesUserHaveAccess('recordType!BFR Boxes.fields.id')",dee),True)
     eq("one hidden field denies the set",value(f"a!doesUserHaveAccess({{'recordType!BFR Boxes.fields.id',{ref}}})",dee),False)
+    assert sql("insert into appdata.bfr_boxes(id,units) values (45,1),(6,45)")
+    def found(fields, words):
+        x = Screen(dee, kind="preview", expression=f"""a!gridField(data:'recordType!BFR Boxes',showSearchBox:true,searchFields:{{{fields}}},
+            columns:a!gridColumn(label:"ID",value:fv!row['recordType!BFR Boxes.fields.id']))""")
+        assert x.status == 200, x.r
+        c, r = dee("POST", "/suite/api/event", dict(screen=x.r["screen"],revision=0,id=x.ui["#id"],grid=dict(search=words)))
+        assert c == 200, r
+        return r["ui"]["totalCount"]
+    ident = "'recordType!BFR Boxes.fields.id'"
+    eq("a grid search leaves out fields this person can't see", (found(f"{ident},{ref}", "45"), found(ref, "45")), (1, 0))
+    assert sql("delete from appdata.bfr_boxes where id in (45,6)")
     model = create("processModel", "BFR Review")
     child = create("processModel", "BFR Subreview")
     path = studio+"objects/"+model
@@ -4314,11 +4338,13 @@ def main():
         check("wrong password reported without disclosing it", "sign-in" in status()["error"] and "wrong" not in str(status()), status())
         # Fail the actual process insert after storing the attachments, then request a retry from the other node.
         before_docs = sql_one("select count(*) from pp_document")
-        assert sql(f"alter table pp_process add constraint mail_test check (model <> '{incoming}')")
+        assert sql(f"""create function mail_test() returns trigger language plpgsql as $$ begin
+            if new.model='{incoming}' then raise exception 'full' using errcode='53100'; end if; return new; end $$;
+            create trigger mail_test before insert on pp_process for each row execute function mail_test()""")
         assert adm("PUT", box, dict(cfg, password="testpass"))[0] == 200
         assert until(lambda: status()["error"]), status()
         eq("failed delivery leaves no documents or cursor", (sql_one("select count(*) from pp_document"), status()["lastUid"]), (before_docs, 0))
-        assert sql("alter table pp_process drop constraint mail_test")
+        assert sql("drop trigger mail_test on pp_process; drop function mail_test()")
         assert adm("PUT", box, dict(cfg, password=""), node=b)[0] == 200
         assert until(lambda: status()["checked"]), status()
         assert status()["lastUid"] and not status()["error"], status()
@@ -4341,6 +4367,13 @@ def main():
         assert adm("PUT", box, dict(cfg, password="", senders="other.org"))[0] == 200
         assert until(lambda: status()["checked"] and status()["lastUid"] > seen), status()
         eq("mail from senders not on the list is skipped", (status()["senders"], len(deliveries())), ("other.org", 2))
+        assert adm("PUT", box, dict(cfg, password="", senders=""))[0] == 200
+        assert sql("update pp_user set active=false where username='ben'")
+        send_mail("Fourth"); seen = status()["lastUid"]
+        assert until(lambda: status()["error"]), status()
+        eq("with its account turned off, mail waits and the mailbox says so", (status()["lastUid"], len(deliveries())), (seen, 2))
+        assert sql("update pp_user set active=true where username='ben'")
+        check("and arrives once the account is back", until(lambda: [p["subject"] for p in deliveries()][2:] == ["Fourth"], 90), deliveries())
         eq("delete the mailbox", adm("DELETE", box)[0], 200)
         eq("no more polls", adm("GET", boxes)[1]["mailboxes"], [])
 
@@ -4717,6 +4750,12 @@ def main():
     eq("rename a folder", (service20(adm, f'a!editFolderProperties(folder:tofolder("{aside}"),name:"Beside")'), folder_named("Beside")), (200, aside))
     check("a folder with folders in it stays", service20(adm, f'a!deleteFolder(folder:tofolder("{outer}"))') != 200)
     eq("unless they go too", (service20(adm, f'a!deleteFolder(folder:tofolder("{outer}"),deleteSubfolders:true())'), folder_named("Beside")), (200, ""))
+    assert sql("insert into pp_folder(id,name,created_by) values ('shared-made','Shared made','dee'); insert into pp_document(id,name,ext,size,bytes,created_by,folder) values ('bens-file','Ben','txt',1,'x','ben','shared-made')")
+    empty = 'a!deleteFolder(folder:tofolder("shared-made"),deleteSubfolders:true())'
+    check("deleting a folder needs the right to delete every file in it", service20(dee, empty) != 200)
+    eq("so nothing went", sql_one("select count(*) from pp_document where id='bens-file'"), "1")
+    assert sql("update pp_document set created_by='dee' where id='bens-file'")
+    eq("with only your own files it goes", (service20(dee, empty), sql_one("select count(*) from pp_document where id='bens-file'")), (200, "0"))
     held = adm.upload("held.txt", b"1")
     eq("lock a document on a screen", (service20(adm, f'a!lockDocument(document:todocument("{held}"))'), sql_one(f"select locked_by from pp_document where id='{held}'")), (200, "admin"))
     check("another designer can't unlock it", service20(dee, f'a!unlockDocument(document:todocument("{held}"))') != 200)
@@ -6028,6 +6067,12 @@ def main():
             filters:a!queryFilter('recordType!RLS Owner.relationships.items.fields.title',"{operator}","mine")).identifiers"""
         eq("filter through many children "+operator,adm("POST",S+"test",dict(expression=expr))[1].get("value"),expected)
 
+    many = lambda: adm("POST",S+"test",dict(expression="count(a!queryRecordType(recordType:'recordType!RLS Owner',fields:'recordType!RLS Owner.relationships.items',pagingInfo:a!pagingInfo(1,10)).data[1].items)"))
+    assert sql("insert into appdata.rls_item(id,title,ownerid) select i,'bulk',1 from generate_series(1001,13000) i")
+    eq("every related record is loaded",many()[1].get("value"),12002)
+    assert sql("insert into appdata.rls_item(id,title,ownerid) select i,'bulk',1 from generate_series(13001,51001) i")
+    c,r = many(); check("too many are refused, not left out",c==400 and "more than 50000 related" in str(r),r)
+    assert sql("delete from appdata.rls_item where id>1000")
     child = "'recordType!RLS Owner.relationships.items.fields.id'"
     parent = "'recordType!RLS Owner.fields.id'"
     measures = f"""a!queryRecordType(recordType:'recordType!RLS Owner',fields:a!aggregationFields(
@@ -6097,6 +6142,10 @@ def main():
     c, r = idp("POST", SC + "/Users", {**pat, "userName": "quin", "emails": [{"value": "quin@example.com"}], ENT: {"department": "Ops", "manager": {"value": "pat"}}})
     check("a new account takes them too", c == 201 and r[ENT]["department"] == "Ops" and r[ENT]["manager"]["value"] == "pat", r)
     c, r = idp("PUT", SC + "/Users/quin", {**pat, "userName": "quin", "emails": [{"value": "quin@example.com"}]}); check("a replacement without the extension leaves them", c == 200 and r[ENT]["department"] == "Ops", r)
+    quin = {k: v for k, v in pat.items() if k != "active"} | {"userName": "quin", "emails": [{"value": "quin@example.com"}]}
+    eq("a status sent as text turns the account off", idp("PUT", SC + "/Users/quin", quin | {"active": "False"})[1]["active"], False)
+    eq("a replacement without a status leaves it off", idp("PUT", SC + "/Users/quin", quin)[1]["active"], False)
+    eq("and one with it turns it on", idp("PUT", SC + "/Users/quin", quin | {"active": True})[1]["active"], True)
     c, r = idp("PUT", SC + "/Users/quin", {**pat, "userName": "quin", "emails": [{"value": "quin@example.com"}], ENT: {"department": "", "manager": None}}); check("one with it empty clears them", c == 200 and r[ENT] == {}, r)
     c, r = idp("PATCH", SC + "/Users/pat", {"schemas": PO, "Operations": [{"op": "replace", "path": ENT + ":manager", "value": "quin"}]}); assert r[ENT]["manager"]["value"] == "quin", r
     c, r = idp("PATCH", SC + "/Users/quin", {"schemas": PO, "Operations": [{"op": "replace", "path": ENT + ":manager", "value": "pat"}]}); check("a manager that would make a loop is left out", c == 200 and "manager" not in r[ENT], r)
