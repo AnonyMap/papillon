@@ -258,13 +258,19 @@ Runtime state in PostgreSQL uses AES-256-GCM with a key derived from `secret.key
 
 ## Interface media and actions
 
-Use `a!imageField(isGallery: true)` for an expandable gallery. Linked images keep their own links. Video fields and billboards accept `a!webVideo` with a direct HTTPS source or a YouTube or Vimeo URL. Document viewers use the browser's own PDF, plain text or image handling and include a download link. Other formats require downloading.
+Dates accept left, centre and right alignment. Date and time inputs use browser controls. [Time display](https://docs.appian.com/suite/help/26.12/Time_Component.html) shows the localised clock time. A time alone keeps its wall-clock value. A datetime uses the session time zone.
+
+Progress bars accept THIN and THICK. Gauges support alignment, size, tooltips and icon colours. [Milestones](https://docs.appian.com/suite/help/26.12/Milestone_Component.html) can run vertically or horizontally with line, dot or chevron markers and per-step links. Tags support size, alignment, links, borders, tooltips and icons at either end. Stamps include EXTRA_TINY and tooltips.
+
+Use [image field](https://docs.appian.com/suite/help/26.12/Image_Component.html) `isThumbnail: true` for an expandable gallery. Papillon also accepts `isGallery`. Size GALLERY lays out square tiles. User images show initials on the supplied background colour. Linked images keep their own links. Video fields and billboards accept `a!webVideo` with a direct HTTPS source or a YouTube or Vimeo URL.
 
 Editable text and paragraph fields show a live count with `showCharacterCount: true` and `characterLimit`, using the browser’s UTF-16 length. Buttons with `loadingIndicator: true` show progress and disable repeat clicks while their event is pending.
 
 Buttons and submit links with a `validationGroup` check only matching fields. Group names ignore surrounding spaces and ASCII case. Submitting without a group checks ungrouped fields. On a non-submit button, supplying a group or setting `validate: true` requests validation. Explicit `validate: false` skips validation, including on a grouped Cancel button. In Workbench, choose Behavior on the input and button to give them the same group.
 
-Submit links support saves and validation groups. On signed-in screens, start process links and record action items open a start form in a dialog. The server reads parameters from the evaluated link and resolves the action and its record context again. The parent interface refreshes on submission. These are Papillon behaviors, unverified against Appian.
+Submit links support saves and validation groups. On signed-in screens a [process link](https://docs.appian.com/suite/help/26.12/Start_Process_Link_Component.html) opens a start form in a dialog. The server reads parameters from the evaluated link. A supplied `bannerMessage` appears on successful submission after any chained forms. Closing the dialog early skips the banner.
+
+[Record actions](https://docs.appian.com/suite/help/26.12/Record_Action_Component.html) use the action's title and icon. Menus, sidebars, primary toolbars and calls to action use Papillon styling. `openActionsIn` works as on a grid. The server checks visibility on load even for menus, then resolves the action and record again on opening. Deferred security checks are unsupported.
 
 ### Monitor archive
 
@@ -286,11 +292,13 @@ a!eventHistoryList(
 )
 ```
 
-The list starts with the latest 100 events, including custom labels and changes to fields mapped by this type. Choose **Load more events** for older entries. An inaccessible or missing record, or disabled tracking, gives an empty list. Portal service accounts receive an empty list. Papillon supports operations, actors and pagingInfo on this component. For example, use `operations: "Updated", actors: loggedInUser(), pagingInfo: a!pagingInfo(1, 10)` for the current user’s ten latest updates. A batch size of `-1` requests all remaining events, up to 100 at a time. Papillon also accepts `a!eventHistoryListField` and `recordIdentifier`. Appian compatibility is unverified.
+By default the list starts with the latest 100 events, including custom labels and changes to fields mapped by this type. Choose **Load more events** for older entries. An inaccessible or missing record, or disabled tracking, gives an empty list. Portal service accounts receive an empty list. Papillon supports operations, actors and pagingInfo on this component. For example, use `operations: "Updated", actors: loggedInUser(), pagingInfo: a!pagingInfo(1, 10)` for the current user’s ten latest updates. A batch size of `-1` requests all remaining events, up to 100 at a time. Papillon also accepts `a!eventHistoryListField` and `recordIdentifier`.
+
+[Event history](https://docs.appian.com/suite/help/26.12/Event_History_List_Component.html) accepts `pageSize` from 1 to 100. An explicit style defaults to 10 rows. Tracked changes honour `pagingInfo` first. The limit is 50 pages. PREVIEW_LIST shows up to `previewListPageSize` entries from the loaded page, with a dialog for the rest. FULL_LIST and TIMELINE page inline. The list supports an empty message, timestamp format, initials with a colour scheme and collapsible change details. IMAGE falls back to initials. Each render reads fresh events and `refreshInterval` also refreshes an idle screen. Per-variable refresh policies, interactive event filters and comment composition are unsupported.
 
 ### Event records from imported applications
 
-An [event data source](https://docs.appian.com/suite/help/24.4/Appian_Functions.html) in `a!eventHistoryListField` contributes to one timeline across the first 20 sources. **Load more events** reads the next 100 events overall, newest first. The record query applies the caller's permissions and filters. A timestamp, user and comment can point to fields. The event type name can use `fv!data` and related fields. Search and reverse order apply to the rows loaded. Anonymous portals omit history. The list does not post comments, send notifications or expand replies.
+An [event data source](https://docs.appian.com/suite/help/24.4/Appian_Functions.html) in `a!eventHistoryListField` contributes to one timeline across the first 20 sources. **Load more events** reads the next batch across sources, newest first. The record query applies the caller's permissions and filters. A timestamp, user and comment can point to fields. The event type name can use `fv!data` and related fields. Search and reverse order apply to the rows loaded. Anonymous portals omit history. The list does not post comments, send notifications or expand replies.
 
 For a Write Records node with event capture enabled, Papillon follows the configured relationship from the saved primary key to the event table. It inserts the supplied event type, user, timestamp, automation identifier and comment in the same node transaction. [Automation identifiers](https://docs.appian.com/suite/help/24.4/fnc_informational_a_automationid.html) are lists of integers. The writer pairs list entries by position and applies the whole sequence to each saved record. For example, two event types and two comments with one user give two events per record, both by that user. A scalar or one-item list repeats, an empty input supplies null and a null inside a list keeps its place. With no multi-item inputs the writer creates one event per record. Multi-item lists must have equal lengths, up to 1,000 events per record. A mismatch or a failed event insert rolls back the entire node. The mapping from generated input names to field UUIDs is inferred from export structure. List behavior and older node formats still need comparison with a live system.
 
@@ -409,6 +417,9 @@ In Workbench, choose **New → Translation Set**. Add locales and strings, then 
 Use `translation!Messages.hello` for a named string or `a!translationText(translationSet: "Messages", key: "hello")` for a dynamic lookup. The latter also works with spaces in names. Papillon versions the strings with their set and writes separate XML files under `translationSet/` and `translationString/`. The XML layout and stored references are provisional. Round trips have only been tested with synthetic packages.
 
 ### Choices, tabs and record links
+
+- [Card choices](https://docs.appian.com/suite/help/26.12/card-choices-component.html) evaluate a tile or bar template per sorted row. Use stable IDs. The server checks that the selected IDs still appear in visible cards and rejects duplicates and excessive selections. A maximum of one gives a scalar. Multiple selections give a list. Record sources use the first 5,000 choices. A data subset supplies its current page.
+- Custom pickers support `selectedLinks` and `selectedTooltips`, including in read-only fields. Record pickers can hide record links. User record links can open in a new tab. Papillon has only a summary view for users.
 
 - [Checkboxes](https://docs.appian.com/suite/help/26.12/Checkbox_Component.html) and [radio buttons](https://docs.appian.com/suite/help/26.12/Radio_Button_Component.html) place the control before the label for STANDARD and after it for CARDS. Set `choicePosition` to START or END to override that order. [Toggles](https://docs.appian.com/suite/help/26.12/Toggle_Component.html) support the same positions. Papillon also allows cards on toggles.
 - [Tabs](https://docs.appian.com/suite/help/26.12/Tab_Layout.html) use one-based positions among visible tabs, or IDs when every visible tab has one. Bind `selectedTab` and `selectedTabSaveInto` to the same variable to keep the active tab across updates. A missing selection falls back to the first visible tab.
@@ -542,7 +553,8 @@ Named sizes, padding, shapes and colours
 use Papillon's own measurements and palette. An explicit margin below
 replaces the usual gap before the next component.
 
-Cards support decorative bars, borders, shadows, heights and background
+Panes accept padding, background colours and optional dividers.
+Cards support tooltips, decorative bars, border colours, shadows, heights and background
 styles. Use `backgroundMedia` on a billboard for a cover image. Rich text
 supports inline images and combined text styles. Image fields accept web
 and document images, including linked images and circular avatars. Visitors
@@ -551,7 +563,8 @@ anonymous portal.
 
 ### Documents and icons
 
-Document Viewer shows a file card with a download link. PDF, common raster
+[Document Viewer](https://docs.appian.com/suite/help/26.12/Document_Viewer_Component.html) shows a file card with a download link.
+For PDFs it passes a positive `initialPageDisplay` and an encoded `highlightedText` search to the browser. Page jumps and highlighting depend on the PDF reader. A disabled viewer blocks interaction and hides the download link. PDF, common raster
 images and plain text can open inline. Markdown, JSON, CSV, TSV and logs
 display as plain text. DOCX, ODT, ODP and the first numbered PPTX slide
 can show an unformatted text excerpt (8 KiB). The archive must fit in
@@ -635,10 +648,13 @@ For a manually paged data subset, use the same local variable in the query and t
 - `a!submitUploadedFiles(onSuccess, onError, documents)` does the same without submitting the form, from the `saveInto` of a button or link. `documents` limits it to those files; ones already filed are skipped. If one file can't be filed, none are, and `fv!error.message` in `onError` says why. After a new version, the field still holds the uploaded copy, not the document it replaced.
 - `papillon check`, imports and Health Check list settings on interface components that Papillon doesn't use, such as a misspelled one: "sets glow on a!textField(), which has no effect here". The page shows the component without it.
 - Buttons and submit links with `confirmHeader` or `confirmMessage` ask in a dialog on the page. Set the answers with `confirmButtonLabel` (Yes) and `cancelButtonLabel` (No), and `confirmButtonStyle: "DESTRUCTIVE"` for a red one. `skipValidation: true` on a submit link submits without checking the form.
-- Forms and wizards take `isTitleBarFixed`, `showTitleBarDivider`, `isButtonFooterFixed` and `showButtonDivider`. Papillon draws the line above the buttons unless it is false. Wizard steps show their label as a heading unless `showStepHeadings` is false. Papillon never moves the cursor into the first input by itself, so `focusOnFirstInput` is reported as having no effect.
+- Forms and wizards take `isTitleBarFixed`, `showTitleBarDivider`, `isButtonFooterFixed` and `showButtonDivider`. Papillon draws the line above the buttons unless it is false. Wizard steps show their label as a heading unless `showStepHeadings` is false. [Forms](https://docs.appian.com/suite/help/26.12/Form_Layout.html) and [wizards](https://docs.appian.com/suite/help/26.12/Wizard_Layout.html) focus the first editable input on entry and wizard navigation unless `focusOnFirstInput` is false or `skipAutoFocus` is true. Pane and header content layouts accept this as an opt-in extension. Refreshes and Designer previews never request initial focus.
 - People can take an uploaded file off a form again before submitting.
 - `a!styledTextEditorField` is an editor with a toolbar for bold, italic, underline, strikethrough, lists and links. List others in `allowedFormats`: subscript, superscript and alignment. `COLOR_FORMAT` and `TABLE` have no buttons, but colours and tables already in the text or pasted in are kept. The value is HTML. The server removes everything except formatting from what people send, and a read-only editor shows only formatting whatever the value holds. `sizeLimit` counts the HTML.
 - `helpTooltip` shows a help icon beside a visible label. `a!sectionLayout` takes `labelSize`, `labelHeadingTag` and `divider`, and shows its own `validations`. `a!validationMessage(validateAfter: "SUBMIT")` waits until the form is submitted or a wizard's Next is pressed.
+- [Upload](https://docs.appian.com/suite/help/26.12/File_Upload_Component.html) and [signature](https://docs.appian.com/suite/help/26.12/Signature_Component.html) buttons support style, color and size. Uploads also support icon or label display and an empty placeholder. Saved signatures preview inline for signed-in users. Anonymous portals keep the signature private.
+- `documentActions` belongs to the upload field. [Download links](https://docs.appian.com/suite/help/26.12/Document_Link_Component.html) have no such setting. Uploads support DOWNLOAD and PREVIEW. Omitting the setting retains Papillon's existing download link. Editing names and descriptions from an action menu is unsupported.
+- On form submission, new uploads still in the field get their `fileDescriptions`. Names and descriptions use the original file and one-based index within each incoming batch. Signatures use singular `fileName` and `fileDescription`. Explicit `submitUploadedFiles` outside form submission and existing version targets do not receive new descriptions.
 - In `a!fileUploadField`, `validations` can read `fv!files` (each file's `name`, `extension` and `size` in bytes) and `fileNames` names new uploads, from text or a list, with the upload as `fv!file`. Characters that file names can't have become underscores. `maxSelections` is checked on the server too.
 - Without a target, uploads stay where they were, for a process step or `a!moveDocument` to file.
 - Names of earlier versions, such as `a!gridField_25r3()`, run as the current function. An input only the old version had is reported by `papillon check`.
