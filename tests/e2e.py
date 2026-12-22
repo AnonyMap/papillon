@@ -6647,14 +6647,14 @@ def main():
     rules = [{"groups": [groups["EQ Users"]], "expr": cheap}, {"groups": [groups["EQ Approvers"]], "expr": ""}]
     eq("a rule must say whom it's for", adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": [{"expr": cheap}]}})[0], 400)
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": rules}}); check("an administrator sets rules", c == 200, r)
-    writer = {"kind": "interface", "name": "EQ_WriteAny", "expression": """a!buttonArrayLayout(a!buttonWidget(label: "Go", saveInto: a!writeRecords(records: 'recordType!EQ Request'(id: 1))))"""}
-    c, r = adm("POST", S + "objects", writer); assert c == 200, r
-    writer = r["uuid"]; reader = adm("POST", S + "objects", {"kind": "interface", "name": "EQ_ReadAny", "expression": """a!richTextDisplayField(value: "a!writeRecords() " & 'recordType!EQ Request')"""})[1]["uuid"]
-    def write_warnings(uid): return [x["level"] for x in adm("GET", f"{S}health?object={uid}")[1]["findings"] if "whose row rules limit what people see" in x["text"]]
-    eq("guidance warns where records with row rules are written", write_warnings(writer), ["warning"])
-    eq("but not where they are only read", write_warnings(reader), [])
-    warned = [x for x in adm("GET", S + "health")[1]["findings"] if "whose row rules limit what people see" in x["text"]]
-    check("process models that write them too", any(x["kind"] == "processModel" for x in warned), [(x["kind"], x["name"]) for x in warned])
+    rowsec_writer = {"kind": "interface", "name": "EQ_WriteAny", "expression": """a!buttonArrayLayout(a!buttonWidget(label: "Go", saveInto: a!writeRecords(records: 'recordType!EQ Request'(id: 1))))"""}
+    c, r = adm("POST", S + "objects", rowsec_writer); assert c == 200, r
+    rowsec_writer = r["uuid"]; rowsec_reader = adm("POST", S + "objects", {"kind": "interface", "name": "EQ_ReadAny", "expression": """a!richTextDisplayField(value: "a!writeRecords() " & 'recordType!EQ Request')"""})[1]["uuid"]
+    def rowsec_warnings(uid): return [x["level"] for x in adm("GET", f"{S}health?object={uid}")[1]["findings"] if "whose row rules limit what people see" in x["text"]]
+    eq("guidance warns where records with row rules are written", rowsec_warnings(rowsec_writer), ["warning"])
+    eq("but not where they are only read", rowsec_warnings(rowsec_reader), [])
+    rowsec_warned = [x for x in adm("GET", S + "health")[1]["findings"] if "whose row rules limit what people see" in x["text"]]
+    check("process models that write them too", any(x["kind"] == "processModel" for x in rowsec_warned), [(x["kind"], x["name"]) for x in rowsec_warned])
     check("they're kept with the record type", "<?papillon-row-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
     roles_were = adm("GET", S + "objects/" + rt)[1]["data"]["roles"]
     c, r = adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "roles": {"record_type_administrator": {"users": ["admin"], "groups": []}, "record_type_viewer": {"users": ["dee"]}}}); assert c == 200, r
@@ -6689,18 +6689,18 @@ def main():
     eq("administrators see every record", seen(adm)["totalCount"], every_n)
     o = adm("GET", S + "objects/" + rt)[1]
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": []}}); check("rules are removed", c == 200 and "papillon-row-security" not in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode(), r)
-    eq("without rules there is nothing to warn about", write_warnings(writer), [])
-    for uid in (writer, reader): assert adm("DELETE", f"{S}objects/{uid}")[0] == 200
+    eq("without rules there is nothing to warn about", rowsec_warnings(rowsec_writer), [])
+    for rowsec_uid in (rowsec_writer, rowsec_reader): assert adm("DELETE", f"{S}objects/{rowsec_uid}")[0] == 200
 
     section("Requests a page makes by itself")
-    quiet = ana; mine = "where hash=encode(sha256(convert_to('" + ana.h["cookie"].split("=", 1)[1] + "','UTF8')),'hex')"
-    assert sql(f"update pp_session set seen=now()-interval '20 minutes' {mine}")
-    c, r = quiet("GET", "/suite/api/me", x_idle="1")
+    own_session = "where hash=encode(sha256(convert_to('" + ana.h["cookie"].split("=", 1)[1] + "','UTF8')),'hex')"
+    assert sql(f"update pp_session set seen=now()-interval '20 minutes' {own_session}")
+    c, r = ana("GET", "/suite/api/me", x_idle="1")
     check("the page can ask how long is left", c == 200 and 0 < r["idleSeconds"] <= r["idleMinutes"] * 60 - 1190 and r["endsSeconds"] > r["idleSeconds"], r)
-    eq("asking doesn't extend the session", sql_one(f"select seen < now()-interval '19 minutes' from pp_session {mine}"), "t")
-    c, r = quiet("GET", "/suite/api/me")
+    eq("asking doesn't extend the session", sql_one(f"select seen < now()-interval '19 minutes' from pp_session {own_session}"), "t")
+    c, r = ana("GET", "/suite/api/me")
     check("a person's request does", c == 200 and r["idleSeconds"] > r["idleMinutes"] * 60 - 60, r)
-    eq("and is recorded", sql_one(f"select seen > now()-interval '1 minute' from pp_session {mine}"), "t")
+    eq("and is recorded", sql_one(f"select seen > now()-interval '1 minute' from pp_session {own_session}"), "t")
 
     section("Field-level security")
     o = adm("GET", S + "objects/" + rt)[1]
