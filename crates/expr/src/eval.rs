@@ -287,6 +287,7 @@ pub const BUILDERS: &[(&str, &[&str])] = &[
     ("httpResponse", &["statusCode", "headers", "body"]),
     ("httpHeader", &["name", "value"]),
     ("httpQueryParameter", &["name", "value"]),
+    ("entityDataIdentifiers", &["entity", "identifiers"]),
     ("entityData", &["entity", "data"]),
     ("facet", &["name", "options"]),
     ("facetOption", &["id", "name", "filter", "dataCount"]),

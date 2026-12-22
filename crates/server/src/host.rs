@@ -887,6 +887,18 @@ impl<'a> PHost<'a> {
 }
 impl Drop for PHost<'_> { fn drop(&mut self) { if self.tx.get() && Rc::strong_count(&self.c) == 1 { let _ = self.c.borrow_mut().batch_execute("rollback"); } } }
 
+fn check_inputs(name: &str, a: &Fields, allowed: &[&str]) -> R<()> {
+    if let Some(k) = a.keys().find(|k| !allowed.iter().any(|n| n.eq_ignore_ascii_case(k))) {
+        return err(format!("a!{name}() doesn't support {k}"))
+    }
+    Ok(())
+}
+#[test]
+fn service_inputs_are_case_insensitive_and_report_typos() {
+    let fields = [("TASKID".into(), Value::Int(7)), ("asignee".into(), Value::Null)].into();
+    let e = check_inputs("reassignTask", &fields, &["taskId", "assignee"]).unwrap_err();
+    assert!(e.message.contains("asignee"));
+}
 fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null; f.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map_or(&N, |x| x.1) }
 fn process_info(r: Started) -> Value {
     Value::map([("pp".into(), one("id", Value::Int(r.id))), ("pv".into(), r.finished.map_or(Value::Null, Value::map))].into())
@@ -1115,7 +1127,40 @@ impl Host for PHost<'_> {
             "writerecords" => one("recordsUpdated", self.write(arg(a, "records"), None)?),
             "deleterecords" => { self.delete(arg(a, "records"))?; one("recordsDeleted", arg(a, "records").clone()) }
             "writetodatastoreentity" => { let t = self.entity(arg(a, "dataStoreEntity"))?; one("storedValues", Value::list(self.store_rows(&t, arg(a, "valueToStore"))?)) }
-            "deletefromdatastoreentities" => { for d in arg(a, "dataToDelete").items() { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, d.field("data").unwrap_or(&Value::Null), &self.user.username)?; } Value::Null }
+            "exportdatastoreentitytoexcel" | "exportdatastoreentitytocsv" => {
+                check_inputs(name, a, &["entity", "selection", "aggregation", "filters", "documentName", "saveInFolder", "includeHeader"])?;
+                let folder = oid(arg(a, "saveInFolder"));
+                self.can_add_to(&folder, true)?;
+                let t = self.entity(arg(a, "entity"))?;
+                let mut query = Fields::new();
+                for (key, tag) in [("selection", "querySelection"), ("aggregation", "queryAggregation")] {
+                    let v = arg(a, key);
+                    if v.is_empty() { continue }
+                    if v.field("#t").map(Value::to_text).as_deref() != Some(tag) { return err(format!("Use a!{tag}() for {key}")) }
+                    if key == "selection" && v.field("columns").is_none() { return err("Set columns in a!querySelection()") }
+                    if !query.is_empty() { return err("Choose either selection or aggregation") }
+                    query.insert(key.into(), v.clone());
+                }
+                query.insert("filters".into(), arg(a, "filters").clone());
+                let header = arg(a, "includeHeader");
+                let xlsx = name.ends_with("excel");
+                let bytes = records::export_entity(self, &t, &query, header.is_null() || header.truthy(), xlsx).map_err(x)?;
+                let ext = if xlsx { "xlsx" } else { "csv" };
+                let doc = crate::office::save(self, ext, &arg(a, "documentName").to_text(), Some(&folder), &bytes).map_err(x)?;
+                one("newDocument", doc)
+            }
+            "deletefromdatastoreentities" => {
+                check_inputs(name, a, &["dataToDelete"])?;
+                for d in arg(a, "dataToDelete").items() {
+                    if let Some(fields) = d.fields().filter(|f| arg(f, "#t").to_text() == "entityDataIdentifiers") {
+                        check_inputs("entityDataIdentifiers", fields, &["#t", "entity", "identifiers"])?;
+                    }
+                    let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?;
+                    let data = d.field("identifiers").or_else(|| d.field("data")).ok_or_else(|| ExprError::new("Set identifiers or data"))?;
+                    records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, data, &self.user.username)?;
+                }
+                Value::Null
+            }
             "sendmessage" => one("matched", Value::Int(self.send_message(a)?)),
             "startprocess" => {
                 let o = self.reg.get(&arg(a, "processModel").to_text()).filter(|o| o.kind == "processModel").ok_or_else(|| ExprError::new("Choose a process model to start"))?;
@@ -1172,6 +1217,19 @@ impl Host for PHost<'_> {
                 if !inner.iter().all(|r| crate::proc::can_repair(self, r.get(0))) { return err("Ask an administrator of its subprocesses to cancel this process") }
                 crate::proc::cancel(self, id).map_err(x)?;
                 crate::store::audit(&mut **self.c.borrow_mut(), &self.user.username, "process-cancel", &id.to_string(), "a!cancelProcess").map_err(x)?;
+                Value::Null
+            }
+            "accepttask" | "reassigntask" => {
+                let accept = name == "accepttask";
+                check_inputs(name, a, if accept { &["taskId"] } else { &["taskId", "assignee"] })?;
+                let id = arg(a, "taskId").int().ok_or_else(|| ExprError::new("Set taskId to an open task"))?;
+                let who = match arg(a, "assignee") {
+                    Value::Null if accept => String::new(),
+                    Value::Text(s) => s.to_string(),
+                    Value::Obj(o) if o.kind == "user" => o.id.clone(),
+                    _ => return err("Set assignee to a single active user"),
+                };
+                crate::proc::handoff(self, id, if accept { "accept" } else { "reassign" }, &who).map_err(x)?;
                 Value::Null
             }
             "completetask" => {
