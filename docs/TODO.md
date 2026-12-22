@@ -17,7 +17,7 @@ Order within a section is roughly by value.
 - [ ] Extend import checks to custom type namespaces beyond the standard Appian prefix and fixed links in email templates. Review shared-table candidates against keys, column types and security before offering a mapping. See [imported forms and processes](COMPATIBILITY.md#imported-forms-and-processes).
 - [ ] Compare single-output decisions, removed interface inputs and user picker visibility with a live environment. Measure dynamic action label costs on large grids. Robot execution still requires a substitute.
 - [ ] Check that structural edits of imported decisions, gateways, data types, data stores and portals still import into Appian. Papillon keeps the original parts on reimport into itself.
-- [ ] Check chart colors (RAINFOREST), ring width and percentage rounding against a live environment. Event history lists the latest 5,000 events from up to 20 sources and has no subscriptions. Remove replies when their comment is changed or its record is deleted.
+- [ ] Check chart colors (RAINFOREST), ring width and percentage rounding against a live environment. Event history lists the latest 5,000 events from up to 20 sources and has no subscriptions. Replies outlive a comment that is changed, or a record deleted outside Papillon.
 - [ ] Entity queries stop at `query.max-kb` (1 MiB by default, as in Appian). Measure imported applications with many users at once, and how close their largest reports come to the limit.
 
 

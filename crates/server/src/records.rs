@@ -361,11 +361,10 @@ impl Table {
             serde_json::json!({"actor": r.get::<_, String>(0), "operation": op, "label": label, "at": r.get::<_, String>(2), "changes": changes})
         }).collect()), rows.len() > size as usize))
     }
-    pub(crate) fn lock_row(&self, c: &mut impl GenericClient, id: &Value) -> R<()> {
+    pub(crate) fn lock_row(&self, c: &mut impl GenericClient, id: &Value) -> R<bool> {
         let key = self.key()?;
         let sql = format!("select 1 from {} where {} = $1::text::{} for update", self.sql(), ident(&key.column), pg(&key.ty));
-        run(c, &sql, &[bind(id, &key.ty)?])?;
-        Ok(())
+        Ok(!run(c, &sql, &[bind(id, &key.ty)?])?.is_empty())
     }
     pub fn sql(&self) -> String { format!("appdata.{}", ident(&self.name)) }
     /// Recheck both the visible field and the guarded row at download time.
@@ -1951,8 +1950,16 @@ pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
     let ids: Vec<String> = data.items().iter().map(|v| bind(v.field(&key.name).unwrap_or(v), &key.ty)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect();
     let k = ident(&key.column);
     let rows = c.query(&format!("delete from {} where {k}::text = any($1) returning {k}::text", t.sql()), &[&ids]).map_err(db)?;
+    if rows.is_empty() { return Ok(0) }
+    // Event comments don't require history tracking. Use only keys actually deleted.
+    let types: Vec<String> = reg.all().filter(|o| o.kind == "recordType").filter_map(|o| Table::record(reg, o).ok())
+        .filter(|rt| rt.name == t.name && rt.key().is_ok_and(|k| k.column == key.column)).map(|rt| rt.id).collect();
+    if !types.is_empty() {
+        let deleted: Vec<J> = rows.iter().map(|row| read(row.get(0), &key.ty).to_json()).collect();
+        c.execute("delete from pp_event_reply where rt=any($1) and record_id=any($2)", &[&types, &deleted]).map_err(db)?;
+    }
     let linked: Vec<String> = t.photos(reg).into_iter().map(|p| p.0).collect();
-    if !linked.is_empty() && !rows.is_empty() {
+    if !linked.is_empty() {
         c.execute("delete from pp_record_image where rt=any($1) and row_id=any($2)", &[&linked, &ids]).map_err(db)?;
     }
     for rt in t.tracked(reg) {
