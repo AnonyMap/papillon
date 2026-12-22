@@ -1243,6 +1243,47 @@ impl Host for PHost<'_> {
             "writerecords" => one("recordsUpdated", self.write(arg(a, "records"), None)?),
             "deleterecords" => { self.delete(arg(a, "records"))?; one("recordsDeleted", arg(a, "records").clone()) }
             "writetodatastoreentity" => { let t = self.entity(arg(a, "dataStoreEntity"))?; one("storedValues", Value::list(self.store_rows(&t, arg(a, "valueToStore"))?)) }
+            "writetomultipledatastoreentities" => {
+                check_inputs(name, a, &["valuesToStore"])?;
+                let all = arg(a, "valuesToStore").items();
+                let mut store = None;
+                let mut to = vec![];
+                // Everything is checked before the first row is written
+                for (i, d) in all.iter().enumerate() {
+                    let entity = d.field("entity").filter(|v| !v.is_empty()).ok_or_else(|| ExprError::new(format!("Item {} of valuesToStore has no entity. Use a!entityData()", i + 1)))?;
+                    let of = oid(entity).split_once('@').map(|(_, s)| s.to_string());
+                    if *store.get_or_insert_with(|| of.clone()) != of { return err("All the entities must belong to the same data store. Nothing was written") }
+                    to.push(self.entity(entity)?);
+                }
+                let mut saved = vec![];
+                for (t, d) in to.iter().zip(&all) {
+                    let data = d.field("data").cloned().unwrap_or(Value::Null);
+                    let rows = if data.items().is_empty() { vec![] } else { self.store_rows(t, &data)? };
+                    let mut out = d.fields().cloned().unwrap_or_default();
+                    out.insert("data".into(), Value::list(rows));
+                    saved.push(Value::map(out));
+                }
+                one("storedValues", Value::list(saved))
+            }
+            // Records are always read from their table, so there is nothing to copy. Custom fields kept with a row are
+            // worked out again, as something other than Papillon may have changed it
+            "syncrecords" => {
+                check_inputs(name, a, &["recordType", "identifiers"])?;
+                let ids = arg(a, "identifiers").items();
+                if ids.is_empty() || ids.len() > 1000 { return err("Set identifiers to between 1 and 1,000 key values") }
+                let o = self.readable_record(arg(a, "recordType"))?;
+                let t = Table::record(&self.reg, &o)?;
+                let key = t.key()?.clone();
+                let ids: Vec<Value> = ids.iter().map(|v| v.field(&key.name).unwrap_or(v).clone()).collect();
+                let filter = Value::map([("#t".into(), Value::text("queryFilter")), ("field".into(), Value::text(&key.name)), ("operator".into(), Value::text("in")), ("value".into(), Value::list(ids))].into());
+                let page = Value::map([("startIndex".into(), Value::Int(1)), ("batchSize".into(), Value::Int(1000))].into());
+                let query: Fields = [("recordType".into(), Value::obj("recordType", &o.uuid)), ("filters".into(), filter), ("pagingInfo".into(), page)].into();
+                let seen = self.query("queryrecordtype", &query)?;
+                if t.cols.iter().any(|c| c.calc.is_some() && !c.measured()) {
+                    for id in &seen.ids { self.recalc(&t, Some(id), None, 1)?; }
+                    one("recordsUpdated", Value::list(self.query("queryrecordtype", &query)?.rows))
+                } else { one("recordsUpdated", Value::list(seen.rows)) }
+            }
             "exportdatastoreentitytoexcel" | "exportdatastoreentitytocsv" => {
                 check_inputs(name, a, &["entity", "selection", "aggregation", "filters", "documentName", "saveInFolder", "includeHeader"])?;
                 let folder = oid(arg(a, "saveInFolder"));

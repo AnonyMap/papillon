@@ -365,7 +365,7 @@ impl Table {
     fn entity_path(&self, name: &str) -> bool {
         self.rt.is_none() && (name.contains('.') || self.col(name).is_ok_and(|c| c.ty.ends_with("?list")))
     }
-    fn key(&self) -> R<&Col> { self.cols.iter().find(|c| c.key).ok_or_else(|| ExprError::new(format!("{} has no primary key", self.name))) }
+    pub(crate) fn key(&self) -> R<&Col> { self.cols.iter().find(|c| c.key).ok_or_else(|| ExprError::new(format!("{} has no primary key", self.name))) }
     pub fn col(&self, name: &str) -> R<&Col> { self.cols.iter().find(|c| c.name.eq_ignore_ascii_case(name) || (!c.uuid.is_empty() && c.uuid == name)).ok_or_else(|| ExprError::new(format!("{} has no field named {name}", self.name))) }
     /// Creates the table, or adds columns it is missing. Never drops or changes data.
     pub fn ensure(&self, c: &mut impl GenericClient) -> Result<Vec<String>, postgres::Error> {

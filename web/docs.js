@@ -193,6 +193,8 @@ a!createFolder|Saving|name, parentFolder, onSuccess, onError|Creates a folder fo
 a!createKnowledgeCenter|Saving|name, onSuccess, onError|Creates a top folder for documents
 a!deleteKnowledgeCenter|Saving|knowledgeCenter, deleteSubfolders, onSuccess, onError|Deletes a top folder
 a!editKnowledgeCenterProperties|Saving|knowledgeCenter, name, onSuccess, onError|Renames a top folder
+a!writeToMultipleDataStoreEntities|Saving|valuesToStore, onSuccess, onError|Writes to several entities of one data store, all or nothing
+a!syncRecords|Saving|recordType, identifiers, onSuccess, onError|Works out custom fields again for rows changed elsewhere
 a!moveFolder|Saving|folder, destinationFolder, destinationKC, onSuccess, onError|Moves a folder and what's in it
 a!editFolderProperties|Saving|folder, name, onSuccess, onError|Renames a folder
 a!lockDocument|Saving|document, onSuccess, onError|Stops other people replacing a document

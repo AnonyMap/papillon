@@ -458,6 +458,12 @@ def exercise_model_functions(adm, dee, sql, sql_one):
     check("saved for every row, over several batches", until(lambda: sql_one("select count(*) from appdata.bfr_boxes where cf_twice=units*2") == 1301))
     assert sql("delete from appdata.bfr_boxes where id>1")
     eq("nested saved calculation",sql_one("select cf_savedlabel from appdata.bfr_boxes"),"Box 6")
+    assert sql("update appdata.bfr_boxes set units=5")
+    x = Screen(adm, kind="preview", expression="""a!localVariables(local!out,{a!textField(label:"Out",value:local!out,readOnly:true),a!buttonWidget(label:"Sync",
+        saveInto:a!syncRecords(recordType:'recordType!BFR Boxes',identifiers:{1,77},onSuccess:a!save(local!out,fv!recordsUpdated.twice)))})""")
+    assert x.send("Sync")[0] == 200
+    eq("syncing works out saved fields again", (str(find(x.ui, labelled("Out"))["value"]), sql_one("select cf_twice from appdata.bfr_boxes")), ("10", "10"))
+    assert sql("update appdata.bfr_boxes set units=4,cf_twice=8")
     assert sql("update appdata.bfr_boxes set cf_plusyear=0,cf_livelabel='old'")
     eq("nested live calculation",value("a!queryRecordByIdentifier(recordType:'recordType!BFR Boxes',identifier:1).liveLabel"),"Box 6")
     eq("live calculation",value("a!queryRecordByIdentifier(recordType:'recordType!BFR Boxes',identifier:1).plusYear"), time.gmtime().tm_year+4)
@@ -5066,6 +5072,15 @@ def main():
     c, r = one_field.send("Save")
     eq("a partial update works beside a required column", (c, sql_one("select plate||' '||seats from appdata.flt_car where id=1")), (200, "AB 123 9"))
     assert sql("alter table appdata.flt_car alter column plate drop not null; update appdata.flt_car set seats=5 where id=1")
+    def many(values, extra=""):
+        x = Screen(dee, kind="preview", expression=f"""a!localVariables(local!out,{{a!textField(label:"Out",value:local!out,readOnly:true),a!buttonWidget(label:"Save",
+            saveInto:a!writeToMultipleDataStoreEntities(valuesToStore:{{{values}}},onSuccess:a!save(local!out,fv!storedValues[2].data[1].seats),onError:a!save(local!out,"no: "&fv!errorMessage)))}})""")
+        x.send("Save"); return find(x.ui, labelled("Out"))["value"]
+    car_data = lambda id, seats: f'a!entityData(entity:cons!FLT_DSE_cars,data:a!map(id:{id},seats:{seats}))'
+    eq("write to several entities at once", (str(many(car_data(1, 6) + "," + car_data(1, 7))), sql_one("select seats from appdata.flt_car where id=1")), ("7", "7"))
+    check("one bad value leaves all of them", "no: " in str(many(car_data(1, 8) + ',a!entityData(entity:cons!FLT_DSE_cars,data:a!map(id:1,wheels:"x"))'))
+          and sql_one("select seats from appdata.flt_car where id=1") == "7")
+    assert sql("update appdata.flt_car set seats=5 where id=1")
     eq("two data stores can't share a name", dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]})[0], 400)
 
     c, caller = dee("POST", S + "objects", dict(kind="interface", name="FLT_Saved", app=mine["uuid"],
