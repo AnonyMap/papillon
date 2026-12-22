@@ -64,7 +64,7 @@ Order within a section is roughly by value.
 - [ ] Current values of custom fields calculated at read time for more than 10,000 records of a type. Row rules on such a field refuse larger lists
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
-- [ ] Function cursor results, INOUT cursors and parameter types beyond the [PostgreSQL subset](COMPATIBILITY.md#stored-procedures)
+- [ ] Stored procedures with multidimensional arrays, composite types, or functions that return cursors beside ordinary columns. See the [PostgreSQL subset](COMPATIBILITY.md#stored-procedures)
 
 ## Expressions
 
