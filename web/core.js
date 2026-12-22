@@ -377,7 +377,13 @@ addEventListener('beforeunload', e => { if (guard?.()) e.preventDefault(); });
 export function mount(el, title, brand = 'Papillon') {
   const favicon = $('link[rel=icon]');
   if (favicon && favicon.getAttribute('href') !== '/suite/static/logo.svg') favicon.href = '/suite/static/logo.svg';
-  guard = null; $('#app').style.backgroundColor = ''; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · ${brand}` : brand; scrollTo(0, 0); }
+  guard = null; $('#app').style.backgroundColor = ''; $('#app').replaceChildren(...[el].flat()); document.title = title ? `${title} · ${brand}` : brand; scrollTo(0, 0);
+  // On a phone the menus scroll sideways: show where we are
+  for (const a of document.querySelectorAll('nav [aria-current=page]')) {
+    const nav = a.closest('nav');
+    if (nav.scrollWidth > nav.clientWidth) nav.scrollLeft += a.getBoundingClientRect().left - nav.getBoundingClientRect().left - (nav.clientWidth - a.offsetWidth) / 2;
+  }
+}
 /** Papillon's own top bar, used outside sites. */
 export const ICONS = () => Object.keys(I);
 function environment(b) {

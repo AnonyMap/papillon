@@ -206,7 +206,7 @@ export async function deploy(app) {
 export function insights(app) {
   const back = '/suite/design/' + (app ? 'app/' + enc(app.uuid) + '/' : '') + 'monitor';
   const box = h('div', {});
-  frame({ ...shared(app), on: 'monitor', body: [link(back, '← Monitor'), title(insightsTitle()), box] });
+  frame({ ...shared(app), on: 'monitor', body: [h('p', {}, link(back, '← Monitor')), title(insightsTitle()), box] });
   return reportPage(box, app);
 }
 

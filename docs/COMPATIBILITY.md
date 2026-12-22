@@ -232,6 +232,16 @@ The allowlist enables every overload of a name. Papillon matches the full set of
 - `a!entityDataIdentifiers(entity, identifiers)` supplies one or more keys to `a!deleteFromDataStoreEntities(dataToDelete: ...)`. Existing entity/data pairs still work.
 - `a!isPhoneNumber` and `a!formatPhoneNumber` recognise ten digits with US or CA in countryCode, or a +1 prefix. Area and exchange must start with 2–9. Spaces, parentheses, dots and hyphens are ignored. No area-code lookup, distinction between +1 regions, extensions or other calling codes. Formatting defaults to E164 and supports NATIONAL, INTERNATIONAL and RFC3966. Unrecognised numbers pass through unchanged.
 
+Since 2026-12-22 these follow Appian's published descriptions, which changes some answers:
+
+- `todate`, `todatetime`, `totime`, `tointeger`, `toboolean` and `len` accept several values or lists, and `find`, `search`, `date`, `time`, `ceiling`, `floor` and the date arithmetic functions work through lists.
+- `length` counts only values that aren't null. `append` and `insert` keep the list's type, so a value that doesn't fit becomes null. `insert` accepts several positions.
+- `and` and `or` ignore nulls inside lists. `text` drops extra decimals instead of rounding them. Use `fixed` or `round` first when you need rounding.
+- `a!round`, `a!roundup` and `a!rounddown` use two decimal places when none are given, and `a!round` rounds halves to the nearest even digit.
+- `soundex`, `frequency`, `insertkey`, `extractanswers` and `topaginginfo` were missing before.
+
+Not the same as Appian's documentation yet: a boolean joined to text reads Yes or No, `isnull` of an empty list is true, and an interval prints as `0 02:04:05`.
+
 Subtracting times or date-times produces a signed day-to-second interval with millisecond precision. Time differences used to return milliseconds. Plain date subtraction stays an integer count of days for saved expressions. Add or subtract intervals from date-times and times, or compare them with day counts. `todecimal` gives fractional days and `tointeger` truncates intervals toward zero. JSON clients receive days.
 
 Use `intervalds(hours, minutes, seconds)` or `tointervalds("-1 02:03:04.125")`. The day and fraction are optional. Numeric input means days. The default text uses that same form. `text(value, "d HH:mm:ss")` also works for whole days. Hours wrap at 24. Component functions such as `hour` keep the sign.

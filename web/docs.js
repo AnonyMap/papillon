@@ -113,6 +113,10 @@ exact|Text|text1, text2|True when texts match, including case
 like|Text|text, pattern|Matches with * and ?
 text|Text|value, format|Formats a number or date, such as "0.00" or "d mmm yyyy"
 fixed|Text|number, decimals, noCommas|A number with a set number of decimals
+a!fixed|Text|number, decimals, no_commas|A number with a set number of decimals
+soundex|Text|text|A code that is the same for names that sound alike
+insertkey|Text|key, startDelimiter, endDelimiter|Puts delimiters around a key
+extractanswers|Text|questions, text|Reads the answers from text laid out by insertquestions()
 dollar|Text|number, decimals, noCommas|A number shown in dollars
 a!currency|Text|isoCode, value, decimals|A number shown in a currency
 initials|Text|text|First letter of each word
@@ -158,6 +162,9 @@ a!toJson|Conversion|value|To JSON text
 a!fromJson|Conversion|jsonText|Reads JSON text
 abs|Numbers|number|Drops the minus sign
 round|Numbers|number, decimals|Rounds
+a!round|Numbers|number, num_digits|Rounds halves to the nearest even digit, to 2 places unless told otherwise
+a!roundup|Numbers|number, num_digits|Rounds away from zero, to 2 places unless told otherwise
+a!rounddown|Numbers|number, num_digits|Rounds towards zero, to 2 places unless told otherwise
 rounddown|Numbers|number, decimals|Rounds towards zero
 roundup|Numbers|number, decimals|Rounds away from zero
 ceiling|Numbers|number|Up to the next whole number
@@ -171,6 +178,8 @@ product|Numbers|number1, number2|Multiplies
 power|Numbers|base, exponent|Raises to a power
 sqrt|Numbers|number|Square root
 rand|Numbers|count|Random numbers from 0 to 1
+a!rand|Numbers|count|Random numbers from 0 to 1
+frequency|Numbers|data_array, bins_array|Counts how many numbers fall in each range
 a!map|Data|name: value|Makes a map of named values
 a!keys|Data|map|The names in a map
 a!urlForSite|Links|sitePage, urlParameters|Address of a site page, e.g. 'site!My Site.pages.home'
