@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """People keep working while the nodes are killed one after the other. Every request must end up saved, exactly once.
 
-Used by tests/crash.sh. Each change carries a key and is sent again until it is answered, as the browser does."""
+Used by tests/crash.sh, and by tests/upgrade.sh, which sets NEW_IMAGE to replace each node once instead. Each change carries a key and is sent again until it is answered, as the browser does."""
 import http.client, json, os, subprocess, sys, threading, time, uuid
 from datetime import date, timedelta
 from pathlib import Path
@@ -60,18 +60,28 @@ def guarded(p):
 def engine(*a): subprocess.run([ENGINE, *a], check=True, stdout=subprocess.DEVNULL)
 
 
+def replace(node, image):
+    """Stops a node as an operator would and starts the new version in its place, with the same settings."""
+    old = json.loads(subprocess.run([ENGINE, "inspect", node], check=True, capture_output=True, text=True).stdout)[0]["Config"]["Env"]
+    settings = [x for e in old if e.startswith("PAPILLON_") for x in ("-e", e)]
+    engine("stop", "-t", "60", node); engine("rm", node)
+    engine("run", "-d", "--name", node, "--network", NAME, "--network-alias", "node-" + node[-1], *settings, image)
+
+
 people = [Person(f"load{i}") for i in range(1, 7)]
 threads = [threading.Thread(target=guarded, args=(p,)) for p in people]
 for t in threads: t.start()
-end, kills = time.time() + SECONDS, 0
-while time.time() < end and not over.is_set():
+end, kills, new = time.time() + SECONDS, 0, os.environ.get("NEW_IMAGE")
+while (kills < 2 if new else time.time() < end) and not over.is_set():
     node = f"{NAME}-{'ab'[kills % 2]}"
-    time.sleep(4); engine("kill", "-s", "KILL", node); time.sleep(3); engine("start", node); kills += 1
+    if new: time.sleep(10); replace(node, new)
+    else: time.sleep(4); engine("kill", "-s", "KILL", node); time.sleep(3); engine("start", node)
+    kills += 1
     # The other node is next: give this one time to come back
     for _ in range(60):
         if subprocess.run([ENGINE, "exec", node, "papillon", "health"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0: break
         time.sleep(0.5)
-    time.sleep(2)
+    time.sleep(10 if new else 2)
 over.set()
 for t in threads: t.join()
 time.sleep(5)
@@ -80,7 +90,7 @@ time.sleep(5)
 def ask(sql): return subprocess.run([ENGINE, "exec", f"{NAME}-db", "psql", "-U", "papillon", "-d", "papillon", "-tAc", sql], check=True, capture_output=True, text=True).stdout.strip()
 
 
-print(f"{len(sent)} requests by {len(people)} people, {kills} nodes killed, {again[0]} calls sent again")
+print(f"{len(sent)} requests by {len(people)} people, {kills} nodes {'replaced' if new else 'killed'}, {again[0]} calls sent again")
 rows = dict(x.rsplit("|", 1) for x in ask("select title||'|'||count(*) from appdata.eq_request where title like 'Crash %' group by title").splitlines())
 runs = dict(x.rsplit("|", 1) for x in ask("select name||'|'||count(*)||' '||string_agg(status,',') from pp_process where name like 'Request: Crash %' group by name").splitlines())
 missing = [t for t in sent if t not in rows]

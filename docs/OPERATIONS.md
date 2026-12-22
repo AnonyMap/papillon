@@ -270,7 +270,7 @@ Each server node accepts one report per user at a time (HTTP 429 for overlaps). 
 
 For more than 92 days, **Analyze** opens the first 92 UTC days. Use **Next dates** and **Previous dates** to request adjacent pages. The last page ends on the selected Through date. Each page is a fresh report. Figures, drill-downs, CSV and the optional AI assessment cover only the displayed dates. Page percentiles cannot be averaged to get a percentile for the full range. Changing a filter clears the report and **Analyze** starts again at the first page.
 
-Each query covers up to 92 days and 100 models. The report refuses more than 5,000 matching processes, 250,000 step and path observations, 50,000 task assignment rows or 3,000 combined result groups. Narrow the dates or selection when a limit is reached. Migration adds start indexes on live and archived processes. Allow time to index existing histories during the upgrade.
+Each query covers up to 92 days and 100 models. The report counts up to 50,000 matching processes and opens the details of the 5,000 started last. It refuses more than that, 250,000 step and path observations for those details, 50,000 task assignment rows or 3,000 combined result groups. Narrow the dates or selection when a limit is reached. Migration adds start indexes on live and archived processes. Allow time to index existing histories during the upgrade.
 
 ### Optional AI assessment
 
