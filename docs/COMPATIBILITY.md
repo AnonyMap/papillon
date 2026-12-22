@@ -206,7 +206,7 @@ procedures.query=lookup_customer
 procedures.save=change_address
 ```
 
-Use the literal routine name in a direct call, and supply each named input exactly once. Input names ignore case and bind in catalog order. Database failures leave the SQLSTATE in server.log and give the caller a generic error. The data source is `jdbc/Papillon` (alias `appdata`). Query calls take stable or immutable functions only. PostgreSQL doesn't enforce that a stable function only reads: one can call a volatile function that writes, and it runs as Papillon's database account, outside record security. Allow only routines you have reviewed, and review them again when a database script changes them, because query calls run whenever a screen is shown, including on public portals. Expect a map with `success`, `results` (one list of up to 10,000 rows inside a list), and `parameters`, or `success: false` and `error`.
+Use the literal routine name in a direct call, and supply each named input exactly once. Input names ignore case and bind in catalog order. Invalid values give an error naming the parameter. Errors inside the routine leave the SQLSTATE in server.log and give the caller a generic error. The data source is `jdbc/Papillon` (alias `appdata`). Query calls take stable or immutable functions only. PostgreSQL doesn't enforce that a stable function only reads: one can call a volatile function that writes, and it runs as Papillon's database account, outside record security. Allow only routines you have reviewed, and review them again when a database script changes them, because query calls run whenever a screen is shown, including on public portals. Expect a map with `success`, `results` and `parameters`, or `success: false` and `error`. For an ordinary function, `results` contains one list of up to 10,000 rows.
 
 ```text
 a!executeStoredProcedureForQuery(
@@ -217,7 +217,19 @@ a!executeStoredProcedureForQuery(
 
 Inside saveInto, use `a!executeStoredProcedureOnSave` with the same arguments for a function or procedure. Read function rows from `fv!resultSets` or procedure outputs from `fv!parameters` in onSuccess. An error rolls back the call before onError runs with `fv!errorMessage`. The surrounding transaction controls commit. Leave autoCommit false and use timeout values of 1 to 30 seconds.
 
-The allowlist enables every overload of a name. Papillon matches the full set of input names, then prefers matching value types (bigint, double precision and text for ordinary numbers and strings). Ties fail. Null supplies no type preference. Avoid variadic routines. Inputs support standard integer and floating-point types, numeric, boolean, text, varchar, date, time, timestamp without time zone and UUID. Procedure OUT and INOUT values support those types. UUID becomes text and numeric becomes a double-precision Decimal. A procedure can return OUT refcursor values. Each cursor becomes one list in fv!resultSets in output order. Return newly opened cursors with distinct names of up to 63 bytes. Papillon closes unreturned cursors immediately, even for procedures without outputs. It closes returned cursors after reading them and limits all returned cursors together to 10,000 rows and 8 MiB of JSON row data. Use distinct column names and the supported scalar types. Oversized results roll back the call. Independent commits are unsupported.
+The allowlist enables every overload of a name. Papillon matches the full set of input names, then prefers matching value types (bigint, double precision and text for ordinary numbers and strings). Ties fail. Null supplies no type preference. Empty lists and lists of nulls cannot distinguish array element types. Avoid variadic routines.
+
+Inputs, procedure OUT and INOUT parameters, function results and cursor columns support these PostgreSQL types and their one-dimensional arrays.
+
+- Integer and floating-point types, numeric, boolean, text and varchar. Numeric becomes a double-precision Decimal.
+- UUID as text.
+- Date, time and timestamp. For time and timestamp with time zone, Papillon sends typed values in UTC and converts results to UTC. Include an offset when passing text to these types.
+- JSON and JSONB. Pass a map, list, number, boolean or already encoded JSON text. Objects and arrays come back as maps and lists.
+- For an array, pass a list such as `a!storedProcedureInput("ids", {7, null, 9})`. An empty list gives an empty array. A null input gives SQL NULL. Null elements keep their positions.
+
+A function can return a refcursor or a set of refcursors. A procedure can return OUT and INOUT refcursors alongside ordinary outputs. For an INOUT cursor on a procedure or function, pass `a!storedProcedureInput("entries", null)` to let PostgreSQL choose a name when the routine opens it, or supply a fresh name as text. Return only cursors from a cursor function. Each cursor gives one list of rows in `results` on query or `fv!resultSets` on save, in return order. A null cursor gives an empty list. Ordinary procedure outputs stay in `fv!parameters`.
+
+Open new cursors with distinct names of 1 to 63 bytes and use distinct column names. Papillon closes extra cursors opened by the procedure or cursor function before fetching rows, then closes each returned cursor after reading it. All cursors from a call share a limit of 10,000 rows and 8 MiB of JSON row data. Oversized results roll back the call. Independent commits are unsupported.
 
 ## Expression helpers
 

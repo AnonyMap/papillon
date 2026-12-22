@@ -2,20 +2,11 @@
 //! The host wraps the call in a savepoint so callbacks can recover after an error.
 use crate::db::{ident, Conn};
 use papillon_expr::{value::Fields, ExprError, Result, Value};
+use postgres::types::{FromSql, Type};
 use serde_json::Value as J;
+use std::collections::HashSet;
 
-// Preserve the binary representation until validation, including in the browser
-// client. PostgreSQL numeric uses groups of four decimal digits, most significant first.
-struct BinaryOutput<'a>(&'a [u8]);
-impl<'a> postgres::types::FromSql<'a> for BinaryOutput<'a> {
-    fn accepts(t: &postgres::types::Type) -> bool {
-        matches!(*t, postgres::types::Type::NUMERIC | postgres::types::Type::UUID | postgres::types::Type::REFCURSOR)
-    }
-    fn from_sql(_: &postgres::types::Type, raw: &'a [u8]) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
-        Ok(Self(raw))
-    }
-}
-
+// PostgreSQL numeric uses groups of four decimal digits, most significant first.
 fn decimal(raw: &[u8]) -> Result<Value> {
     let bad = || ExprError::new("Numeric output is outside the decimal range");
     if raw.len() < 8 { return Err(bad()) }
@@ -37,13 +28,84 @@ fn decimal(raw: &[u8]) -> Result<Value> {
     Ok(Value::Dec(value))
 }
 
+fn supported(ty: &str) -> bool {
+    matches!(ty.strip_prefix('_').unwrap_or(ty), "int2"|"int4"|"int8"|"float4"|"float8"|"numeric"|"bool"|
+        "text"|"varchar"|"date"|"time"|"timetz"|"timestamp"|"timestamptz"|"uuid"|"json"|"jsonb")
+}
+
+fn preference(value: &Value, ty: &str) -> i32 {
+    if let (Value::List(items), Some(element)) = (value, ty.strip_prefix('_')) {
+        // Count an array as one argument. Empty and all-null lists give no element type.
+        return items.iter().filter(|v| !v.is_null()).map(|v| preference(v, element)).min().unwrap_or(0) + 1
+    }
+    match (value, ty) {
+        (Value::Int(_), "int8") | (Value::Dec(_), "float8") | (Value::Text(_), "text")
+        | (Value::Date(_), "date") | (Value::DateTime(_), "timestamp")
+        | (Value::Time(_), "time") | (Value::Bool(_), "bool")
+        | (Value::Map(_) | Value::Typed(..), "json"|"jsonb") => 2,
+        (Value::Int(_), "int2"|"int4") | (Value::Dec(_), "float4"|"numeric")
+        | (Value::DateTime(_), "timestamptz") | (Value::Time(_), "timetz")
+        | (Value::Text(_), "varchar") | (Value::List(_), "json"|"jsonb") => 1,
+        _ => 0,
+    }
+}
+
+// Let the driver encode array elements separately. In particular, an empty
+// string, the text "NULL" and a SQL null are three different values.
+enum Input {
+    Scalar(Option<String>),
+    Array(Option<Vec<Option<String>>>),
+}
+impl Input {
+    fn bind(&self) -> &(dyn postgres::types::ToSql + Sync) {
+        match self { Self::Scalar(v) => v, Self::Array(v) => v }
+    }
+    fn source(&self) -> &str {
+        match self { Self::Scalar(_) => "text", Self::Array(_) => "text[]" }
+    }
+}
+
+fn input(key: &str, ty: &str, value: &Value) -> Result<Input> {
+    let element = ty.strip_prefix('_');
+    let scalar = |v: &Value| -> Result<Option<String>> {
+        if v.is_null() { return Ok(None) }
+        let ty = element.unwrap_or(ty);
+        let text = match (v, ty) {
+            (Value::Text(s), "json"|"jsonb") => s.to_string(),
+            (_, "json"|"jsonb") => v.to_plain_json().to_string(),
+            (Value::List(_) | Value::Map(_) | Value::Typed(..), _) =>
+                return Err(ExprError::new(format!("Expected a single {ty} value for {key}"))),
+            (Value::Bool(b), _) => b.to_string(),
+            (Value::Date(d), _) => d.to_string(),
+            (Value::DateTime(d), "timestamptz") => format!("{d}+00"),
+            (Value::Time(t), "timetz") => format!("{t}+00"),
+            (Value::DateTime(d), _) => d.to_string(),
+            (Value::Time(t), _) => t.to_string(),
+            (Value::Dec(d), _) => d.to_string(),
+            (Value::Interval(_), _) => v.num().unwrap_or(0.0).to_string(),
+            _ => v.to_text(),
+        };
+        if text.contains('\0') { return Err(ExprError::new(format!("Invalid text for {key}"))) }
+        Ok(Some(text))
+    };
+    match (element, value) {
+        (None, v) => Ok(Input::Scalar(scalar(v)?)),
+        (Some(_), Value::Null) => Ok(Input::Array(None)),
+        (Some(_), Value::List(items)) => Ok(Input::Array(Some(items.iter().map(scalar).collect::<Result<_>>()?))),
+        (Some(_), _) => Err(ExprError::new(format!("Expected a list for {key}"))),
+    }
+}
+
+fn sqlstate(e: &postgres::Error) -> &str {
+    #[cfg(target_arch = "wasm32")]
+    return e.as_db_error().map_or("driver error", |db| db.code());
+    #[cfg(not(target_arch = "wasm32"))]
+    return e.code().map_or("driver error", |code| code.code());
+}
+
 pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &crate::log::Log) -> Result<Value> {
     let error = |e: postgres::Error| {
-        #[cfg(target_arch = "wasm32")]
-        let detail = e.as_db_error().map_or("driver error", |db| db.code());
-        #[cfg(not(target_arch = "wasm32"))]
-        let detail = e.code().map_or("driver error", |code| code.code());
-        log.warn(&format!("Stored procedure failed: {detail}"));
+        log.warn(&format!("Stored procedure failed: {}", sqlstate(&e)));
         ExprError::new("Stored procedure execution failed")
     };
     let arg = |k: &str| args.get(k).unwrap_or(&Value::Null);
@@ -63,16 +125,18 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
         coalesce((select jsonb_agg(jsonb_build_array(p.proargnames[i], coalesce(p.proargmodes[i]::text,'i'), t.typname,
           t.typnamespace = 'pg_catalog'::regnamespace) order by i)
           from unnest(coalesce(p.proallargtypes,p.proargtypes::oid[])) with ordinality a(oid,i)
-          join pg_type t on t.oid=a.oid), '[]'::jsonb)
-        from pg_proc p where p.pronamespace='appdata'::regnamespace and p.proname=$1", &[&name]).map_err(error)?;
+          join pg_type t on t.oid=a.oid), '[]'::jsonb),
+        case when r.typnamespace='pg_catalog'::regnamespace then r.typname::text end
+        from pg_proc p join pg_type r on r.oid=p.prorettype where p.pronamespace='appdata'::regnamespace and p.proname=$1", &[&name]).map_err(error)?;
     let mut inputs = Fields::new();
     for input in arg("inputs").items() {
         let key = input.field("name").map(Value::to_text).unwrap_or_default();
-        let value = input.field("value").ok_or_else(|| ExprError::new("Missing procedure value"))?;
+        let value = input.field("value").ok_or_else(|| ExprError::new(format!("Missing value for procedure input {key}")))?;
         // An elapsed time goes in as days, like everywhere else outside expressions
         let value = match value { Value::Interval(_) => Value::Dec(value.num().unwrap_or(0.0)), v => v.clone() };
-        if key.is_empty() || inputs.insert(key.to_lowercase(), value).is_some() {
-            return Err(ExprError::new("Each procedure input needs a unique name"))
+        if key.is_empty() { return Err(ExprError::new("Each procedure input needs a name")) }
+        if inputs.insert(key.to_lowercase(), value).is_some() {
+            return Err(ExprError::new(format!("Repeated procedure input {key}")))
         }
     }
     // Bind all arguments explicitly. A null gives no evidence for choosing
@@ -80,25 +144,27 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     let mut candidates = vec![];
     for row in &rows {
         let signature: J = row.get(3);
-        let mut names = std::collections::HashSet::new();
+        let mut names = HashSet::new();
         let mut score = 0;
         let mut valid = true;
         for p in signature.as_array().unwrap() {
             if matches!(p[1].as_str(), Some("o" | "t")) { continue }
             let key = p[0].as_str().unwrap_or("").to_lowercase();
-            let Some(value) = inputs.get(&key) else { valid = false; break };
+            let Some(value) = inputs.get(&key) else {
+                if rows.len() == 1 && !key.is_empty() { return Err(ExprError::new(format!("Missing procedure input {key}"))) }
+                valid = false;
+                break
+            };
             if !names.insert(key) { valid = false; break }
             let ty = p[2].as_str().unwrap_or("");
-            score += match (value, ty) {
-                (Value::Int(_), "int8") | (Value::Dec(_), "float8") | (Value::Text(_), "text")
-                | (Value::Date(_), "date") | (Value::DateTime(_), "timestamp")
-                | (Value::Time(_), "time") | (Value::Bool(_), "bool") => 2,
-                (Value::Int(_), "int2"|"int4") | (Value::Dec(_), "float4"|"numeric")
-                | (Value::Text(_), "varchar") => 1,
-                _ => 0,
-            };
+            score += preference(value, ty);
         }
         if valid && names.len() == inputs.len() { candidates.push((score, row)); }
+        else if valid && rows.len() == 1 {
+            if let Some(key) = inputs.keys().find(|k| !names.contains(*k)) {
+                return Err(ExprError::new(format!("Unexpected procedure input {key}")))
+            }
+        }
     }
     candidates.sort_by_key(|c| c.0);
     let Some((score, routine)) = candidates.pop() else { return Err(ExprError::new("No routine matches these input names")) };
@@ -111,33 +177,41 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     }
     let mut values = Vec::new();
     let mut params = Vec::new();
-    let mut outputs = Vec::new();
     let signature: J = routine.get(3);
+    let result_type: Option<String> = routine.get(4);
+    let outputs: Vec<_> = signature.as_array().unwrap().iter()
+        .filter(|p| matches!(p[1].as_str(), Some("o"|"b"|"t"))).collect();
+    let is_cursor = |p: &&J| p[3] == true && p[2] == "refcursor";
+    let cursor_function = !procedure && (result_type.as_deref() == Some("refcursor") || outputs.iter().any(is_cursor));
+    if cursor_function && !outputs.iter().all(is_cursor) {
+        return Err(ExprError::new("Return cursor and ordinary columns separately from a function"))
+    }
+    let typed = if outputs.is_empty() { result_type.as_deref().is_some_and(supported) }
+        else { outputs.iter().all(|p| p[3] == true && p[2].as_str().is_some_and(supported)) };
+    let mut output_names = HashSet::new();
     for p in signature.as_array().unwrap() {
         let key = p[0].as_str().unwrap_or("");
         let mode = p[1].as_str().unwrap_or("");
         if !procedure && matches!(mode, "t" | "o") { continue }
         let ty = p[2].as_str().unwrap_or("");
-        let cursor = procedure && mode == "o" && ty == "refcursor";
-        if p[3] != true || !cursor && !matches!(ty, "int2"|"int4"|"int8"|"float4"|"float8"|"numeric"|"bool"|"text"|"varchar"|"date"|"time"|"timestamp"|"uuid") {
-            return Err(ExprError::new("Unsupported procedure parameter type"))
+        let cursor = matches!(mode, "o"|"b") && ty == "refcursor";
+        if p[3] != true || !cursor && !supported(ty) {
+            return Err(ExprError::new(format!("Unsupported type for procedure parameter {key}")))
         }
         if procedure && matches!(mode, "o" | "b") {
-            if key.is_empty() || outputs.iter().any(|(name, _): &(&str, &str)| name.eq_ignore_ascii_case(key)) {
+            if key.is_empty() || !output_names.insert(key.to_ascii_lowercase()) {
                 return Err(ExprError::new("Procedure outputs need unique names"))
             }
-            outputs.push((key, ty))
         }
         if mode == "o" { params.push(format!("null::pg_catalog.{ty}")); continue }
         let v = inputs.shift_remove(&key.to_lowercase()).ok_or_else(|| ExprError::new(format!("Missing procedure input {key}")))?;
-        values.push((!v.is_null()).then(|| match v {
-            Value::Bool(b) => b.to_string(), Value::Date(d) => d.to_string(),
-            Value::DateTime(d) => d.to_string(), Value::Time(t) => t.to_string(), _ => v.to_text(),
-        }));
-        params.push(format!("${}::text::pg_catalog.{ty}", values.len()));
+        if cursor && !matches!(v, Value::Null | Value::Text(_)) {
+            return Err(ExprError::new(format!("Use null or a new cursor name for {key}")))
+        }
+        let value = input(key, ty, &v)?;
+        params.push(format!("${}::{}::pg_catalog.{ty}", values.len() + 1, value.source()));
+        values.push((key, ty, value));
     }
-    if !inputs.is_empty() { return Err(ExprError::new("Unexpected procedure input")) }
-    let args: Vec<&(dyn postgres::types::ToSql + Sync)> = values.iter().map(|a| a as _).collect();
     let call = format!("appdata.{}({})", ident(&name), params.join(","));
     let old: String = c.query_one("select current_setting('statement_timeout')", &[]).map_err(error)?.get(0);
     let set = "select set_config('statement_timeout',$1,true)";
@@ -147,119 +221,196 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     // Preserve a stricter timeout set by the operator.
     c.query_one("select set_config('statement_timeout', least(nullif(setting::int,0),$1)::text,true)
         from pg_settings where name='statement_timeout'", &[&((timeout * 1000) as i32)]).map_err(error)?;
-    let mut out = Fields::new();
-    let mut sets = vec![];
-    if procedure {
+    // Check casts before calling the routine. A bad argument can then be named
+    // without exposing database errors or mistaking an error inside the routine for one.
+    let mut args = vec![];
+    for (key, ty, value) in &values {
+        let source = value.source();
+        if !matches!(value, Input::Scalar(None) | Input::Array(None))
+            && !matches!(*ty, "text"|"varchar"|"_text"|"_varchar"|"refcursor") {
+            c.query_one(&format!("select $1::{source}::pg_catalog.{ty} is null"), &[value.bind()]).map_err(|e| {
+                if !sqlstate(&e).starts_with("22") { return error(e) }
+                error(e);
+                ExprError::new(format!("Invalid value for procedure input {key}"))
+            })?;
+        }
+        args.push(value.bind());
+    }
+
+    let mut keep = HashSet::new();
+    if procedure || cursor_function {
         // Even a procedure without OUT parameters can open portals.
-        let portals = "select name from pg_catalog.pg_cursors";
-        let mut keep = std::collections::HashSet::new();
-        for row in c.query(portals, &[]).map_err(error)? {
+        for row in c.query(PORTALS, &[]).map_err(error)? {
             keep.insert(row.get::<_, String>(0));
         }
-        let mut remaining = 10000usize;
-        let mut bytes = 8 * 1024 * 1024usize;
-        let result = c.query(&format!("call {call}"), &args).map_err(error)?;
-        let mut cursors = vec![None; outputs.len()];
-        if let Some(row) = result.first() {
-            for (i, (_, ty)) in outputs.iter().enumerate() {
-                if *ty != "refcursor" { continue }
-                if let Some(raw) = row.try_get::<_,Option<BinaryOutput>>(i).map_err(error)? {
-                    let cursor = std::str::from_utf8(raw.0).map_err(|_| ExprError::new("Invalid cursor name"))?;
-                    if !keep.insert(cursor.to_owned()) { return Err(ExprError::new("Expected a new cursor from this procedure")) }
-                    cursors[i] = Some(cursor_name(cursor)?);
+        let mut requested = HashSet::new();
+        for (key, ty, value) in &values {
+            if let ("refcursor", Input::Scalar(Some(name))) = (*ty, value) {
+                check_cursor_name(key, name)?;
+                if keep.contains(name) || !requested.insert(name) {
+                    return Err(ExprError::new(format!("Choose a new cursor name for {key}")))
                 }
             }
         }
-        // Drop unreturned portals before fetching any rows. Never touch the caller's.
-        for row in c.query(portals, &[]).map_err(error)? {
-            let cursor: String = row.get(0);
-            if !keep.contains(&cursor) {
-                c.batch_execute(&format!("close {}", cursor_name(&cursor)?)).map_err(error)?;
-            }
-        }
-        if let Some(row) = result.first() {
-            for (i, (key, ty)) in outputs.into_iter().enumerate() {
-                if ty == "refcursor" {
-                    let mut data = vec![];
-                    if let Some(name) = &cursors[i] {
-                        // A later row may be huge or raise an error. Check the budget
-                        // before asking PostgreSQL to evaluate another one.
-                        let fetch = format!("fetch next from {name}");
-                        #[cfg(not(target_arch = "wasm32"))]
-                        let fetch = c.prepare(&fetch).map_err(error)?;
-                        while let Some(row) = c.query_opt(&fetch, &[]).map_err(error)? {
-                            remaining = remaining.checked_sub(1).ok_or_else(|| ExprError::new("Cursor returned more than 10000 rows"))?;
-                            let mut fields = Fields::new();
-                            for (i, column) in row.columns().iter().enumerate() {
-                                #[cfg(not(target_arch = "wasm32"))]
-                                let (key, ty) = (column.name(), column.type_().name());
-                                #[cfg(target_arch = "wasm32")]
-                                let (key, ty) = (column.0.as_str(), column.1.name());
-                                if fields.keys().any(|k| k.eq_ignore_ascii_case(key)) {
-                                    return Err(ExprError::new("Cursor columns need distinct names"))
-                                }
-                                fields.insert(key.into(), output(&row, i, ty)?);
-                            }
-                            let item = Value::map(fields);
-                            let size = item.to_json().to_string().len();
-                            bytes = bytes.checked_sub(size).ok_or_else(|| ExprError::new("Cursor results exceed 8 MiB"))?;
-                            data.push(item);
-                        }
-                        c.batch_execute(&format!("close {name}")).map_err(error)?;
-                    }
-                    sets.push(Value::list(data));
-                } else {
-                    out.insert(key.into(), output(row, i, ty)?);
-                }
-            }
-        }
-    } else {
-        let rows = c.query(&format!("select to_jsonb(r) from (select * from {call} limit 10001) r"), &args).map_err(error)?;
-        if rows.len() > 10000 { return Err(ExprError::new("Stored function returned more than 10000 rows")) }
-        sets.push(Value::list(rows.iter().map(|r| Value::from_json(&r.get::<_,Option<J>>(0).unwrap_or(J::Null))).collect()));
     }
+    let sql = if procedure { format!("call {call}") }
+        else if cursor_function || typed { format!("select * from {call} limit 10001") }
+        else { format!("select to_jsonb(r) from (select * from {call} limit 10001) r") };
+    let rows = c.query(&sql, &args).map_err(error)?;
+    if rows.len() > 10000 { return Err(ExprError::new("Stored function returned more than 10000 rows")) }
+
+    let (out, sets) = if procedure || cursor_function {
+        read_outputs(c, &rows, keep, error)?
+    } else {
+        let data = if typed {
+            rows.iter().map(row_value).collect::<Result<_>>()?
+        } else {
+            // Preserve JSON conversion for functions returning other PostgreSQL types.
+            rows.iter().map(|r| Value::from_json(&r.get::<_,Option<J>>(0).unwrap_or(J::Null))).collect()
+        };
+        (Fields::new(), vec![Value::list(data)])
+    };
     c.query_one(set, &[&old]).map_err(error)?;
     Ok(Value::map([("success".into(), Value::Bool(true)), ((if save { "resultSets" } else { "results" }).into(), Value::list(sets)),
         ("parameters".into(), Value::map(out))].into()))
 }
 
+const PORTALS: &str = "select name from pg_catalog.pg_cursors";
+
+fn read_outputs(c: &mut Conn, rows: &[postgres::Row], mut keep: HashSet<String>,
+    error: impl Fn(postgres::Error) -> ExprError + Copy) -> Result<(Fields, Vec<Value>)> {
+    let mut out = Fields::new();
+    let mut sets = vec![];
+    let mut cursors = vec![];
+    for row in rows {
+        for (i, (key, ty)) in columns(row).enumerate() {
+            if ty != "refcursor" {
+                out.insert(key.into(), output(row, i, key, ty)?);
+                continue
+            }
+            let cursor = match output(row, i, key, ty)? {
+                Value::Null => None,
+                Value::Text(name) if keep.insert(name.to_string()) => {
+                    check_cursor_name(key, &name)?;
+                    Some(name.to_string())
+                }
+                _ => return Err(ExprError::new(format!("Expected a new cursor for {key}"))),
+            };
+            cursors.push((key, cursor));
+        }
+    }
+    // Drop unreturned portals before fetching any rows. Never touch the caller's.
+    let mut open = HashSet::new();
+    for row in c.query(PORTALS, &[]).map_err(error)? {
+        let cursor: String = row.get(0);
+        if !keep.contains(&cursor) {
+            check_cursor_name("unreturned cursor", &cursor)?;
+            c.batch_execute(&format!("close {}", ident(&cursor))).map_err(error)?;
+        } else {
+            open.insert(cursor);
+        }
+    }
+    let mut remaining = 10000usize;
+    let mut bytes = 8 * 1024 * 1024usize;
+    for (key, cursor) in cursors {
+        let mut data = vec![];
+        if let Some(name) = cursor {
+            if !open.contains(&name) { return Err(ExprError::new(format!("No open cursor for {key}"))) }
+            // A later row may be huge or raise an error. Check the budget
+            // before asking PostgreSQL to evaluate another one.
+            let name = ident(&name);
+            let fetch = format!("fetch next from {name}");
+            #[cfg(not(target_arch = "wasm32"))]
+            let fetch = c.prepare(&fetch).map_err(error)?;
+            while let Some(row) = c.query_opt(&fetch, &[]).map_err(error)? {
+                remaining = remaining.checked_sub(1).ok_or_else(|| ExprError::new("Cursor returned more than 10000 rows"))?;
+                let item = row_value(&row)?;
+                let size = item.to_json().to_string().len();
+                bytes = bytes.checked_sub(size).ok_or_else(|| ExprError::new("Cursor results exceed 8 MiB"))?;
+                data.push(item);
+            }
+            c.batch_execute(&format!("close {name}")).map_err(error)?;
+        }
+        sets.push(Value::list(data));
+    }
+    Ok((out, sets))
+}
+
 // FETCH and CLOSE use SQL identifiers. PostgreSQL truncates them at 63
 // bytes, which could redirect the operation to an unrelated portal.
-fn cursor_name(cursor: &str) -> Result<String> {
-    if cursor.is_empty() || cursor.len() > 63 { return Err(ExprError::new("Expected a new cursor from this procedure")) }
-    Ok(ident(cursor))
+fn check_cursor_name(key: &str, cursor: &str) -> Result<()> {
+    if cursor.is_empty() || cursor.len() > 63 { return Err(ExprError::new(format!("Use a cursor name of 1 to 63 bytes for {key}"))) }
+    Ok(())
 }
 
 #[test]
 fn quoted_cursor_names() {
-    assert_eq!(cursor_name("a\"b").unwrap(), "\"a\"\"b\"");
-    assert!(cursor_name(&"a".repeat(63)).is_ok());
-    assert!(cursor_name(&"é".repeat(32)).is_err());
-    assert!(cursor_name("").is_err());
+    assert_eq!(ident("a\"b"), "\"a\"\"b\"");
+    assert!(check_cursor_name("items", &"a".repeat(63)).is_ok());
+    assert!(check_cursor_name("items", &"é".repeat(32)).is_err());
+    assert!(check_cursor_name("items", "").is_err());
 }
 
-fn output(row: &postgres::Row, i: usize, ty: &str) -> Result<Value> {
-    // PostgreSQL dates can be outside the range of chrono.
-    macro_rules! output {
-        ($t:ty) => {
-            row.try_get::<_, Option<$t>>(i).map_err(|_| ExprError::new("Unsupported procedure output value"))?
-        };
+fn columns(row: &postgres::Row) -> impl Iterator<Item = (&str, &str)> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return row.columns().iter().map(|c| (c.name(), c.type_().name()));
+    #[cfg(target_arch = "wasm32")]
+    return row.columns().iter().map(|c| (c.0.as_str(), c.1.name()));
+}
+
+fn row_value(row: &postgres::Row) -> Result<Value> {
+    let mut fields = Fields::new();
+    for (i, (key, ty)) in columns(row).enumerate() {
+        if fields.keys().any(|k| k.eq_ignore_ascii_case(key)) {
+            return Err(ExprError::new(format!("Duplicate result column {key}")))
+        }
+        if !supported(ty) { return Err(ExprError::new(format!("Unsupported type for result column {key}"))) }
+        fields.insert(key.into(), output(row, i, key, ty)?);
     }
-    let value = match ty {
-        "numeric" => output!(BinaryOutput).map(|v| decimal(v.0)).transpose()?,
-        "uuid" => output!(BinaryOutput).map(|v| uuid::Uuid::from_slice(v.0)
-            .map(|id| Value::text(id.to_string())).map_err(|_| ExprError::new("Invalid UUID output"))).transpose()?,
-        "int2" => output!(i16).map(|x| Value::Int(x.into())),
-        "float4" => output!(f32).map(|x| Value::Dec(x.into())),
-        "float8" => output!(f64).map(Value::Dec),
-        "date" => output!(chrono::NaiveDate).map(Value::Date),
-        "time" => output!(chrono::NaiveTime).map(Value::Time),
-        "timestamp" => output!(chrono::NaiveDateTime).map(Value::DateTime),
-        "int4" => output!(i32).map(|x| Value::Int(x.into())),
-        "int8" => output!(i64).map(Value::Int),
-        "bool" => output!(bool).map(Value::Bool),
-        "text" | "varchar" => output!(String).map(Value::text),
-        _ => return Err(ExprError::new("Unsupported procedure output type")),
-    };
-    Ok(value.unwrap_or(Value::Null))
+    Ok(Value::map(fields))
+}
+
+// Use the same conversion for individual columns and nullable array elements.
+// Both the native driver and the browser client use postgres-types.
+struct Scalar(Value);
+impl<'a> FromSql<'a> for Scalar {
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::REFCURSOR || !ty.name().starts_with('_') && supported(ty.name()) && Type::from_oid(ty.oid()).is_some()
+    }
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Self(match *ty {
+            Type::NUMERIC => decimal(raw)?,
+            Type::UUID => Value::text(uuid::Uuid::from_slice(raw)?.to_string()),
+            Type::INT2 => Value::Int(i16::from_sql(ty, raw)?.into()),
+            Type::INT4 => Value::Int(i32::from_sql(ty, raw)?.into()),
+            Type::INT8 => Value::Int(i64::from_sql(ty, raw)?),
+            Type::FLOAT4 => Value::Dec(f32::from_sql(ty, raw)?.into()),
+            Type::FLOAT8 => Value::Dec(f64::from_sql(ty, raw)?),
+            Type::BOOL => Value::Bool(bool::from_sql(ty, raw)?),
+            Type::DATE => Value::Date(chrono::NaiveDate::from_sql(ty, raw)?),
+            Type::TIME => Value::Time(chrono::NaiveTime::from_sql(ty, raw)?),
+            Type::TIMETZ => {
+                // PostgreSQL sends local microseconds then seconds west of UTC.
+                if raw.len() != 12 { return Err("Invalid time with time zone".into()) }
+                let local = chrono::NaiveTime::from_sql(&Type::TIME, &raw[..8])?;
+                let west = i32::from_sql(&Type::INT4, &raw[8..])?;
+                Value::Time(local + chrono::Duration::seconds(west.into()))
+            }
+            Type::TIMESTAMP => Value::DateTime(chrono::NaiveDateTime::from_sql(ty, raw)?),
+            Type::TIMESTAMPTZ => Value::DateTime(chrono::DateTime::<chrono::Utc>::from_sql(ty, raw)?.naive_utc()),
+            Type::JSON | Type::JSONB => Value::from_json(&J::from_sql(ty, raw)?),
+            Type::TEXT | Type::VARCHAR | Type::REFCURSOR => Value::text(std::str::from_utf8(raw)?),
+            _ => return Err("Unsupported output type".into()),
+        }))
+    }
+}
+
+fn output(row: &postgres::Row, i: usize, key: &str, ty: &str) -> Result<Value> {
+    let bad = |_| ExprError::new(format!("Unsupported output value for {key}"));
+    if ty.starts_with('_') {
+        let items = row.try_get::<_, Option<Vec<Option<Scalar>>>>(i).map_err(bad)?;
+        Ok(items.map_or(Value::Null, |items| Value::list(items.into_iter().map(|v| v.map_or(Value::Null, |v| v.0)).collect())))
+    } else {
+        Ok(row.try_get::<_, Option<Scalar>>(i).map_err(bad)?.map_or(Value::Null, |v| v.0))
+    }
 }
