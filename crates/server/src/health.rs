@@ -83,7 +83,7 @@ pub fn report(h: &PHost) -> Result<J> {
         "Review server.log for recurring errors on this node since startup.");
     let jobs = c.query_one("select count(*) filter(where run_at='infinity'),
         count(*) filter(where run_at < now()-interval '1 minute'),
-        (select count(*) from pp_outbox o where status='failed' or error is not null or
+        (select count(*) from pp_outbox o where status='failed' or (error is not null and at > now()-interval '7 days') or
           (status='queued' and exists(select from pp_job j where j.kind in ('email','email-full') and j.payload->>'id'=o.id::text and j.error is not null)))
         from pp_job",&[])?;
     add("critical","Failed jobs",jobs.get(0),"","jobs","Inspect the job error and correct its cause before retrying.");

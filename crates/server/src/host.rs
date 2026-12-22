@@ -2309,6 +2309,13 @@ impl ProcHost for PHost<'_> {
             .ok_or_else(|| ExprError::new(format!("Process designer {name} is missing or inactive")))?;
         Ok(Box::new(self.scoped(self.reg.clone(), user)))
     }
+    fn checkpoint(&self, s: &papillon_process::State, _: &Fields) {
+        // A later step of this run may send the message an earlier one waits for, and senders look in the database
+        if !s.tokens.iter().any(|t| t.state == "message") { return }
+        let saved = serde_json::to_value(s).map_err(anyhow::Error::from)
+            .and_then(|s| Ok(self.c.borrow_mut().execute("update pp_process set state=$2 where id=$1", &[&self.pid.get(), &s])?));
+        if let Err(e) = saved { self.app.log.error(&format!("process {}: {e:#}", self.pid.get())) }
+    }
     fn run_step(&self, step: &mut dyn FnMut() -> R<bool>) -> R<bool> { self.step(step) }
     #[cfg(not(target_arch = "wasm32"))]
     fn run_node(&self, model: &str, node: i64, step: &mut dyn FnMut() -> R<bool>) -> R<bool> {

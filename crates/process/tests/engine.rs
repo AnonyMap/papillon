@@ -719,3 +719,24 @@ fn first_gateway_rule_keeps_the_empty_list_settings() {
     assert_eq!(n.deadline.as_ref().map(|d| d.amount.as_str()), Some("2"));
     assert!(n.multi.is_some());
 }
+
+#[test] fn a_message_wait_can_time_out_or_fail() {
+    let mut wait = n(1, "papillon.receive-message", &[2]);
+    wait.params = vec![Param { name: "Correlation".into(), expr: "\"A\"".into(), ..Default::default() }];
+    wait.exceptions = vec![Timer { amounts: vec![("days".into(), "1".into())], to: Some(3), ..Default::default() }];
+    let mut late = n(3, "internal.16", &[2]); late.outputs = vec![out("how", "\"late\"")];
+    let m = Model { pvs: vec![pv("how", "Text")], nodes: vec![n(0, "core.0", &[1]), wait, n(2, "core.1", &[]), late], ..Default::default() };
+    let h = H::default(); let e = eng(&m, &h);
+    let (mut s, mut p, f) = go(&m, &h, &[]);
+    assert_eq!((f, h.timers.borrow().len()), (Flow::Active, 1));
+    let token = s.tokens[0].id;
+    // Whatever else it waited for, only a wait of that kind can fail this way
+    assert!(!e.fail(&mut s, token, "sub", "gone"));
+    assert!(e.timer(&mut s, &mut p, token).unwrap());
+    assert_eq!((e.run(&mut s, &mut p), p["how"].to_text().as_str()), (Flow::Completed, "late"));
+    let (mut s, mut p, _) = go(&m, &h, &[]);
+    let token = s.tokens[0].id;
+    assert!(e.fail(&mut s, token, "message", "gone"));
+    assert_eq!((e.run(&mut s, &mut p), s.tokens[0].message.as_str()), (Flow::Failed, "gone"));
+    assert!(!e.timer(&mut s, &mut p, token).unwrap());
+}

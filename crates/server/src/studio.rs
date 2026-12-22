@@ -374,7 +374,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let a = j["app"].as_str().unwrap_or("");
             if !a.is_empty() { need(h, a, Level::Editor)?; }
             let mut c = h.c.borrow_mut();
-            store::save(&mut **c, &o.object(), &u.username, None)?;
+            store::save_as(&mut **c, &o.object(), &u.username, None, store::Publication::Restore)?;
             if !a.is_empty() { c.execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&a, &id])?; }
             store::audit(&mut **c, &u.username, "undelete", id, &o.name)
         })?; js(json!({ "ok": true })) }
@@ -488,7 +488,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 return deny(409, "Unlock this document before renaming or moving it")
             }
             // Record the change against the same version whose permissions we checked.
-            let (made, n) = store::save_xml(&mut **h.c.borrow_mut(), &o.path, &x, &u.username, Some(o.version))?;
+            let made = papillon_package::parse_object(&o.path, &x).context("The result wouldn't be a valid object")?;
+            let n = store::save_as(&mut **h.c.borrow_mut(), &made, &u.username, Some(o.version), store::Publication::Restore)?;
             if MOVES_STORES.contains(&made.kind.as_str()) { check_stores(h)? }
             if made.kind == "dataStore" { publish(h, &made)? }
             if made.kind == "document" { sync_document(h, &made.uuid, &made.name, made.parent.as_deref())? }

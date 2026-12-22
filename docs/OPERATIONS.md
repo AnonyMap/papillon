@@ -545,7 +545,7 @@ Promotion inspects and imports the same export. Inspection errors stop it before
 |---|---|
 | A node won't start | `papillon doctor` |
 | A process stopped | Admin console > Processes. Fix the cause, then **Try again** continues from that step |
-| Emails don't arrive | Admin console > Email. Without `smtp.host` they are held |
+| Emails don't arrive | Admin console > Email. Without `smtp.host` they are held, and **Send all held** releases them once it is set. While the mail server is away, each message is tried for about three days. An address the server refuses doesn't keep the message from the others; the refusal is shown there |
 | Someone is locked out | `papillon user reset <name>` |
 | Nobody can sign in as administrator | `papillon user add <name> --role admin` on any node |
 

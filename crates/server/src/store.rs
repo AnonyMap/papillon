@@ -184,7 +184,7 @@ pub fn save(c: &mut impl postgres::GenericClient, o: &Object, user: &str, expect
     save_as(c, o, user, expect, Publication::Publish)
 }
 
-pub enum Publication<'a> { Publish, Metadata, Import(&'a mut Vec<String>) }
+pub enum Publication<'a> { Publish, Restore, Metadata, Import(&'a mut Vec<String>) }
 
 pub fn save_as(c: &mut impl postgres::GenericClient, o: &Object, user: &str, expect: Option<i32>, publication: Publication<'_>) -> Result<i32> {
     // One writer at a time keeps revision numbers in commit order for the caches
@@ -224,7 +224,9 @@ pub fn save_as(c: &mut impl postgres::GenericClient, o: &Object, user: &str, exp
         &[&o.uuid, &o.kind, &o.name, &o.description, &o.parent, &o.path, &o.xml, &o.data, &o.version, &v, &user])?;
     if o.kind == "processModel" && !matches!(publication, Publication::Metadata) {
         let previous = old.as_ref().filter(|r| !r.get::<_, bool>(3)).map(|r| r.get::<_, &str>(2));
-        let log = match publication { Publication::Import(notes) => Some(notes), _ => None };
+        // Neither an import nor an old version runs a one-time start whose moment has passed
+        let mut skipped = vec![];
+        let log = match publication { Publication::Import(notes) => Some(notes), Publication::Restore => Some(&mut skipped), _ => None };
         crate::proc::publish_timers(c, &o.uuid, previous, &o.xml, user, log)?;
     }
     if o.kind == "group" {

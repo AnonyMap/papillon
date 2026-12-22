@@ -441,6 +441,17 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["processes", id]) => { let x = c.query_opt("select name,status,state,pvs,model from pp_process where id=$1", &[&id.parse::<i64>()?])?.context("No such process")?; js(json!({ "name": x.get::<_, String>(0), "status": x.get::<_, String>(1), "state": papillon_expr::encrypted::masked(x.get(2)), "variables": papillon_expr::encrypted::masked(x.get(3)), "model": x.get::<_, String>(4) })) }
         ("POST", ["processes", id, act]) => { drop(c); let id: i64 = id.parse()?; tx(app, u, |h| match *act { "upgrade" => proc::upgrade(h, id, r.q("version").map(|v| v.parse()).transpose()?), "retry" => proc::retry(h, id), "cancel" => proc::cancel(h, id), _ => deny(404, "Not found") })?; note(&format!("process-{act}"), &id.to_string()); ok() }
         ("GET", ["jobs"]) => js(json!(c.query("select id,kind,attempts,error,case when run_at='infinity' then null else run_at end from pp_job order by run_at limit 200", &[])?.iter().map(|x| json!({ "id": x.get::<_, i64>(0), "kind": x.get::<_, String>(1), "attempts": x.get::<_, i32>(2), "error": x.get::<_, Option<String>>(3), "runAt": x.get::<_, Option<Time>>(4) })).collect::<Vec<_>>())),
+        ("POST", ["jobs", "retry"]) => { let n = c.execute("update pp_job set run_at=now(), attempts=0 where run_at='infinity'", &[])?; js(json!({ "retried": n })) }
+        ("POST", ["outbox", "send"]) => {
+            if app.cfg.get("smtp.host").is_empty() { return deny(409, "Set a mail server (smtp.host) first") }
+            let id = r.json()?["id"].as_i64();
+            let mut t = c.transaction()?;
+            let n = t.execute("with m as (update pp_outbox set status='queued' where status='held' and ($1::bigint is null or id=$1) returning id)
+                insert into pp_job(kind,payload,run_at) select 'email-full',jsonb_build_object('id',id),now() from m", &[&id])?;
+            store::audit(&mut t, &u.username, "mail-release", &id.map(|i| i.to_string()).unwrap_or_default(), &format!("{n} held emails"))?;
+            t.commit()?;
+            js(json!({ "queued": n }))
+        }
         ("POST", ["jobs", id, "retry"]) => { c.execute("update pp_job set run_at=now(), attempts=0 where id=$1", &[&id.parse::<i64>()?])?; ok() }
         ("GET", ["deployments"]) => js(json!(c.query("select id,kind,name,status,by,at,summary from pp_deployment order by at desc limit 100", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "kind": x.get::<_, String>(1), "name": x.get::<_, String>(2), "status": x.get::<_, String>(3), "by": x.get::<_, String>(4), "at": x.get::<_, Time>(5), "summary": x.get::<_, J>(6) })).collect::<Vec<_>>())),
         ("POST", ["deployments", id, verdict @ ("approve" | "reject")]) => {
@@ -448,7 +459,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             crate::deploy::review(app, id, &u.username, *verdict == "approve", j["note"].as_str().unwrap_or("").trim())?;
             ok()
         }
-        ("GET", ["outbox"]) => js(json!(c.query("select id,recipients,subject,body,status,at from pp_outbox order by id desc limit 100", &[])?.iter().map(|x| json!({ "id": x.get::<_, i64>(0), "to": x.get::<_, String>(1), "subject": x.get::<_, String>(2), "body": x.get::<_, String>(3), "status": x.get::<_, String>(4), "at": x.get::<_, Time>(5) })).collect::<Vec<_>>())),
+        ("GET", ["outbox"]) => js(json!(c.query("select id,recipients,subject,body,status,at,error from pp_outbox order by id desc limit 100", &[])?.iter().map(|x| json!({ "id": x.get::<_, i64>(0), "to": x.get::<_, String>(1), "subject": x.get::<_, String>(2), "body": x.get::<_, String>(3), "status": x.get::<_, String>(4), "at": x.get::<_, Time>(5), "error": x.get::<_, Option<String>>(6) })).collect::<Vec<_>>())),
         ("GET", ["audit"]) => { let reg = app.store.fresh(&mut c)?; js(json!(c.query("select at,username,action,target,detail from pp_audit where action not like 'sign-in%' order by id desc limit 200", &[])?.iter().map(|x| json!({ "at": x.get::<_, Time>(0), "user": x.get::<_, String>(1), "action": x.get::<_, String>(2), "target": x.get::<_, String>(3), "name": reg.get(&x.get::<_, String>(3)).map(|o| o.name.clone()), "detail": x.get::<_, String>(4) })).collect::<Vec<_>>())) },
         ("GET", ["logs", f]) => match app.log.tail(f, 500) { Some(l) => js(json!(l)), None => deny(404, "No such log") },
         ("POST", ["plugins","components"]) => {

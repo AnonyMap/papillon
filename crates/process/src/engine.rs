@@ -84,7 +84,7 @@ pub trait ProcHost: Host + RecordCheck {
     fn start_sub(&self, model: &str, inputs: Fields, asynchronous: bool, token: i64) -> R<Started>;
     /// Runs a smart service node and returns its results by name.
     fn smart_service(&self, kind: &str, inputs: &Fields) -> R<Fields>;
-    /// Called after a node finishes, so progress survives a later failure.
+    /// Called after each step, for a host that saves progress before the run ends.
     fn checkpoint(&self, _s: &State, _pvs: &Fields) {}
 }
 
@@ -289,6 +289,7 @@ impl<'a> Engine<'a> {
                     x.waiting = Some(self.millis()); x.state = "message".into();
                     x.correlation = key;
                 }
+                self.limit(s, n, t, &ctx, &self.env(pvs, Some(t)))?;
                 return Ok(false)
             }
             "core.7" => {
@@ -337,10 +338,7 @@ impl<'a> Engine<'a> {
                     None => None,
                 };
                 self.host.create_task(TaskSpec { token: t.id, node: n.id, name, assignees: who, inputs, deadline, notify: n.notify })?;
-                if let Some((due, to)) = self.exception(n, &ctx, &env)? {
-                    self.host.set_timer(t.id, due)?;
-                    if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.exception_to = Some(to) }
-                }
+                self.limit(s, n, t, &ctx, &env)?;
                 for (i, e) in n.escalations.iter().enumerate() { self.host.set_escalation(t.id, i, self.due(&ctx, &Timer { amounts: e.amounts.clone(), ..Default::default() }, &env)?)?; }
                 wait(s, "task");
                 return Ok(false);
@@ -352,7 +350,7 @@ impl<'a> Engine<'a> {
                 for i in &sub.inputs { given.insert(i.target.clone(), self.eval(&ctx, &i.expr, &env)?); }
                 let r = self.host.start_sub(&sub.model, given, sub.asynchronous, t.id)?;
                 if sub.asynchronous { return self.outputs(s, pvs, t, &self.host.user(), Fields::new()) }
-                match r.finished { Some(f) => return self.outputs(s, pvs, t, &self.host.user(), f), None => { wait(s, "sub"); return Ok(false) } }
+                match r.finished { Some(f) => return self.outputs(s, pvs, t, &self.host.user(), f), None => { wait(s, "sub"); self.limit(s, n, t, &ctx, &env)?; return Ok(false) } }
             }
             _ => {}
         }
@@ -386,6 +384,14 @@ impl<'a> Engine<'a> {
             f.insert(p.name.clone(), if p.custom || Value::encrypted_type(&p.ty) { v.coerce(&p.ty)? } else { v });
         }
         Ok(f)
+    }
+    /// Starts the time limit of a step that waits, if it has one.
+    fn limit(&self, s: &mut State, n: &Node, t: &Token, ctx: &Ctx, env: &Env) -> R<()> {
+        if let Some((due, to)) = self.exception(n, ctx, env)? {
+            self.host.set_timer(t.id, due)?;
+            if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.exception_to = Some(to) }
+        }
+        Ok(())
     }
     fn exception(&self, n: &Node, ctx: &Ctx, env: &Env) -> R<Option<(NaiveDateTime, i64)>> {
         let mut first = None;
@@ -624,9 +630,18 @@ impl<'a> Engine<'a> {
                 let Some(to) = t.exception_to.or_else(|| n.exceptions.first()?.to) else { return Ok(false) };
                 self.timeout(s, &t, n, to);
             }
+            "message" | "sub" => { let Some(to) = t.exception_to else { return Ok(false) }; self.timeout(s, &t, n, to) }
             _ => return Ok(false),
         }
         Ok(true)
+    }
+    /// What a step waited for won't come any more. Returns false if it no longer waits.
+    pub fn fail(&self, s: &mut State, token: i64, waiting: &str, why: &str) -> bool {
+        let Some(t) = s.tokens.iter_mut().find(|t| t.id == token && t.state == waiting) else { return false };
+        t.state = "error".into(); t.message = why.into();
+        let node = t.node;
+        self.log(s, node, "error", why);
+        true
     }
     /// An escalation's time came. Does nothing if the task was finished meanwhile.
     pub fn escalate(&self, s: &mut State, pvs: &mut Fields, token: i64, index: usize) -> R<bool> {

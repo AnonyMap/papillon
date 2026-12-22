@@ -32,12 +32,19 @@ enum Entry {
     Message(i64, Fields),
     Timer(i64),
 }
+/// Counts something for the rest of this transaction. A savepoint that is undone takes its counts with it.
+fn bump(h: &PHost, what: &str, by: i32) -> Result<i32> {
+    Ok(h.c.borrow_mut().query_one("select set_config($1, (coalesce(nullif(current_setting($1, true), ''), '0')::int + $2)::text, true)::int", &[&what, &by])?.get(0))
+}
 fn start_at(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>, entry: Entry) -> Result<Started> {
     let current = h.scoped(h.current.clone(), h.user.clone());
     let h = &current;
     let m = o.model()?;
     let depth: i64 = match parent { Some((p, _)) => h.c.borrow_mut().query_one("with recursive a(id,n) as (select $1::bigint,1::bigint union all select p.parent,n+1 from pp_process p join a on p.id=a.id where p.parent is not null and n<60) select max(n) from a", &[&p])?.get(0), None => 0 };
     if depth > 50 { bail!("Subprocesses are nested more than 50 deep. {} may be starting itself", o.name) }
+    // A process can also start itself without waiting for it. Those run here too, one inside the other
+    if bump(h, "papillon.start_depth", 1)? > 50 { bail!("Processes are starting others more than 50 deep. {} may be starting itself", o.name) }
+    if bump(h, "papillon.starts", 1)? > 5000 { bail!("This started more than 5,000 processes at once. {} may be starting itself", o.name) }
     let mut pvs = Engine::initial_pvs(&m, given)?;
     let versions = crate::pins::versions(&h.reg, &m, &pvs)?;
     let initiator = h.user.username.clone();
@@ -64,6 +71,7 @@ fn start_at(h: &PHost, o: &Obj, given: &Fields, parent: Option<(i64, i64)>, entr
     let f = e.run(&mut s, &mut pvs);
     persist(h, &e, &mut s, &pvs, f)?;
     h.pid.set(outer);
+    bump(h, "papillon.start_depth", -1)?;
     Ok(Started { id, finished: (f == Flow::Completed).then_some(pvs) })
 }
 fn persist(h: &PHost, e: &Engine, s: &mut State, pvs: &Fields, f: Flow) -> Result<()> {
@@ -82,11 +90,29 @@ fn persist(h: &PHost, e: &Engine, s: &mut State, pvs: &Fields, f: Flow) -> Resul
     // Tasks whose step is gone (terminated or timed out) close with it
     let open: Vec<i64> = s.tokens.iter().filter(|t| t.state == "task").map(|t| t.id).collect();
     c.execute("update pp_task set status='cancelled', completed_at=now() where process=$1 and status in ('assigned','accepted') and not (token = any($2))", &[&id, &open])?;
+    // So do subprocesses nothing waits for any more
+    if e.model.nodes.iter().any(|n| n.kind == "internal.38") {
+        let waiting: Vec<i64> = s.tokens.iter().filter(|t| t.state == "sub" && f != Flow::Completed).map(|t| t.id).collect();
+        let orphans = c.query("update pp_process set status='cancelled', ended_at=now(), type_versions=null
+            where parent=$1 and status in ('active','paused') and not (parent_token = any($2)) returning id", &[&id, &waiting])?.iter().map(|r| r.get(0)).collect();
+        close(&mut c, orphans)?;
+    }
     Ok(())
 }
 /// Take a snapshot of active subscriptions in the sender's transaction. Address
 /// jobs to token IDs so a delayed delivery can never wake a later iteration.
 pub fn send_message(h: &PHost, model: &str, key: &str, body: &Value) -> Result<i64> {
+    let n = match_message(h, model, key, body, None)?;
+    // The sender, or whoever started it, may only begin to wait for this later in the same run, a reply for example.
+    // Look once more when that run is saved
+    if n == 0 && h.pid.get() != 0 {
+        h.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values('message-late',$1 || jsonb_build_object('sent',now()::text),now())",
+            &[&serde_json::json!({"model":model,"key":key,"body":body.to_json(),"sender":h.user.username})])?;
+    }
+    Ok(n)
+}
+/// With `sent`, only processes that were already running then can still take it.
+fn match_message(h: &PHost, model: &str, key: &str, body: &Value, sent: Option<&str>) -> Result<i64> {
     if key.trim().is_empty() || key.len() > 512 { bail!("A message needs a correlation value of 1 to 512 bytes") }
     let body = body.to_json();
     if serde_json::to_vec(&body)?.len() > 65536 { bail!("A message is limited to 64 KiB") }
@@ -95,8 +121,8 @@ pub fn send_message(h: &PHost, model: &str, key: &str, body: &Value) -> Result<i
     let candidates = h.c.borrow_mut().query("select p.id,p.model_version,p.initiator,p.started_at,p.pvs,p.type_versions,t
         from pp_process p cross join lateral jsonb_array_elements(p.state->'tokens') t
         where p.model=$1 and p.status='active' and ($2 or lower(p.initiator)=lower($3))
-          and t->>'state'='message' and t->>'correlation'=$4
-        order by p.id,t->>'id' limit 1001", &[&model, &h.user.admin(), &h.user.username, &key])?;
+          and t->>'state'='message' and t->>'correlation'=$4 and ($5::text is null or p.started_at <= $5::text::timestamptz)
+        order by p.id,t->>'id' limit 1001", &[&model, &h.user.admin(), &h.user.username, &key, &sent])?;
     if candidates.len() > 1000 { bail!("More than 1,000 listeners match this message key") }
     let mut count = 0;
     for r in candidates {
@@ -120,8 +146,10 @@ pub fn send_message(h: &PHost, model: &str, key: &str, body: &Value) -> Result<i
         let payload = serde_json::json!({"process":pid,"token":t.id,"body":body,"sender":h.user.username});
         count += h.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values('message',$1,now()) on conflict do nothing", &[&payload])?;
     }
+    if sent.is_some() { return Ok(count as i64) }
     let o = h.current.get(model).context("Missing receiving model")?;
     let m = o.model()?;
+    let mut failed = None;
     for n in m.nodes.iter().filter(|n| n.kind == "core.0" && n.message_start) {
         if !n.message_filter.trim().is_empty() {
             let env = papillon_expr::Env::root();
@@ -133,15 +161,17 @@ pub fn send_message(h: &PHost, model: &str, key: &str, body: &Value) -> Result<i
             }
         }
         // Processes started by messages can send messages that start more. Count them for the whole transaction
-        let bump = |k: &str, by: i32| -> Result<i32> { Ok(h.c.borrow_mut().query_one(
-            "select set_config($1, (coalesce(nullif(current_setting($1, true), ''), '0')::int + $2)::text, true)::int", &[&k, &by])?.get(0)) };
-        if bump("papillon.message_starts", 1)? > 200 { bail!("Messages started more than 200 processes at once. A process may be messaging itself") }
-        if bump("papillon.message_depth", 1)? > 10 { bail!("Messages are starting processes more than 10 deep. A process may be messaging itself") }
-        let r = start_at(h, &o, &Fields::new(), None, Entry::Message(n.id, inputs.clone()));
-        r?;
-        bump("papillon.message_depth", -1)?;
-        count += 1;
+        if bump(h, "papillon.message_starts", 1)? > 200 { bail!("Messages started more than 200 processes at once. A process may be messaging itself") }
+        if bump(h, "papillon.message_depth", 1)? > 10 { bail!("Messages are starting processes more than 10 deep. A process may be messaging itself") }
+        let outer = h.pid.get();
+        // A start that can't take the message mustn't keep it from the others
+        match h.step(|| start_at(h, &o, &Fields::new(), None, Entry::Message(n.id, inputs.clone())).map_err(|e| papillon_expr::ExprError::new(format!("{e:#}")))) {
+            Ok(_) => count += 1,
+            Err(e) => { h.pid.set(outer); h.app.log.error(&format!("{}: a message couldn't start it: {e}", o.name)); failed = Some(e) }
+        }
+        bump(h, "papillon.message_depth", -1)?;
     }
+    if let (0, Some(e)) = (count, failed) { bail!("{} couldn't start with this message: {e}", o.name) }
     Ok(count as i64)
 }
 
@@ -347,12 +377,25 @@ pub fn next_task(h: &PHost, process: i64, origin: i64, previous: i64) -> Result<
 
 pub fn retry(h: &PHost, id: i64) -> Result<()> { if !resume(h, id, &|e, s, _| { e.retry(s); Ok(true) })? { bail!("This process has already ended") } Ok(()) }
 pub fn cancel(h: &PHost, id: i64) -> Result<()> {
+    cancel_tree(h, id)?;
+    let r = h.c.borrow_mut().query_one("select parent,parent_token,name from pp_process where id=$1", &[&id])?;
+    // A parent would wait forever for results that no longer come. Its step shows why, and can be retried or skipped
+    if let (Some(parent), Some(token)) = (r.get::<_, Option<i64>>(0), r.get::<_, Option<i64>>(1)) {
+        let why = format!("The subprocess {} was cancelled", r.get::<_, String>(2));
+        resume(h, parent, &|e, s, _| Ok(e.fail(s, token, "sub", &why)))?;
+    }
+    Ok(())
+}
+fn cancel_tree(h: &PHost, id: i64) -> Result<()> {
     lock_tree(h, id)?;
     let mut c = h.c.borrow_mut();
     if c.execute("update pp_process set status='cancelled', ended_at=now(), type_versions=null where id=$1 and status in ('active','paused')", &[&id])? == 0 { bail!("This process has already ended") }
+    close(&mut c, vec![id])
+}
+/// Ends the tasks, timers and subprocesses of processes that were just cancelled.
+fn close(c: &mut Conn, mut level: Vec<i64>) -> Result<()> {
     // Only synchronous children have a parent. Lock one generation at
     // a time so a child starting another step cannot escape cancellation.
-    let mut level = vec![id];
     while !level.is_empty() {
         c.execute("update pp_task set status='cancelled', completed_at=now() where process=any($1) and status in ('assigned','accepted')", &[&level])?;
         // Workers hold a job lock on another connection while waiting for
@@ -450,11 +493,55 @@ fn finish_job(app: &App, c: &mut Conn, id: i64, kind: &str, tries: i32, r: Resul
             // Parked after a day of that: no node here knows it, for example after going back a version.
             if format!("{e:#}").starts_with("unknown job ") && tries < 1440 {
                 c.execute("update pp_job set attempts=attempts+1, error=$2, run_at=now() + interval '1 minute' where id=$1", &[&id, &format!("{e:#}")])?;
+            } else if patient(kind, &e) && tries < 80 {
+                // A mail server can be away for a weekend: hourly, for about three days
+                c.execute("update pp_job set attempts=attempts+1, error=$2, run_at=now() + make_interval(secs => $3) where id=$1", &[&id, &format!("{e:#}"), &(10f64 * 3f64.powi(tries)).min(3600.0)])?;
             } else if tries >= 4 { c.execute("update pp_job set attempts=attempts+1, error=$2, run_at='infinity' where id=$1", &[&id, &format!("{e:#}")])?; }
             else { c.execute("update pp_job set attempts=attempts+1, error=$2, run_at=now() + make_interval(secs => $3) where id=$1", &[&id, &format!("{e:#}"), &(10f64 * 3f64.powi(tries))])?; }
         }
     }
     Ok(())
+}
+/// Sign-in and encryption answers. They are about this server's settings, not about the message.
+#[cfg(not(target_arch = "wasm32"))]
+fn sign_in(e: &lettre::transport::smtp::Error) -> bool { e.status().is_some_and(|c| matches!(u16::from(c), 530 | 534 | 535 | 538)) }
+/// Mail the server didn't take yet, but may take later.
+#[cfg(not(target_arch = "wasm32"))]
+fn patient(kind: &str, e: &anyhow::Error) -> bool {
+    kind.starts_with("email") && e.downcast_ref::<lettre::transport::smtp::Error>().is_some_and(|e| !e.is_permanent() || sign_in(e))
+}
+#[cfg(target_arch = "wasm32")]
+fn patient(_: &str, _: &anyhow::Error) -> bool { false }
+
+/// Who didn't get a message: those the server refused, with its answer, and those to try again later.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default, Debug, PartialEq)]
+struct Undelivered { refused: Vec<String>, later: Vec<String> }
+/// Sends to everyone together. If the server won't have that because of an address, each person gets it on their own.
+/// `send` says whether an error came from the server's answer to this message, and whether that is final.
+#[cfg(not(target_arch = "wasm32"))]
+fn deliver(m: &lettre::Message, only: &[String], send: &dyn Fn(&lettre::address::Envelope, &[u8]) -> std::result::Result<(), (Option<bool>, anyhow::Error)>) -> Result<Undelivered> {
+    use lettre::address::Envelope;
+    let to: Vec<_> = m.envelope().to().iter().filter(|a| only.is_empty() || only.iter().any(|o| *o == a.to_string())).cloned().collect();
+    let (from, bytes) = (m.envelope().from().cloned(), m.formatted());
+    let mut left = Undelivered::default();
+    let mut last = match send(&Envelope::new(from.clone(), to.clone())?, &bytes) {
+        Ok(()) => return Ok(left),
+        Err((Some(_), e)) if to.len() > 1 => e,
+        Err((_, e)) => return Err(e),
+    };
+    for (i, a) in to.iter().enumerate() {
+        match send(&Envelope::new(from.clone(), vec![a.clone()])?, &bytes) {
+            Ok(()) => {}
+            Err((Some(true), e)) => { left.refused.push(format!("{a} ({e})")); last = e }
+            Err((Some(false), e)) => { left.later.push(a.to_string()); last = e }
+            // The server is gone. Whoever is left waits for it
+            Err((None, e)) => { left.later.extend(to[i..].iter().map(|a| a.to_string())); last = e; break }
+        }
+    }
+    // Nobody has it, so the whole message can simply be tried again
+    if left.refused.len() + left.later.len() == to.len() { return Err(last) }
+    Ok(left)
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn email_message(from: &str, recipients: [&str; 4], subject: &str, body: &str, html: bool, files: Vec<(String, Vec<u8>)>) -> Result<lettre::Message> {
@@ -488,6 +575,29 @@ fn blind_copy_only_in_envelope() {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
+fn one_bad_address_doesnt_stop_the_others() {
+    let m = email_message("me@example.org", ["one@example.org, gone@example.org, full@example.org", "", "two@example.org", ""], "Notice", "Hello", false, vec![]).unwrap();
+    let got = std::cell::RefCell::new(vec![]);
+    let send = |e: &lettre::address::Envelope, _: &[u8]| {
+        for a in e.to() { match a.to_string().split('@').next().unwrap() {
+            "gone" => return Err((Some(true), anyhow::anyhow!("550"))), "full" => return Err((Some(false), anyhow::anyhow!("452"))), _ => {}
+        } }
+        got.borrow_mut().extend(e.to().iter().map(|a| a.to_string())); Ok(())
+    };
+    let left = deliver(&m, &[], &send).unwrap();
+    assert_eq!(*got.borrow(), ["one@example.org", "two@example.org"]);
+    assert_eq!(left, Undelivered { refused: vec!["gone@example.org (550)".into()], later: vec!["full@example.org".into()] });
+    // Later, only the one that is left gets another try
+    assert_eq!(deliver(&m, &left.later, &send).unwrap_err().to_string(), "452");
+    assert_eq!(got.borrow().len(), 2);
+    // A server that is away doesn't get one call for each person
+    let calls = std::cell::Cell::new(0);
+    assert!(deliver(&m, &[], &|_, _| { calls.set(calls.get() + 1); Err((None, anyhow::anyhow!("no route"))) }).is_err());
+    assert_eq!(calls.get(), 1);
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
 fn attachment_message() {
     let mut fields = ["one@example.org","","hidden@example.org","reply@example.org"];
     let m = email_message("me@example.org",fields,"Notice","Hello",true,vec![("a.txt".into(),vec![0,255]),("b\r\n.txt".into(),vec![42])]).unwrap();
@@ -508,14 +618,18 @@ fn attachment_message() {
 }
 
 /// Job kinds run_job knows. An older node may have counted them as unknown during an upgrade.
-pub const JOB_KINDS: &[&str] = &["message", "timer", "recalc", "escalation", "email", "email-full"];
+pub const JOB_KINDS: &[&str] = &["message", "message-late", "timer", "recalc", "escalation", "email", "email-full"];
+/// Whoever started a process, to carry it on. An account that is gone or inactive keeps its name but has no groups or role.
+fn initiator(c: &mut Conn, name: String) -> Result<User> {
+    Ok(crate::auth::load(c, &name)?.unwrap_or(User { username: name.clone(), name, role: "user".into(), must_change: false, locale: String::new(), zone: "GMT".into(), zone_override: String::new(), groups: Default::default() }))
+}
 fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
     match kind {
         "message" => {
             let id = p["process"].as_i64().context("Missing process")?;
             let token = p["token"].as_i64().context("Missing message listener")?;
             let Some(row) = c.query_opt("select initiator from pp_process where id=$1", &[&id])? else { return Ok(()) };
-            let user = crate::auth::load(c, row.get(0))?.context("The process initiator is inactive")?;
+            let user = initiator(c, row.get(0))?;
             let h = PHost::new(app, app.pool.get()?, user)?;
             h.begin()?;
             lock_tree(&h, id)?;
@@ -529,11 +643,19 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
             }
             h.commit()
         }
+        "message-late" => {
+            let Some(user) = crate::auth::load(c, p["sender"].as_str().unwrap_or(""))? else { return Ok(()) };
+            let h = PHost::new(app, app.pool.get()?, user)?;
+            let model = p["model"].as_str().context("Missing receiving model")?;
+            if h.current.get(model).is_none() { return Ok(()) }
+            h.begin()?;
+            match_message(&h, model, p["key"].as_str().unwrap_or(""), &Value::from_json(&p["body"]), p["sent"].as_str())?;
+            h.commit()
+        }
         "timer" => {
             let id = p["process"].as_i64().context("bad job")?;
             let Some(r) = c.query_opt("select initiator from pp_process where id=$1", &[&id])? else { return Ok(()) };
-            let name: String = r.get(0);
-            let user = crate::auth::load(c, &name)?.unwrap_or(User { username: name.clone(), name, role: "user".into(), must_change: false, locale: String::new(), zone: "GMT".into(), zone_override: String::new(), groups: Default::default() });
+            let user = initiator(c, r.get(0))?;
             // The process runs on its own connection; this one keeps the job locked
             let h = PHost::new(app, app.pool.get()?, user)?;
             h.begin()?;
@@ -559,8 +681,7 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
         "escalation" => {
             let id = p["process"].as_i64().context("bad job")?;
             let Some(r) = c.query_opt("select initiator from pp_process where id=$1", &[&id])? else { return Ok(()) };
-            let name: String = r.get(0);
-            let user = crate::auth::load(c, &name)?.unwrap_or(User { username: name.clone(), name, role: "user".into(), must_change: false, locale: String::new(), zone: "GMT".into(), zone_override: String::new(), groups: Default::default() });
+            let user = initiator(c, r.get(0))?;
             let h = PHost::new(app, app.pool.get()?, user)?;
             h.begin()?;
             let (t, i) = (p["token"].as_i64().unwrap_or(-1), p["index"].as_u64().unwrap_or(0) as usize);
@@ -578,7 +699,20 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
                 let message = email_message(app.cfg.get("smtp.from"), [r.get(0),r.get(4),r.get(5),r.get(6)], r.get(1), r.get(2), r.get(3),files)?;
                 let mut t = SmtpTransport::starttls_relay(app.cfg.get("smtp.host"))?.port(app.cfg.int("smtp.port") as u16).timeout(Some(std::time::Duration::from_secs(30)));
                 if !app.cfg.get("smtp.user").is_empty() { t = t.credentials(Credentials::new(app.cfg.get("smtp.user").into(), app.cfg.get("smtp.password").into())) }
-                t.build().send(&message)?;
+                let server = t.build();
+                let only: Vec<String> = p["only"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(Into::into)).collect();
+                let left = deliver(&message, &only, &|envelope, bytes| server.send_raw(envelope, bytes).map(|_| ()).map_err(|e| {
+                    let answer = (e.status().is_some() && !sign_in(&e)).then(|| e.is_permanent());
+                    (answer, e.into())
+                }))?;
+                if !left.refused.is_empty() {
+                    app.log.warn(&format!("email {id}: refused for {}", left.refused.join(", ")));
+                    c.execute("update pp_outbox set error=concat_ws(', ', error, $2::text) where id=$1", &[&id, &format!("Refused: {}", left.refused.join(", "))])?;
+                }
+                if !left.later.is_empty() {
+                    c.execute("insert into pp_job(kind,payload,run_at) values('email-full',$1,now()+interval '10 minutes')", &[&serde_json::json!({"id":id,"only":left.later})])?;
+                    return Ok(())
+                }
                 c.execute("update pp_outbox set status='sent' where id=$1", &[&id])?;
                 c.execute("delete from pp_mail_attachment where mail=$1", &[&id])?;
             }

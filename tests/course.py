@@ -472,6 +472,10 @@ def course(browser, requests, url, guide, target, industry):
         )
         if import_now:
             button(box, "Import").click()
+            try:
+                box.locator("p strong").first.wait_for(timeout=60000)
+            except Exception:
+                raise AssertionError("The import didn't finish: " + dest.locator("body").inner_text()[-1500:])
             expect(box.locator("p strong").first).to_have_text(
                 re.compile(r"^[1-9]\d* imported, \d+ unchanged, 0 failed")
             )

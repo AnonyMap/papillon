@@ -1,4 +1,4 @@
-use super::{cancel, fields, lock_tree, model, resume, with_types};
+use super::{cancel_tree, fields, lock_tree, model, resume, with_types};
 use crate::host::PHost;
 use anyhow::{bail, Context, Result};
 use papillon_expr::{value::Fields, Value};
@@ -192,7 +192,7 @@ pub fn repair(h: &PHost, id: i64, j: &J) -> Result<()> {
                     if !can_repair(h, child.get(1)) {
                         bail!("Ask an administrator of the waiting subprocess to repair it")
                     }
-                    cancel(h, child.get(0))?;
+                    cancel_tree(h, child.get(0))?;
                 }
             }
             e.repair(s, t, action, j["path"].as_i64())?;

@@ -2085,6 +2085,21 @@ def main():
     objs = {o["name"]: o for o in pr("GET", "/suite/api/studio/objects")[1]}; lim = objs["EQ_APPROVAL_LIMIT"]["uuid"]
     c, r = pr.form(f"{DEP}/deployments", {**meta, "customizationFileName": "c.properties"}, pk_zip + [("c.properties", f"content.{lim}.VALUE=900\n".encode())]); d = wait_for(pr, "deployments", r["uuid"]); eq("import with a customization file", d["status"], "COMPLETED")
     c, o = pr("GET", f"/suite/api/studio/objects/{lim}"); check("it changed the constant", "900" in json.dumps(o["data"]["value"]), o["data"])
+    def send_package(ids, name="Again", custom=None):
+        c, z, _ = adm.raw("GET", "/suite/api/studio/export?ids=" + ids); assert c == 200, z[:200]
+        files = [("p.zip", z)] + ([("c.properties", custom.encode())] if custom else [])
+        c, r = pr.form(f"{DEP}/deployments", {"name": name, "packageFileName": "p.zip", **({"customizationFileName": "c.properties"} if custom else {})}, files)
+        if c != 200: return {"status": "FAILED", "log": r}
+        return {**wait_for(pr, "deployments", r["uuid"]), "log": pr("GET", f"{DEP}/deployments/{r['uuid']}/log")[1]}
+    there = lambda uid: pr("GET", f"/suite/api/studio/objects/{uid}")[1]
+    c, r = adm("POST", "/suite/api/studio/objects", {"kind": "rule", "name": "PRO_Twice", "app": app, "expression": "1"}); assert c == 200, r
+    twice = r["uuid"]; eq("a first promotion", send_package(twice)["status"], "COMPLETED")
+    o = adm("GET", f"/suite/api/studio/objects/{twice}")[1]
+    c, r = adm("PUT", f"/suite/api/studio/objects/{twice}", {"version": o["version"], "expression": "2"}); assert c == 200, r
+    eq("a second promotion of an edited object", (send_package(twice)["status"], sql_one_prod(f"select xml like '%>2<%' or data::text like '%\"2\"%' from pp_object where uuid='{twice}'")), ("COMPLETED", "t"))
+    d = send_package(lim); check("a value set for this environment survives an import without a customization file", d["status"] == "COMPLETED" and "900" in json.dumps(there(lim)["data"]["value"]), (d, there(lim)["data"]))
+    d = send_package(twice, custom=f"content.{lim}.VALUE=5\n"); check("a customization line for nothing in the package is a warning", d["status"] == "COMPLETED" and lim in d["log"], d)
+    check("and changes nothing", "900" in json.dumps(there(lim)["data"]["value"]))
 
     section("Deployment review")
     prod.cli("user", "add", "rev", "--role", "admin", "--password-stdin", stdin="second console pw 2\n")
@@ -3306,7 +3321,10 @@ def main():
         check("overdue start runs once",until(lambda: psql(f"select count(*) from pp_process where model='{uuid}'","prod").stdout.splitlines()[2].strip()=="1"))
         m["alerts"] = [dict(kind="user",value="ben")]
         m["nodes"][0]["schedule"].update(at="2090-01-02T09:30",repeat="hours",every=3,calendar="Default")
-        publish(m)
+        publish(m); v_ = read()["version"]
+        for back in (v_-1, v_):
+            c, r = adm("POST", f"{S}objects/{uuid}/restore", {"version": back}); assert c==200, r
+            if back != v_: time.sleep(1); eq("restoring an old version doesn't run its past one-time start again",count(),"1")
         due = f"kind='start' and payload->>'model'='{uuid}'"
         code, package, _ = adm.raw("GET", S+"export?ids="+uuid)
         assert code==200, package[:200]
@@ -4147,6 +4165,62 @@ def main():
     states = sql_one(f"select p.status,c.status,t.status from pp_process p join pp_process c on c.parent=p.id join pp_task t on t.process=c.id where c.id={child_id}")
     check("cancel and child completion have one winner", (submitted,cancelled,states) in [
         (200,400,"completed|completed|completed"), (409,200,"cancelled|cancelled|cancelled")],(submitted,cancelled,states))
+    started(parent18,{})
+    parent_id, child_id = pid18(parent18), pid18(child18)
+    eq("cancel only the child",cancel18(child_id),200)
+    eq("its parent stops with an error instead of waiting for ever",sql_one(f"select status,state->'tokens'->0->>'state',state->'tokens'->0->>'message' from pp_process where id={parent_id}"),"paused|error|The subprocess A18 Child was cancelled")
+    eq("and can start it again",adm("POST",f"/suite/api/admin/processes/{parent_id}/retry",{})[0],200)
+    check("with a new child",pid18(child18)!=child_id and sql_one(f"select status from pp_process where id={parent_id}")=="active")
+    cancel18(parent_id)
+    section("Waits that end")
+    def sub18(**k): return dict(sub=dict(model=child18,asynchronous=False,inputs=[],outputs=[]),**k)
+    soon = [dict(amounts=[["minutes","0.03"]],to=3,absolute="")]
+    limited = model("A18 Limited",[("how","Text")],[start18,step(1,"internal.38","Child",[2],**sub18(exceptions=soon)),end18,
+        step(3,"internal.16","Too late",[2],outputs=[dict(target="how",expr='"late"')])])
+    started(limited,{}); late = pid18(child18)
+    check("a subprocess that takes too long follows the exception flow",until(lambda:sql_one(f"select status,pvs->>'how' from pp_process where id={pid18(limited)}")=="completed|late"))
+    eq("and is cancelled with its task",sql_one(f"select p.status,t.status from pp_process p join pp_task t on t.process=p.id where p.id={late}"),"cancelled|cancelled")
+    unheard = model("A18 Unheard",[("how","Text")],[start18,step(1,"papillon.receive-message","Listen",[2],params=[P_("Correlation",'"never"')],exceptions=soon),end18,
+        step(3,"internal.16","Too late",[2],outputs=[dict(target="how",expr='"late"')])])
+    started(unheard,{})
+    check("so does a message that never comes",until(lambda:sql_one(f"select status,pvs->>'how' from pp_process where id={pid18(unheard)}")=="completed|late"))
+    stops = model("A18 Terminate",[],[step(0,"core.0","Start",[1,2]),step(1,"internal.38","Child",[3],**sub18()),
+        step(2,"core.7","Soon",[3],timers=[dict(amounts=[["minutes","0.03"]],to=None,absolute="")]),step(3,"core.1","End",[],terminate=True)])
+    started(stops,{}); left = pid18(child18)
+    check("a terminating end closes the subprocess too",until(lambda:sql_one(f"select p.status||c.status||t.status from pp_process p join pp_process c on c.parent=p.id join pp_task t on t.process=c.id where c.id={left}")=="completedcancelledcancelled"))
+    for how in ("Start Process","subprocess"):
+        itself = model("A18 Itself "+how[0],[],[start18,end18]); at = S+"objects/"+itself; o = adm("GET",at)[1]
+        again = step(1,"internal.38","Again",[2],sub=dict(model=itself,asynchronous=True,inputs=[],outputs=[])) if how=="subprocess" else step(1,"start-process-2","Again",[2],params=[P_("ProcessModel",json.dumps(itself))])
+        o["model"]["nodes"] = [start18,again,end18]
+        c, r = adm("PUT",at,dict(version=o["version"],model=o["model"])); assert c==200,r
+        started(itself,{})
+        eq("a process that starts itself stops: "+how,sql_one(f"select count(*),count(*) filter(where status='paused'),max(state->'tokens'->0->>'message') ~ 'starting itself' from pp_process where model='{itself}'"),"50|1|t")
+    asker, answerer = (model("MSG "+n,[("answer","Text")],[start18,end18]) for n in ("Ask","Answer"))
+    def rework(uid, nodes):
+        o = adm("GET",S+"objects/"+uid)[1]; o["model"]["nodes"] = nodes
+        c, r = adm("PUT",S+"objects/"+uid,dict(version=o["version"],model=o["model"])); assert c==200,r
+    def send18(i, to, key, next_): return step(i,"papillon.send-message","Send",next_,params=[P_("ProcessModel",json.dumps(to)),P_("Correlation",json.dumps(key)),P_("Body",'"hello"')])
+    hear = dict(params=[P_("Correlation",'"reply"')],outputs=[dict(target="answer",expr="ac!Body")])
+    rework(answerer,[step(0,"core.0","Start",[1],messageStart=True,messageFilter='ac!Correlation="question"'),send18(1,asker,"reply",[2]),end18])
+    rework(asker,[start18,send18(1,answerer,"question",[3]),end18,step(3,"papillon.receive-message","Hear",[2],**hear)])
+    started(asker,{})
+    check("an answer sent before the asker listens still arrives",until(lambda:sql_one(f"select status,pvs->>'answer' from pp_process where id={pid18(asker)}")=="completed|hello"))
+    both = model("MSG Both",[("answer","Text")],[start18,end18])
+    rework(both,[step(0,"core.0","Start",[3,1]),send18(1,both,"reply",[2]),end18,step(3,"papillon.receive-message","Hear",[2],**hear)])
+    started(both,{})
+    check("a message sent in the run that began the wait arrives",until(lambda:sql_one(f"select status,pvs->>'answer' from pp_process where id={pid18(both)}")=="completed|hello"))
+    left = listen("LEFT"); assert sql(f"update pp_process set initiator='nobody-now' where id=(select max(id) from pp_process where model='{receiver}')")
+    assert adm("POST",S+"test",{"expression":"1"})[0]==200
+    assert adm.raw("POST","/suite/webapi/msg-reply",b"x")[0]==200
+    to_left = model("MSG To left",[],[start18,send18(1,receiver,"LEFT",[2]),end18]); started(to_left,{})
+    check("a message reaches a process whose starter has left",until(lambda:left()["status"]=="completed"))
+    section("Held email")
+    assert sql("insert into pp_outbox(recipients,subject,body,status) values ('someone@example.org','Kept','x','held')")
+    c, r = adm("POST","/suite/api/admin/outbox/send",{}); check("held mail needs a mail server first",c==409 and "smtp.host" in str(r),r)
+    eq("only administrators send held mail",ben("POST","/suite/api/admin/outbox/send",{})[0],403)
+    assert sql("insert into pp_job(kind,payload,run_at,attempts,error) values ('timer','{\"process\":0}','infinity',5,'gone')")
+    check("run every job that gave up",adm("POST","/suite/api/admin/jobs/retry",{})[1].get("retried",0)>=1)
+    check("and they run",until(lambda:sql_one("select count(*) from pp_job where run_at='infinity'")=="0"))
     repeated18 = model("A18 Parallel",[],[start18,step(1,"internal.17","A18 Vote",[2],
         form=dict(expression='a!formLayout(label:"Vote for " & tp!instanceItem,buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',interface=None,inputs=[]),
         multi=dict(kind=2,expr='a!groupMembers(getgroupbyname("EQ Approvers"))'),assignees=[dict(kind="expression",value="tp!instanceItem")]),end18])
@@ -5002,8 +5076,8 @@ def main():
     for m in adm("GET",S+"objects")[1]:
         if m["name"].startswith("CRW "): adm("DELETE",f"{S}objects/{m['uuid']}?force=1")
     empty_crew = model("CRW Remove",[("which","Text")],[step(0,"core.0","Start",[1]),step(1,"a!deleteGroup","Remove",[2],params=[P_("group","togroup(pv!which)")]),step(2,"core.1","End",[])])
-    gone = started(empty_crew,{"which":crew}); check("deleting an unused group runs",gone["status"]=="completed",(gone,sql_one(f"select string_agg(kind||' '||name,', ') from pp_object where not deleted and position('{crew}' in xml)>0")))
-    eq("an unused group is deleted",(started(empty_crew,{"which":crew})["status"],sql_one(f"select deleted::text from pp_object where uuid='{crew}'")),("completed","true"))
+    gone = started(empty_crew,{"which":{"expr":f'"{crew}"'}}); check("deleting an unused group runs",gone["status"]=="completed",(gone,sql_one(f"select string_agg(kind||' '||name,', ') from pp_object where not deleted and position('{crew}' in xml)>0")))
+    eq("an unused group is deleted",sql_one(f"select deleted::text from pp_object where uuid='{crew}'"),"true")
     csvdoc = dee.upload("own.csv",b"id,label\n7,denied\n")
     denied = dee_model("PLG Restricted import",[step(0,"core.0","Start",[1]),step(1,"Import CSV to DB","Import",[2],params=[P_("Document",f'todocument("{csvdoc}")'),P_("TableName",'"unmapped_rows"')]),step(2,"core.1","End",[])])
     eq("designer cannot import by physical table name",adm("GET",f"{S}process/{denied}")[1]["status"],"paused")
@@ -5151,8 +5225,10 @@ def main():
         x.send("Save"); return find(x.ui, labelled("Out"))["value"]
     car_data = lambda id, seats: f'a!entityData(entity:cons!FLT_DSE_cars,data:a!map(id:{id},seats:{seats}))'
     eq("write to several entities at once", (str(many(car_data(1, 6) + "," + car_data(1, 7))), sql_one("select seats from appdata.flt_car where id=1")), ("7", "7"))
-    check("one bad value leaves all of them", "no: " in str(many(car_data(1, 8) + ',a!entityData(entity:cons!FLT_DSE_cars,data:a!map(id:1,seats:99999999999))'))
-          and sql_one("select seats from appdata.flt_car where id=1") == "7")
+    assert sql("alter table appdata.flt_car add constraint few_seats check (seats<50)")
+    refused = many(car_data(1, 8) + "," + car_data(1, 60))
+    check("one bad value leaves all of them", "no: " in str(refused) and sql_one("select seats from appdata.flt_car where id=1") == "7", refused)
+    assert sql("alter table appdata.flt_car drop constraint few_seats")
     assert sql("update appdata.flt_car set seats=5 where id=1")
     eq("two data stores can't share a name", dee("POST", S + "objects", {"kind": "dataStore", "name": "FLT DS", "app": mine["uuid"]})[0], 400)
 
@@ -7076,6 +7152,7 @@ if __name__ == "__main__":
         def psql(q, database="dev"):
             return sp.run([ENGINE, "exec", name, "psql", "-v", "VERBOSITY=verbose", "-h", "127.0.0.1", "-U", "papillon", "-d", database, "-c", q], capture_output=True, text=True)
         sql = lambda q: psql(q).returncode == 0
+        sql_one_prod = lambda q: sp.run([ENGINE, "exec", name, "psql", "-h", "127.0.0.1", "-U", "papillon", "-d", "prod", "-tAc", q], capture_output=True, text=True).stdout.strip()
         sql_one = lambda q: sp.run([ENGINE, "exec", name, "psql", "-h", "127.0.0.1", "-U", "papillon", "-d", "dev", "-tAc", q], env={**os.environ, "PGPASSWORD": "test"}, capture_output=True, text=True).stdout.strip()
         if not until(lambda: sql("select 1"), 60): sys.exit("The test database didn't start")
         sql("create database prod")
