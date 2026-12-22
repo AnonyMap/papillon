@@ -584,6 +584,60 @@ def exercise_starter(a, b, sql, sql_one, designer):
     check("repeat install refused", again.returncode and "already exists" in again.stderr and not again.stdout)
     eq("do not reset learner data", sql_one("select notes from appdata.kc_cycle where id=1"), "Student edit")
 
+def exercise_grid_parameters(adm, sql):
+    section("Grid selections, tabs and record measures")
+    def preview(expression):
+        x = Screen(adm, kind="preview", expression=expression)
+        assert x.status == 200, x.r
+        return x
+    x = preview("""a!localVariables(local!rows:{},local!tab:1,{
+      a!gridLayout(label:"Edit",selectable:true,selectionRequired:true,selectionValue:local!rows,
+        selectionSaveInto:local!rows,rows:{a!gridRowLayout(id:3,selectionDisabled:true),a!gridRowLayout(id:5)}),
+      a!gridField(label:"List",data:{1},columns:a!gridColumn(value:fv!row),selectable:true,
+        selectionRequired:true,selectionRequiredMessage:"Pick a batch",selectionValue:local!rows),
+      a!tabLayout(tabs:{a!tabItem(label:"A"),a!tabItem(label:"B"),a!tabItem(label:"C",showWhen:false)},
+        selectedTab:local!tab,selectedTabSaveInto:a!save(local!tab,save!value)),
+      a!buttonWidget(label:"Check",validate:true)})""")
+    eq("both grids require a selection", [p["message"] for p in x.send("Check")[1]["problems"]],
+       ["Select at least one row", "Pick a batch"])
+    eq("forged disabled row", x.send("Edit", [3])[0], 400)
+    eq("forged unknown row", x.send("Edit", [7])[0], 400)
+    eq("save a permitted row", x.send("Edit", [5])[0], 200)
+    eq("selection clears both errors", x.send("Check")[1].get("problems"), None)
+    tab = lambda v: v.get("#t") == "tabLayout"
+    eq("hidden tab cannot be saved", x.send(tab, 3)[0], 400)
+    eq("save visible tab index", x.send(tab, 2)[0], 200)
+    eq("tab and selection persist", (find(x.ui, tab)["selectedTab"], find(x.ui, labelled("Edit"))["selectionValue"]), (2, [5]))
+
+    studio = "/suite/api/studio/objects"
+    fields = [dict(name="id",type="Integer",key=True),dict(name="memo",type="Text"),dict(name="other",type="Text"),dict(name="day",type="Date")]
+    c, o = adm("POST", studio, dict(kind="recordType",name="XPA Batch",table="xpa_batch",fields=fields))
+    assert c == 200, o
+    assert sql("""insert into appdata.xpa_batch values
+        (1,'red','green','2025-12-31'),(2,'blue','red','2026-02-01'),(3,'Red','blue','2026-02-28')""")
+    x = preview("""a!gridField(data:'recordType!XPA Batch',showSearchBox:true,searchFields:{'recordType!XPA Batch.fields.memo'},
+      initialSorts:a!sortInfo('recordType!XPA Batch.fields.id',true),showExportButton:true,pageSize:1,
+      columns:{a!gridColumn(label:"Memo",value:fv!row['recordType!XPA Batch.fields.memo'],exportWhen:false),
+               a!gridColumn(label:"ID",showWhen:false,exportWhen:true,value:fv!row['recordType!XPA Batch.fields.id'])})""")
+    c, r = adm("POST", "/suite/api/event", dict(screen=x.r["screen"],revision=0,id=x.ui["#id"],grid=dict(search="REd")))
+    assert c == 200, r
+    eq("search one field before paging", (r["ui"]["totalCount"], [col["label"] for col in r["ui"]["columns"]]), (2, ["Memo"]))
+    url = "/suite/api/grids/export?screen="+enc(x.r["screen"])+"&id="+enc(x.ui["#id"])
+    eq("export only the requested column for matching rows", adm.raw("GET",url)[1].decode("utf-8-sig"), '"ID"\r\n"1"\r\n"3"\r\n')
+    chart = preview("""a!lineChartField(data:'recordType!XPA Batch',config:a!lineChartConfig(
+      primaryGrouping:a!grouping(field:'recordType!XPA Batch.fields.day',interval:"MONTH_SHORT_TEXT",alias:"period"),
+      link:a!dynamicLink(value:fv!selection.period),showIntervalsWithNoData:true))""").ui
+    eq("empty month stays aligned with measures", (chart["categories"], chart["series"][0]["data"]),
+       (["Dec 2025","Jan 2026","Feb 2026"], [1,None,2]))
+    eq("no link on a missing point", [v and v["value"] for v in chart["series"][0]["links"]], ["2025-12",None,"2026-02"])
+    kpi = preview("""a!kpiField(data:'recordType!XPA Batch',
+      primaryMeasure:a!measure("SUM",'recordType!XPA Batch.fields.id',formatValue:fv!value & " units"),
+      secondaryMeasure:a!measure("COUNT",'recordType!XPA Batch.fields.id'),trend:"DIFFERENCE",
+      secondaryText:fv!secondaryMeasure & " before")""").ui
+    eq("trend uses unformatted measures", (kpi["primaryDisplay"], kpi["secondaryText"], kpi["trendValue"]), ("6 units","3 before",{"$dec":3}))
+    link = preview("""a!recordLink(recordType:'recordType!XPA Batch',identifier:2,targetLocation:"TEMPO")""").ui
+    eq("record link uses the records area", link["targetPath"], "/suite/records/"+o["uuid"]+"/2")
+
 def exercise_grid_permissions(adm, designer, sql):
     section("Permissions change after a manual grid opens")
     studio="/suite/api/studio/objects"
@@ -6604,6 +6658,7 @@ def main():
     exercise_insights(Client(a,key=dk),Client(a,"dee",passwords["dee"]),Client(a,"ben",passwords["ben"]),b,sql,sql_one)
     sql_one("with d as (delete from pp_audit where username in ('admin','dee') and action='ai skill' returning 1) select count(*) from d")
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
+    exercise_grid_parameters(Client(a,key=dk), sql)
     exercise_grid_permissions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_grid_downloads(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql_one)
     exercise_archive_pages(Client(a, key=dk), Client(a,"dee",passwords["dee"]), sql)

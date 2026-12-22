@@ -106,6 +106,80 @@ def event_history(g, url):
     expect(g.locator(".event-history")).to_contain_text("Approved → Reopened")
 
 
+def parameter_preview(g):
+    ui = preview(g, """a!localVariables(local!tab:"b",local!rows:{},local!picked:{},local!radio,local!on:false, {
+      a!gridField(data:{1,2},rowHeader:1,shadeAlternateRows:true,
+        columns:a!gridColumn(label:"Code",value:fv!row,helpTooltip:"Row code")),
+      a!gridLayout(selectable:true,selectionValue:local!rows,selectionSaveInto:local!rows,
+        rowHeader:1,rows:{a!gridRowLayout(id:7,contents:{"Red"},selectionDisabled:true),
+          a!gridRowLayout(id:9,contents:{"Blue"})}),
+      a!tabLayout(selectedTab:local!tab,selectedTabSaveInto:local!tab,tabs:{
+        a!tabItem(label:"A",id:"a",contents:{"Alpha"}),a!tabItem(label:"B",id:"b",contents:{"Beta"})}),
+      a!checkboxField(choiceStyle:"CARDS",choiceLabels:{"Pick"},choiceValues:{1},value:local!picked,saveInto:local!picked),
+      a!radioButtonField(choiceStyle:"CARDS",choicePosition:"START",choiceLabels:{"West"},choiceValues:{1},value:local!radio,saveInto:local!radio),
+      a!toggleField(choicePosition:"END",choiceLabel:"Toggle",value:local!on,saveInto:local!on)
+    })""")
+    expect(ui.get_by_role("rowheader")).to_have_count(4)
+    expect(ui.locator(".shaded:not(.edit) tbody tr")).to_have_count(2)
+    expect(ui.locator(".edit.shaded")).to_have_count(1)
+    ui.get_by_role("button", name="Help").focus()
+    expect(ui.get_by_role("tooltip")).to_have_text("Row code")
+    expect(ui.locator(".edit input").first).to_be_disabled()
+    ui.locator(".edit input").last.check()
+    expect(ui.get_by_role("tabpanel")).to_have_text("Beta")
+    ui.get_by_role("tab", name="B").press("ArrowLeft")
+    expect(ui.get_by_role("tabpanel")).to_have_text("Alpha")
+    expect(ui.locator(".edit input").last).to_be_checked()
+    expect(ui.get_by_role("tab", name="A")).to_be_focused()
+    expect(ui.locator(".choice-cards label").first).to_have_css("flex-direction", "row-reverse")
+    expect(ui.locator(".choice-cards label").last).to_have_css("flex-direction", "row")
+    expect(ui.locator("label.one.choice-end")).to_have_css("flex-direction", "row-reverse")
+    for label in ("Pick", "West", "Toggle"):
+        ui.get_by_label(label, exact=True).check()
+    ui.get_by_role("tab", name="B").click()
+    expect(ui.get_by_role("tabpanel")).to_have_text("Beta")
+    for label in ("Pick", "West", "Toggle"):
+        expect(ui.get_by_label(label, exact=True)).to_be_checked()
+    ui = preview(g, """{
+      a!columnChartField(categories:{"A"},stacking:"PERCENT_TO_TOTAL",series:{
+        a!chartSeries(label:"Low",data:{1}),a!chartSeries(label:"High",data:{3})}),
+      a!barChartField(stacking:"NORMAL",series:{a!chartSeries(data:{2}),a!chartSeries(data:{3})}),
+      a!lineChartField(series:a!chartSeries(data:{1,null,3}),connectNulls:false),
+      a!areaChartField(series:a!chartSeries(data:{1,null,3}),connectNulls:true,yAxisStyle:"NONE"),
+      a!pieChartField(series:a!chartSeries(label:"Slice",data:2),seriesLabelStyle:"LEGEND"),
+      a!kpiField(primaryMeasure:15,secondaryMeasure:12,trend:"PERCENTAGE",trendColor:"REVERSE",icon:"star",iconStyle:"STAMP")
+    }""")
+    a, b = ui.locator("svg.column rect").evaluate_all("rs => rs.map(r => r.getBBox()).map(b => [b.x,b.y,b.height])")
+    assert a[0] == b[0] and abs(b[2] - 3*a[2]) < .01 and abs(b[1]+b[2]-a[1]) < .01
+    a, b = ui.locator("svg.bar rect").evaluate_all("rs => rs.map(r => [r.getBBox().x,r.getBBox().width])")
+    assert abs(a[0]+a[1]-b[0]) < .01
+    expect(ui.locator("svg.line polyline")).to_have_count(0)
+    expect(ui.locator("svg.area polyline")).to_have_count(1)
+    expect(ui.locator("svg.area circle")).to_have_count(2)
+    expect(ui.locator("svg.area .axis")).to_have_count(0)
+    expect(ui.locator("svg.pie + figcaption")).to_contain_text("Slice")
+    expect(ui.locator(".kpi-change")).to_have_text("25%")
+    expect(ui.locator(".kpi-stamp")).to_have_count(1)
+    ui = preview(g, """{
+      a!areaChartField(categories:{"X","Y"},xAxisStyle:"NONE",allowDecimalAxisLabels:true,yAxisStyle:"MINIMAL",
+        series:{a!chartSeries(data:{0.1,0.2}),a!chartSeries(data:{0.2,0.1})}),
+      a!pieChartField(series:a!chartSeries(label:"Only",data:4),seriesLabelStyle:"ON_CHART"),
+      a!pieChartField(series:a!chartSeries(label:"Hidden",data:4),seriesLabelStyle:"NONE"),
+      a!kpiField(primaryMeasure:2,secondaryMeasure:5,trend:"DIFFERENCE",trendIcon:"NONE",trendFormat:"DECIMAL",
+        template:"STACKED",primaryText:"Items",primaryTextStyle:"STRONG",primaryTextColor:"#112233")
+    }""")
+    expect(ui.locator("svg.area .axis")).to_have_count(1)
+    expect(ui.locator("svg.area text")).to_have_text(["0", "0.1", "0.2", "0.3"])
+    points = ui.locator("svg.area polyline").last.evaluate("p => [...p.points].map(q => q.y)")
+    assert abs(points[0] - points[1]) < .01
+    expect(ui.locator("svg.pie text")).to_have_text("Only")
+    expect(ui.locator("svg.pie + figcaption")).to_have_count(0)
+    expect(ui.locator(".kpi-change")).to_have_text("-3.00")
+    expect(ui.locator(".kpi-change svg")).to_have_count(0)
+    expect(ui.get_by_text("Items", exact=True)).to_have_css("font-weight", "700")
+    expect(ui.get_by_text("Items", exact=True)).to_have_css("color", "rgb(17, 34, 51)")
+
+
 def charts(g, url):
     g.goto(url + "/suite/admin/users")
     change = g.get_by_role("row").filter(has_text="ana").get_by_role("button", name="Change", exact=True)
@@ -122,6 +196,7 @@ def charts(g, url):
         g.get_by_role("button", name="Save", exact=True).click()
     g.goto(url + "/suite/")
     expect(g.get_by_role("heading", name="Home")).to_be_visible()
+    parameter_preview(g)
     direct = preview(g, 'a!orgChartField(value: "dee")')
     expect(direct.locator(".branch-node[aria-current]")).to_contain_text("1 direct report")
     threshold = preview(g, """a!scatterChartField(data:{a!map(x:-3,y:-4),a!map(x:1,y:4)},
