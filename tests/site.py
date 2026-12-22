@@ -66,6 +66,8 @@ with sync_playwright() as p:
     rail.locator('#showcases a[href="suite/portal/rail"]').click()
     ready(rail)
     rail.get_by_role("button", name="Alerts only").click()
+    # The rows have to settle first: a press on a row that is about to move is refused
+    expect(rail.get_by_text("Airport Express")).to_have_count(0)
     rail.get_by_role("button", name="East Ridge").click()
     expect(rail.get_by_text("Track work until noon", exact=False)).to_be_visible()
     rail.close()
