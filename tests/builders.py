@@ -782,7 +782,7 @@ def layout(g, url):
       a!linkField(links: a!submitLink(label: "Use default", validationGroup: "other", value: "Done", saveInto: local!x))})""")
     ui.get_by_role("button", name="Use default").click()
     expect(ui.get_by_label("Unrelated")).to_have_value("Done")
-    ui = preview(g, """a!gridField(data: {1}, columns: a!gridColumn(label: "Test", value: fv!row),
+    ui = preview(g, """a!gridField(data: 'recordType!EQ Request', columns: a!gridColumn(label: "Test", value: fv!row['recordType!EQ Request.fields.title']),
       recordActions: {a!recordActionItem(action: 'recordType!EQ Request.actions.newRequest')})""")
     ui.get_by_role("button", name="New request").click()
     expect(g.get_by_role("dialog").get_by_label("Title")).to_be_visible()
