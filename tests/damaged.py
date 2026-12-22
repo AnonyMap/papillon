@@ -2,7 +2,7 @@
 """Sends damaged requests to every address the server's source names, signed in as an administrator, and expects a
 clear refusal each time: no crash, no "something went wrong", no database error.
 
-Usage: tests/damaged.py [requests, 6000 by default] [seed]. Needs cargo build, and Podman or Docker for a throwaway PostgreSQL."""
+Usage: tests/damaged.py [requests, 10000 by default] [seed]. Needs cargo build, and Podman or Docker for a throwaway PostgreSQL."""
 import http.client, json, os, random, re, shutil, socket, subprocess as sp, sys, tempfile, time, uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "target/debug/papillon"
-COUNT, SEED = int((sys.argv + ["", ""])[1] or 6000), int((sys.argv + ["", ""])[2] or 1)
+COUNT, SEED = int((sys.argv + ["", ""])[1] or 10000), int((sys.argv + ["", ""])[2] or 1)
 ENGINE = os.environ.get("CONTAINER_ENGINE") or shutil.which("podman") or shutil.which("docker")
 SOURCE = {p.name: p.read_text() for p in (ROOT / "crates/server/src").glob("*.rs")}
 # Left alone because they sign the test out, change who may sign in, or reach other machines

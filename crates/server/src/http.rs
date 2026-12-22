@@ -87,6 +87,8 @@ fn failure(app: &App, path: &str, e: anyhow::Error) -> Resp {
         if code == "PP409" {
             return Resp::json(json!({"error":db.message()})).code(409)
         }
+        // Text with a character that PostgreSQL can't hold, U+0000
+        if code == "22021" || code == "22P05" { return Resp::json(json!({"error":"This contains a character that can't be saved. Remove it and try again"})).code(400) }
     }
     if let Some(code) = crate::db::failed(&e) {
         app.log.error(&format!("{path}: {e:#}"));
