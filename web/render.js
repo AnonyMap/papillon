@@ -868,22 +868,18 @@ function grid(v, cx) {
       v.pagingControls === 'ROW_COUNT' && h('button', { type: 'button', class: 'btn small', disabled: from <= 1, onclick: () => op({ start: 1 }) }, 'First'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right')),
       v.pagingControls === 'ROW_COUNT' && h('button', { type: 'button', class: 'btn small', disabled: from + size > total, onclick: () => op({ start: Math.floor((total - 1) / size) * size + 1 }) }, 'Last')));
 }
-// The event API only accepts selection on a gridLayout. Keep view order
-// separate from row identity so edits and selection still target the source.
+// A move shows at once and is saved into rowOrderData, so a form submits the order people see.
 function rowControls(v, cx, rows) {
-  const id = v['#id'], data = list(v.rowOrderData);
-  const signature = JSON.stringify([v.rowOrderField, visibleItems(v.rows).map((r, i) => [
-    r.id ?? r['#id'], typeof v.rowOrderField === 'string' && data[i]?.[v.rowOrderField]
-  ])]);
-  const saved = cx.orders?.get(id);
-  if (saved?.signature === signature) rows.splice(0, rows.length, ...saved.order.map(i => rows[i]));
+  const id = v['#id'];
   const status = h('span', { class: 'sr', role: 'status' });
   const help = 'Drag a row or use the up and down arrows to move it.';
-  const handles = new Map(), original = saved?.signature === signature ? saved.order.slice() : rows.map((_, i) => i);
+  const handles = new Map();
   let dragging;
   const update = () => rows.forEach((row, i) => {
     const [up, down] = handles.get(row);
     up.disabled = !i; down.disabled = i === rows.length - 1;
+    // Focus goes back to the button with this name once the saved order is drawn
+    [up, down].forEach((b, n) => { b.dataset.f = id + '/move/' + i + '/' + n; });
     up.setAttribute('aria-label', 'Move row ' + (i + 1) + ' up');
     down.setAttribute('aria-label', 'Move row ' + (i + 1) + ' down');
     row.querySelector(':scope > td > input[type=checkbox]')?.setAttribute('aria-label', 'Select row ' + (i + 1));
@@ -894,16 +890,17 @@ function rowControls(v, cx, rows) {
     const target = rows[to];
     if (to < from) target.before(row); else target.after(row);
     rows.splice(to, 0, ...rows.splice(from, 1));
-    original.splice(to, 0, ...original.splice(from, 1));
-    cx.orders?.set(id, { signature, order: original });
     update();
     const buttons = handles.get(row), next = buttons[Number(to > from)];
     (next.disabled ? buttons.find(b => !b.disabled) : next).focus();
+    const order = rows.map((_, i) => i);
+    // Where each row was: the one now at `to` came from `from`
+    order.splice(from, 1); order.splice(to, 0, from);
+    cx.send(id, { value: { order } });
     status.textContent = 'Moved row ' + (from + 1) + ' to ' + (to + 1) + ' of ' + rows.length;
   }
   rows.forEach((row, i) => {
     const buttons = [-1, 1].map(d => h('button', { type: 'button', class: 'icon-btn',
-      data: { f: id + '/move/' + original[i] + '/' + d },
       onclick: () => move(row, rows.indexOf(row) + d),
       onkeydown: e => {
         if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
@@ -922,7 +919,7 @@ function rowControls(v, cx, rows) {
   });
   update();
   return { head: h('th', { scope: 'col' }, 'Order', v.rowOrderTooltip !== false && helpTip({ helpTooltip: help })),
-    note: h('p', { class: 'help' }, 'Row order applies to this view only. It won’t be submitted.', status) };
+    note: status };
 }
 
 function gridLayout(v, cx) {
@@ -1651,6 +1648,9 @@ export function runScreen(el, opened, o) {
   // What people did that the server hasn't answered yet, oldest first. A change stays here until it is saved, so a
   // dropped connection can't lose it. Each has a key: the server runs it once and answers a repeat with the screen as it is.
   const outbox = [];
+  // A row without a key goes by its position. Once another press has changed the page, that can be a different row
+  const byPlace = id => /\/r?\d+\.\d+(?=[/:])/.test(id || '');
+  let presses = 0;
   const isChange = b => 'value' in b && !('submit' in b);
   async function deliver(body) {
     body.revision ??= revision;
@@ -1699,7 +1699,7 @@ export function runScreen(el, opened, o) {
     });
     observer.observe(el);
   }
-  const cx = { get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: step => draw(step), picks: new Map(), orders: new Map(), defaults: new Set(), legends: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false, openIn) => {
+  const cx = { get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: step => draw(step), picks: new Map(), defaults: new Set(), legends: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false, openIn) => {
     if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
     // A queued second click would otherwise inherit the first submit's new revision.
     if (body.submit && submitting) return;
@@ -1713,9 +1713,11 @@ export function runScreen(el, opened, o) {
     const frames = [...el.querySelectorAll('iframe[data-component]:not([inert])')];
     if (frames.length) body.componentValidations = Object.fromEntries(frames.map(f => [f.dataset.field, f.nextElementSibling.textContent]));
     el.classList.toggle('busy', ++busy > 0);
+    const seen = presses, press = !('value' in body);
     queue = queue.then(async () => {
       try {
         if (finished || stopped) return;
+        if (press && !body.refresh && seen !== presses && byPlace(id)) return toast('The page changed before that was sent. Check it and press again', true);
         if (o.performance) body.performance = o.performance();
         let r;
         try { r = await settle({ screen: opened.screen, id, ...body }); }
@@ -1726,6 +1728,7 @@ export function runScreen(el, opened, o) {
         // The person has gone to another page: the answer must not take them away from it
         if (stopped) { if (r.done) toast('Sent'); return; }
         revision = r.revision ?? revision;
+        if (press) presses++;
         if (r.responsive) watchWidth();
         if (r.refreshMs !== undefined) schedule(r.refreshMs);
         if (r.start) {
@@ -1762,7 +1765,7 @@ export function runScreen(el, opened, o) {
         if (r.done && r.nextTask && o.chain) {
           // The process goes straight on to this person's next form, in the same place
           opened = await api('POST', 'screen', { kind: 'task', id: r.nextTask });
-          opening = true; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.orders.clear(); cx.defaults.clear(); cx.legends.clear(); o.chain(opened.title);
+          opening = true; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.defaults.clear(); cx.legends.clear(); o.chain(opened.title);
           schedule(opened.refreshMs); if (opened.responsive) watchWidth();
           return soon();
         }
@@ -1773,7 +1776,11 @@ export function runScreen(el, opened, o) {
         if (r.ui !== undefined) ui = r.ui; if (r.vars || r.performance) o.vars?.(r.vars, r.performance);
         soon();
         if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.msgs[role=alert]') || el.querySelector('.error'))?.focus?.());
-      } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }
+      } catch (e) {
+        if (o.error) o.error(e); else toast(e.message, true);
+        // Rows moved on the page go back to the order that was kept
+        if (body.value?.order) soon();
+      }
     }).finally(() => {
       if (tab && !started) tab.close();
       if (body.submit) submitting = false;

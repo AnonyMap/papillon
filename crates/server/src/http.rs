@@ -109,6 +109,8 @@ fn who(app: &App, r: &Req) -> Result<Option<(User, Option<String>)>> {
     }
     Ok(match cookie(r) { Some(t) => auth::session(&mut c, &t)?.map(|(u, c)| (u, Some(c))), None => None })
 }
+/// Whether a request carries a session or key that is good now.
+pub fn known(app: &App, r: &Req) -> bool { who(app, r).is_ok_and(|u| u.is_some()) }
 /// Runs `f` in one transaction: everything it does is kept, or nothing is.
 pub fn tx<T>(app: &App, u: &User, f: impl FnOnce(&PHost) -> Result<T>) -> Result<T> { let h = PHost::new(app, app.pool.get()?, u.clone())?; h.begin()?; let r = f(&h)?; h.commit()?; Ok(r) }
 

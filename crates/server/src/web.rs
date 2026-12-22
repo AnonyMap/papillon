@@ -56,6 +56,19 @@ mod forwarded_tests {
     }
 }
 
+/// The most a request may hold before Papillon knows who sent it.
+const SIGNED_OUT_LIMIT: usize = 2 << 20;
+/// Whether a request may be as large as an upload: its session or key is a real one.
+async fn large_allowed(app: &'static App, path: &str, headers: &axum::http::HeaderMap, ip: &str) -> bool {
+    let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if matches!(seg.as_slice(), ["suite", "api", "login"] | ["suite", "auth" | "portal-api", ..]) { return false }
+    // These check the password or token themselves, once the request is read
+    let own = matches!(seg.as_slice(), ["suite", "webapi" | "scim", ..]);
+    if own && headers.contains_key("authorization") { return true }
+    let r = Req { method: axum::http::Method::GET, path: String::new(), query: String::new(), headers: headers.clone(), body: Bytes::new(), parts: vec![], ip: ip.into() };
+    tokio::task::spawn_blocking(move || http::known(app, &r)).await.unwrap_or(false)
+}
+
 static PROXY_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, req: Request) -> Response {
@@ -88,6 +101,11 @@ async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<s
             return build(Resp::json(json!({"error":"Choose a file up to 10 MB"})).code(413), https)
         }
         req.map(|b| Body::new(http_body_util::Limited::new(b, max)))
+    } else if !matches!(method, axum::http::Method::GET | axum::http::Method::HEAD)
+        && headers.get("content-length").and_then(|v| v.to_str().ok()?.parse::<usize>().ok()).is_none_or(|n| n > SIGNED_OUT_LIMIT)
+        && !large_allowed(app, &decoded, &headers, &ip).await {
+        // Someone who hasn't signed in can't have the server keep large requests in memory
+        req.map(|b| Body::new(http_body_util::Limited::new(b, SIGNED_OUT_LIMIT)))
     } else { req };
     let (mut body, mut parts) = (Bytes::new(), vec![]);
     let read: std::result::Result<(), String> = async {

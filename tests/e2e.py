@@ -7158,6 +7158,7 @@ def main():
     exercise_grid_parameters(Client(a,key=dk), sql)
     exercise_chart_formats(Client(a,key=dk))
     exercise_form_controls(Client(a,key=dk))
+    exercise_row_identity(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
     exercise_grid_permissions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_grid_downloads(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql_one)
     exercise_archive_pages(Client(a, key=dk), Client(a,"dee",passwords["dee"]), sql)
@@ -7763,6 +7764,105 @@ def exercise_form_controls(adm):
     eq("open a later page",apply(start=2),(2,3))
     eq("restore search and filter together",apply(search="red",filters={fid:["blue"]}),(1,1))
     eq("clear both in one event",apply(search="",filters={fid:[]}),(1,3))
+
+def exercise_row_identity(adm, dee, sql, sql_one):
+    section("Rows that move while someone works")
+    studio = "/suite/api/studio/objects"
+    def make(kind, name, **args):
+        c, r = adm("POST",studio,dict(kind=kind,name=name,**args))
+        assert c == 200, r
+        return r["uuid"]
+    def put(uid, **lists):
+        o = adm("GET",studio+"/"+uid)[1]
+        c, r = adm("PUT",studio+"/"+uid,dict(version=o["version"],lists=lists))
+        assert c == 200, r
+        return r
+    def col(uid, i): return adm("GET",studio+"/"+uid)[1]["data"]["fields"][i]["uuid"]
+    num = lambda n, **k: dict(name=n,type="Integer",**k)
+    crate = make("recordType","RWX Crate",table="rwx_crate",fields=[num("id",key=True),num("rank"),dict(name="code",type="Text")])
+    piece = make("recordType","RWX Piece",table="rwx_piece",fields=[num("id",key=True),num("count"),num("weight"),dict(name="crateCode",type="Text")])
+    assert sql("insert into appdata.rwx_crate(id,rank,code) values (1,10,'a'),(2,20,'b'),(3,30,'c')")
+    F = "recordType!RWX Crate.fields."
+
+    # Two people: a row is added above the one whose link is pressed
+    for name, body in [
+        ("grid", f"""a!gridField(data:'recordType!RWX Crate',initialSorts:a!sortInfo('{F}rank',true),columns:a!gridColumn(label:"Pick",
+            value:a!linkField(labelPosition:"COLLAPSED",links:a!dynamicLink(label:"Pick " & fv!row['{F}code'],saveInto:a!save(local!got,fv!identifier)))))"""),
+        ("list", f"""a!forEach(items:a!queryRecordType('recordType!RWX Crate',pagingInfo:a!pagingInfo(1,10,a!sortInfo('{F}rank',true))),
+            expression:a!linkField(links:a!dynamicLink(label:"Pick " & fv!item['{F}code'],saveInto:a!save(local!got,fv!identifier))))""")]:
+        s = Screen(adm,kind="preview",expression="a!localVariables(local!got:null,{" + body + """,a!textField(label:"Got",readOnly:true,value:local!got)})""")
+        assert s.status == 200, s.r
+        link = find(s.ui,labelled("Pick b"))["#id"]
+        assert sql("insert into appdata.rwx_crate(id,rank,code) values (9,1,'z')")
+        c, r = s.event(link)
+        eq(f"a {name} link stays with its record", (c,find(s.ui,labelled("Got"))["value"]), (200,"2"))
+        assert sql("delete from appdata.rwx_crate where id=9")
+        link = find(s.ui,labelled("Pick b"))["#id"]
+        assert sql("delete from appdata.rwx_crate where id=2")
+        check(f"a {name} link of a record that has gone does nothing", s.event(link)[0] != 200)
+        assert sql("insert into appdata.rwx_crate(id,rank,code) values (2,20,'b')")
+
+    # Moving rows of an editable grid saves the order
+    s = Screen(adm,kind="preview",expression="""a!localVariables(local!rows:{a!map(n:1,t:"Ash"),a!map(n:2,t:"Elm"),a!map(n:3,t:"Oak")},local!picked:{2},{
+      a!gridLayout(label:"Trees",allowRowReordering:true,rowOrderData:local!rows,rowOrderField:"n",selectable:true,selectionValue:local!picked,
+        selectionSaveInto:local!picked,headerCells:a!gridLayoutHeaderCell(label:"Tree"),
+        rows:a!forEach(local!rows,a!gridRowLayout(contents:a!textField(value:fv!item.t,saveInto:fv!item.t)))),
+      a!textField(label:"Order",readOnly:true,value:joinarray(a!forEach(local!rows,fv!item.n & fv!item.t)," ") & "/" & joinarray(local!picked,","))})""")
+    assert s.status == 200, s.r
+    eq("a moved row is saved", (s.send("Trees",{"order":[2,0,1]})[0],find(s.ui,labelled("Order"))["value"]), (200,"1Oak 2Ash 3Elm/3"))
+    for bad in ([0,1],[0,0,1],[0,1,3],[0,1,-1],["a",0,1]): eq(f"not an order: {bad}", s.send("Trees",{"order":bad})[0], 400)
+    eq("and leaves the rows alone", find(s.ui,labelled("Order"))["value"], "1Oak 2Ash 3Elm/3")
+    fixed = Screen(adm,kind="preview",expression="""a!gridLayout(label:"Trees",rows:a!gridRowLayout(contents:a!textField(value:"a")),rowOrderData:{a!map(n:1)},rowOrderField:"n")""")
+    eq("only where moving is on", fixed.send("Trees",{"order":[0]})[0], 400)
+
+    # Related rows saved through their parent
+    total = dict(name="total",label="Total",type="Integer",custom=True,expr="rv!record['recordType!RWX Piece.fields.count'] * rv!record['recordType!RWX Piece.fields.weight']")
+    fields = adm("GET",studio+"/"+piece)[1]["data"]["fields"]
+    put(piece,fields=fields+[total])
+    put(crate,relationships=[{"name":"pieces","type":"ONE_TO_MANY","target":piece,"from":col(crate,2),"to":col(piece,3)}])
+    P = "recordType!RWX Piece.fields."
+    def save(expr):
+        s = Screen(adm,kind="preview",expression="a!buttonWidget(label:\"Save\",saveInto:a!writeRecords(records:"+expr+"))")
+        assert s.status == 200, s.r
+        c, r = s.send("Save")
+        assert c == 200, r
+    save(f"""'recordType!RWX Crate'('{F}id':1,'recordType!RWX Crate.relationships.pieces':{{
+        'recordType!RWX Piece'('{P}id':1,'{P}count':2,'{P}weight':5),'recordType!RWX Piece'('{P}id':2,'{P}count':3,'{P}weight':5)}})""")
+    pieces = lambda: sql_one("select string_agg(concat_ws(':',id,crate_code,cf_total),' ' order by id) from appdata.rwx_piece")
+    eq("related rows get the stored link and their custom fields", pieces(), "1:a:10 2:a:15")
+    save(f"""'recordType!RWX Crate'('{F}id':1,'{F}code':"a",'recordType!RWX Crate.relationships.pieces':'recordType!RWX Piece'('{P}id':1,'{P}count':4))""")
+    eq("and they are worked out again on a later save", pieces(), "1:a:20 2:a:15")
+
+    # Going back to an earlier formula works the rows out again
+    o = adm("GET",studio+"/"+piece)[1]
+    before = o["version"]
+    put(piece,fields=fields+[{**total,"expr":total["expr"]+" + 1000"}])
+    check("a new formula reaches the stored rows", until(lambda: pieces() == "1:a:1020 2:a:1015"), pieces())
+    eq("go back a version", adm("POST",studio+"/"+piece+"/restore",dict(version=before))[0], 200)
+    check("and so does the earlier one", until(lambda: pieces() == "1:a:20 2:a:15"), pieces())
+
+    # Restoring a version can't put a portal back online
+    c, r = dee("POST",studio,dict(kind="portal",name="RWX Door",url="rwx-door")); assert c == 200, r
+    door = studio+"/"+r["uuid"]
+    def state(client, **p): return client("PUT",door,dict(version=adm("GET",door)[1]["version"],portal=p))
+    offline = adm("GET",door)[1]["version"]
+    c, r = state(adm,serviceAccount="zed",published=True); eq("an administrator puts a portal online", c, 200)
+    online = adm("GET",door)[1]["version"]
+    eq("and takes it off again", state(adm,published=False)[0], 200)
+    eq("a designer can't bring the online version back", dee("POST",door+"/restore",dict(version=online))[0], 403)
+    eq("the portal stays offline", adm("GET",door)[1]["data"]["published"], False)
+    eq("an offline version is fine", dee("POST",door+"/restore",dict(version=offline))[0], 200)
+    eq("an administrator may bring it back", adm("POST",door+"/restore",dict(version=online))[0], 200)
+
+    # Large requests need a session first
+    big = b'{"x":"' + b"a"*(3<<20) + b'"}'
+    anon = Client(adm.node)
+    def size(client, path, **h):
+        try: return client.raw("POST",path,big,**h)[0]
+        except OSError: return 413    # the server may close while the rest is still being sent
+    for path in ("/suite/api/login","/suite/portal-api/none/event","/suite/api/event"): eq("signed out, a large request is refused: "+path, size(anon,path), 413)
+    eq("a made-up session doesn't help", size(anon,"/suite/api/event",cookie="papillon_session=none"), 413)
+    check("someone signed in may send one", size(adm,"/suite/api/studio/test") not in (413,401))
 
 if __name__ == "__main__":
     name = f"papillon-e2e-{os.getpid()}"

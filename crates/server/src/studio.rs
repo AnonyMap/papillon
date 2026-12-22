@@ -373,8 +373,12 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if o.kind == "site" && h.reg.named_site(o.data["urlStub"].as_str().unwrap_or("")).is_some() { bail!("Another site now uses this site's address") }
             let a = j["app"].as_str().unwrap_or("");
             if !a.is_empty() { need(h, a, Level::Editor)?; }
+            // A portal that was online comes back online, which is for administrators to decide
+            if o.kind == "portal" { portal_rules(h, None, &o.uuid, &o.data)? }
+            store::save_as(&mut **h.c.borrow_mut(), &o.object(), &u.username, None, store::Publication::Restore)?;
+            keep_tables(h, None, &o.object())?;
+            after(h, &o.object())?;
             let mut c = h.c.borrow_mut();
-            store::save_as(&mut **c, &o.object(), &u.username, None, store::Publication::Restore)?;
             if !a.is_empty() { c.execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&a, &id])?; }
             store::audit(&mut **c, &u.username, "undelete", id, &o.name)
         })?; js(json!({ "ok": true })) }
@@ -473,6 +477,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let x: String = h.c.borrow_mut().query_opt("select xml from pp_object_version where uuid=$1 and version=$2", &[id, &v])?.context("That version isn't kept")?.get(0);
             let old = papillon_package::parse_object(&o.path, &x)?;
             // Restoring is saving: an old version can't bring back security or a folder the person couldn't set now
+            if o.kind == "portal" { portal_rules(h, Some(&o), id, &old.data)? }
             if o.kind == "portal" && !h.user.admin() && (old.data["captchaSite"] != o.data["captchaSite"] || old.data["uploads"] != o.data["uploads"]) {
                 return deny(403, "That version has different visitor uploads or hCaptcha settings. Only administrators can restore it")
             }
@@ -493,6 +498,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if MOVES_STORES.contains(&made.kind.as_str()) { check_stores(h)? }
             if made.kind == "dataStore" { publish(h, &made)? }
             if made.kind == "document" { sync_document(h, &made.uuid, &made.name, made.parent.as_deref())? }
+            keep_tables(h, Some(&o.data), &made)?;
+            after(h, &made)?;
             audit_security(h, &o, &made, n)?;
             if o.kind == "connectedSystem" {
                 // A stored password must not follow the address to another server
@@ -840,6 +847,21 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
 }
 /// Gives new list items a UUID.
 fn ids(l: &mut J) { for x in l.as_array_mut().into_iter().flatten() { if x["uuid"].as_str().is_none_or(|s| s.is_empty()) { x["uuid"] = json!(new::id()) } } }
+/// Entity queries immediately see the new fields of a data type. Adds their columns in the same transaction, using the
+/// same table resolution as the query.
+fn keep_tables(h: &PHost, old: Option<&J>, o: &Object) -> Result<()> {
+    if o.kind != "datatype" || old.is_some_and(|old| old["fields"] == o.data["fields"]) { return Ok(()) }
+    let mut c = h.c.borrow_mut();
+    let reg = store::Store::default().fresh(&mut c)?;
+    for ds in reg.of("dataStore") {
+        for ent in ds.data["entities"].as_array().into_iter().flatten().filter(|e| e["type"] == o.uuid) {
+            let id = ent["uuid"].as_str().context("Missing entity ID")?;
+            let table = crate::records::Table::entity(&reg, &format!("{id}@{}", ds.uuid))?;
+            table.ensure(&mut **c).context("Couldn't update the entity table")?;
+        }
+    }
+    Ok(())
+}
 /// Keeps tables in step with record types.
 fn after(h: &PHost, o: &Object) -> Result<()> {
     if o.kind != "recordType" { return Ok(()) }
@@ -969,19 +991,7 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     // Saving a data store publishes it, as in Appian: each entity's table is made, or given the columns it lacks
     if MOVES_STORES.contains(&obj.kind.as_str()) { check_stores(h)? }
     if obj.kind == "dataStore" { publish(h, &obj)?; }
-    // Entity queries immediately see new fields. Add their columns in the
-    // same transaction, using the same table resolution as the query.
-    if obj.kind == "datatype" && obj.data["fields"] != o.data["fields"] {
-        let mut c = h.c.borrow_mut();
-        let reg = store::Store::default().fresh(&mut c)?;
-        for ds in reg.of("dataStore") {
-            for ent in ds.data["entities"].as_array().into_iter().flatten().filter(|e| e["type"] == obj.uuid) {
-                let id = ent["uuid"].as_str().context("Missing entity ID")?;
-                let table = crate::records::Table::entity(&reg, &format!("{id}@{}", ds.uuid))?;
-                table.ensure(&mut **c).context("Couldn't update the entity table")?;
-            }
-        }
-    }
+    keep_tables(h, Some(&o.data), &obj)?;
     if obj.kind == "group" && obj.data["groups"] != o.data["groups"] {
         let mut c = h.c.borrow_mut();
         if let Some(member) = j["config"]["removeSubgroup"].as_str() {

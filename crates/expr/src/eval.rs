@@ -967,7 +967,7 @@ impl<'h> Ctx<'h> {
 
     fn each_env(&self, env: &Env, id: u32, it: Value, i: usize, rows: &EachRows, items: Option<&Arc<Expr>>) -> Env {
         let count = rows.items.len();
-        let inner = env.child(&format!("{id}.{i}"));
+        let inner = env.child(&format!("{id}.{}", rows.place(i)));
         // fv!item keeps a save target, so list items can be edited in place
         let target = items.and_then(|x| self.target_of(x, env).ok().flatten()).map(|mut t| {
             if rows.subset { t.path.push(Value::text("data")); }
@@ -1081,9 +1081,38 @@ impl<'h> Ctx<'h> {
                 keys = &["field", "function", "alias", "label", "filters", "formatValue"];
                 k = "field".into();
             }
+            if name == "gridLayout" && k == "rowOrderData" { f.insert("#order".into(), Value::Func(Arc::new(Closure::Lazy(a.value.clone(), env.clone())))); }
             f.insert(k, v);
         }
         Ok(Value::map(f))
+    }
+    /// Saves a new order of an editable grid's rows: `rowOrderData` in that order, with `rowOrderField` counting from 1.
+    /// `order` has the present position of each row, from 0.
+    pub fn reorder(&self, grid: &Value, order: &[usize]) -> Result<()> {
+        let data = grid.field("rowOrderData").map(Value::items).unwrap_or_default();
+        let mut each = order.to_vec();
+        each.sort_unstable();
+        if each.len() != data.len() || each.iter().enumerate().any(|(i, x)| i != *x) { return Err(ExprError::new("The rows of this grid don't match rowOrderData, so their order can't be saved")) }
+        let path = match grid.field("rowOrderField") {
+            None | Some(Value::Null) => vec![],
+            Some(Value::Obj(o)) => self.host.field_path(&o.id).unwrap_or_default().into_iter().map(Value::text).collect(),
+            Some(v) => vec![v.clone()],
+        };
+        let rows = order.iter().enumerate().map(|(n, &i)| if path.is_empty() { Ok(data[i].clone()) } else { set_path(&data[i], &path, &Value::Int(n as i64 + 1)) }).collect::<Result<_>>()?;
+        if let Some(Value::Func(f)) = grid.field("#order") {
+            if let Closure::Lazy(e, env) = &**f {
+                if !matches!(self.target_of(e, env), Ok(Some(_))) { return Err(ExprError::new("rowOrderData has to be a variable or an input for the new order to be saved")) }
+                self.exec_saves(e, env, &Value::list(rows))?;
+            }
+        }
+        // Rows without an ID are selected by position, which moves with them
+        let ids = grid.field("rows").map(Value::items).unwrap_or_default().iter().any(|r| r.field("id").is_some_and(|v| !v.is_null()));
+        let picked = grid.field("selectionValue").map(Value::items).unwrap_or_default();
+        if let (false, false, Some(Value::Func(f))) = (ids, picked.is_empty(), grid.field("selectionSaveInto")) {
+            let moved = picked.iter().filter_map(|v| order.iter().position(|&i| Some(i as i64 + 1) == v.int())).map(|n| Value::Int(n as i64 + 1)).collect();
+            if let Closure::Lazy(e, env) = &**f { self.exec_saves(e, env, &Value::list(moved))?; }
+        }
+        Ok(())
     }
 
     // Only manifest-bound values cross the frame boundary. Keep the closures in
@@ -1338,7 +1367,7 @@ impl<'h> Ctx<'h> {
             q.insert("pagingInfo".into(), Value::map([("startIndex".into(), Value::Int(1)),
                 ("batchSize".into(), Value::Int(CHOICE_LIST as i64)), ("sort".into(), sort)].into()));
             let page = self.host.query("queryrecordtype", &q)?;
-            EachRows { items: page.rows, ids: page.ids, subset: true }
+            EachRows { places: places(&page.ids), items: page.rows, ids: page.ids, subset: true }
         } else {
             let mut rows = EachRows::new(&data);
             if !sorts.is_empty() {
@@ -1352,6 +1381,7 @@ impl<'h> Ctx<'h> {
                     });
                 }
                 rows.items = order.iter().map(|&i| rows.items[i].clone()).collect();
+                rows.places = order.iter().filter_map(|&i| rows.places.get(i).cloned()).collect();
                 rows.ids = order.iter().map(|&i| rows.ids.get(i).cloned().unwrap_or(Value::Null)).collect();
             }
             rows
@@ -1817,8 +1847,9 @@ impl<'h> Ctx<'h> {
             QueryResult { columns: vec![], rows, total, start, batch: page_size, ids: vec![], sort: Value::Null }
         };
         let cols = f.get("columns").map(|v| v.items()).unwrap_or_default();
+        let keys = places(&r.ids);
         let row_env = |en: &Env, i: usize, row: &Value, suffix: usize| {
-            let re = en.child(&format!("r{i}.{suffix}"));
+            let re = en.child(&format!("r{}.{suffix}", keys.get(i).cloned().unwrap_or_else(|| i.to_string())));
             re.set("fv", "row", row.clone());
             re.set("fv", "index", Value::Int(i as i64 + 1));
             re.set("fv", "identifier", r.ids.get(i).cloned().unwrap_or(Value::Int(i as i64 + 1)));
@@ -2150,13 +2181,25 @@ fn record_chain(e: &Arc<Expr>) -> Option<(String, String)> {
         _ => None,
     }
 }
-struct EachRows { items: Vec<Value>, ids: Vec<Value>, subset: bool }
+struct EachRows { items: Vec<Value>, ids: Vec<Value>, subset: bool, places: Vec<String> }
 impl EachRows {
     fn new(source: &Value) -> Self {
         if let (Some(data), Some(_)) = (source.field("data"), source.field("totalCount")) {
-            Self { items: data.items(), ids: source.field("identifiers").map(Value::items).unwrap_or_default(), subset: true }
-        } else { Self { items: source.items(), ids: vec![], subset: false } }
+            let ids = source.field("identifiers").map(Value::items).unwrap_or_default();
+            Self { items: data.items(), places: places(&ids), ids, subset: true }
+        } else { Self { items: source.items(), ids: vec![], subset: false, places: vec![] } }
     }
+    fn place(&self, i: usize) -> String { self.places.get(i).cloned().unwrap_or_else(|| i.to_string()) }
+}
+/// What tells the rows of a list apart in component IDs. A record's key keeps a link on the record it was shown for when
+/// other rows come or go meanwhile. Rows without a key of their own go by position; web/render.js knows those by the digit
+/// they start with.
+fn places(ids: &[Value]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let keys: Vec<String> = ids.iter().map(|v| match v { Value::Int(_) | Value::Text(_) => v.to_text(), _ => String::new() }).collect();
+    if keys.iter().all(|k| (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) && seen.insert(k)) {
+        keys.iter().map(|k| format!("k{k}")).collect()
+    } else { vec![] }
 }
 
 pub fn subset(r: QueryResult) -> Value {

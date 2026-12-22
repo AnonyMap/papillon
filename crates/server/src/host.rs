@@ -505,7 +505,20 @@ impl<'a> PHost<'a> {
     fn store_rows(&self, t: &Table, v: &Value) -> R<Vec<Value>> {
         let g = self.guards()?;
         let w = records::write(&mut **self.c.borrow_mut(), &self.reg, t, v, &self.user.username, 0, &g)?;
+        self.refresh_related(t, &w, 0)?;
         self.refresh_rows(t, w)
+    }
+    /// The related rows a save wrote along with `rows`, the furthest first.
+    fn refresh_related(&self, t: &Table, rows: &[Value], depth: usize) -> R<()> {
+        let Some(rt) = t.rt.as_ref().filter(|_| depth < 5) else { return Ok(()) };
+        for name in rt.data["relationships"].as_array().into_iter().flatten().filter(|r| r["type"].as_str().unwrap_or("").starts_with("ONE")).filter_map(|r| r["name"].as_str()) {
+            let kids: Vec<Value> = rows.iter().filter_map(|r| r.fields()?.get(name)).flat_map(Value::items).filter(|k| matches!(k, Value::Typed(..))).collect();
+            let Some(Value::Typed(id, _)) = kids.first() else { continue };
+            let to = self.record_table(&Value::obj("recordType", &**id))?;
+            self.refresh_related(&to, &kids, depth + 1)?;
+            self.refresh_rows(&to, kids)?;
+        }
+        Ok(())
     }
     pub(crate) fn insert_rows(&self, t: &Table, v: &Value) -> R<Vec<Value>> {
         self.wrote.set(true);

@@ -198,6 +198,7 @@ def charts(g, url):
     expect(g.get_by_role("heading", name="Home")).to_be_visible()
     parameter_preview(g)
     form_controls(g)
+    quick_presses(g)
     direct = preview(g, 'a!orgChartField(value: "dee")')
     expect(direct.locator(".branch-node[aria-current]")).to_contain_text("1 direct report")
     threshold = preview(g, """a!scatterChartField(data:{a!map(x:-3,y:-4),a!map(x:1,y:4)},
@@ -1275,3 +1276,26 @@ def form_controls(g):
         assert g.evaluate("document.documentElement.scrollWidth <= innerWidth")
     finally:
         g.set_viewport_size(size)
+
+
+def quick_presses(g):
+    """Rows without a key go by position, so a second press must not reach the row that moved up."""
+    ui = preview(g, """a!localVariables(local!rows:{"Ash","Elm","Oak","Yew"},{
+      a!forEach(local!rows,a!linkField(links:a!dynamicLink(label:"Remove " & fv!item,saveInto:a!save(local!rows,remove(local!rows,fv!index))))),
+      a!textField(label:"Left",readOnly:true,value:joinarray(local!rows,","))})""")
+    left = ui.get_by_label("Left")
+    ui.get_by_text("Remove Elm").evaluate("e => { e.click(); e.click(); }")
+    expect(left).to_have_value("Ash,Oak,Yew")
+    ui.get_by_text("Remove Yew").click()
+    expect(left).to_have_value("Ash,Oak")
+    ui = preview(g, """a!localVariables(local!rows:{a!map(n:1,t:"Ash"),a!map(n:2,t:"Elm"),a!map(n:3,t:"Oak")},{
+      a!gridLayout(label:"Trees",allowRowReordering:true,rowOrderData:local!rows,rowOrderField:"n",headerCells:a!gridLayoutHeaderCell(label:"Tree"),
+        rows:a!forEach(local!rows,a!gridRowLayout(contents:a!textField(value:fv!item.t,saveInto:fv!item.t)))),
+      a!textField(label:"Saved",readOnly:true,value:joinarray(a!forEach(local!rows,fv!item.n & fv!item.t)," "))})""")
+    saved = ui.get_by_label("Saved")
+    ui.get_by_role("button", name="Move row 3 up").press("ArrowUp")
+    expect(ui.get_by_role("button", name="Move row 2 up")).to_be_focused()
+    g.keyboard.press("ArrowUp")
+    expect(saved).to_have_value("1Oak 2Ash 3Elm")
+    expect(ui.locator(".edit input").first).to_have_value("Oak")
+    expect(ui.get_by_role("button", name="Move row 1 down")).to_be_focused()

@@ -1410,6 +1410,10 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
                 ctx.exec_saves(e, en, &page)?;
             }
         }
+    } else if let Some(order) = ev["value"]["order"].as_array().filter(|_| kind(&c) == "gridLayout") {
+        if !on(&c, "allowRowReordering") || on(&c, "readOnly") || on(&c, "disabled") { bail!("The rows of this grid can't be moved") }
+        let order = order.iter().map(|n| n.as_u64().map(|n| n as usize)).collect::<Option<Vec<_>>>().context("Send the rows in their new order")?;
+        ctx.reorder(&c, &order)?;
     } else {
         submit = on(&c, "submit") || kind(&c) == "submitLink";
         // A named group opts in even on a non-submit button. An explicit

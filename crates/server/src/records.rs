@@ -1703,7 +1703,15 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                 let q = Q { reg, args: vec![], guards, guarding: false, reader: None, active: vec![], measuring: false };
                 let (to, _, _) = q.hop(t, r)?;
                 let (fc, tc) = (t.col(r["from"].as_str().unwrap_or(""))?, to.col(r["to"].as_str().unwrap_or(""))?.name.clone());
-                let pv = f.get(&fc.name).cloned().unwrap_or(Value::Null);
+                // A save that leaves the linking field out doesn't change it, so the related rows get the one that is stored
+                let pv = match f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&fc.name)) {
+                    Some((_, v)) => v.clone(),
+                    None => {
+                        let id = f.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key.name)).map(|x| x.1.clone()).unwrap_or(Value::Null);
+                        let sql = format!("select {}::text from {} where {k} = $1::text::{}", ident(&fc.column), t.sql(), pg(&key.ty));
+                        run(c, &sql, &[bind(&id, &key.ty)?])?.first().map_or(Value::Null, |r| read(r.get(0), &fc.ty))
+                    }
+                };
                 let kids = Value::list(kids.items().iter().map(|k| papillon_expr::eval::set_path(k, &[Value::text(&tc)], &pv)).collect::<R<_>>()?);
                 let w = write(c, reg, &to, &kids, actor, depth + 1, guards)?;
                 f.insert(rn.into(), Value::list(w));

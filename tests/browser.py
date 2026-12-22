@@ -117,7 +117,7 @@ with sync_playwright() as p:
     expect(val.get_by_text("Materials: 25,200")).to_be_visible()
     trend = val.locator("svg.area")
     assert re.findall(r" (\d+)", trend.get_attribute("aria-label")) == ["1","2","1","3","1","0"]
-    expect(val.locator("svg.bar")).to_have_attribute("aria-label", re.compile("Eastbank 9600"))
+    expect(val.locator("svg.bar")).to_have_attribute("aria-label", re.compile("Eastbank 9,600"))
     expect(val.locator("tbody tr").first).to_contain_text("Dancing on clay")
     expect(val.locator("tbody tr").first.locator(".tag")).to_have_text("Declined")
     audit(val, "Dashboard")
@@ -183,7 +183,7 @@ with sync_playwright() as p:
     val.goto(desk + "overview")
     expect(val.locator(".kpi")).to_have_text(["10", "6", "60%"])
     expect(val.locator("tbody tr").first).to_contain_text(declined)
-    expect(val.locator("svg.bar")).to_have_attribute("aria-label", re.compile("Canal 8800"))
+    expect(val.locator("svg.bar")).to_have_attribute("aria-label", re.compile("Canal 8,800"))
     expect(trend).to_have_attribute("aria-label", re.compile(" 2$"))
     expect(val.get_by_text("All caught up.", exact=False)).to_be_visible()
     # A paper application at the ceiling can reach the board and still be declined.
