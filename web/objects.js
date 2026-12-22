@@ -32,7 +32,7 @@ async function ruleEditor(st, body) {
   const test = async () => { box.show(0); try { const r = await run(given()); ed.note(''); fill(out, h('div', { class: 'row muted' }, h('span', { class: 'up' }, 'Finished'), r.type, `${r.ms.toFixed(1)} ms`), h('pre', { class: 'out' }, typeof r.value === 'object' && r.value !== null ? plainEnv(r.value) : r.value === null ? 'null' : r.text)); } catch (e) { if (e.at) ed.problem(e.message, e.at); fill(out, h('p', { class: 'notice bad' }, e.message)); } };
   const inputs = h('div', {}), drawInputs = () => fill(inputs, inputsPanel(st, { changed: () => { st.change.params = o.data.params.map(p => ({ name: p.name, type: p.type, description: p.description || '' })); st.touch(); drawInputs(); drawRows(); } }));
   const save = () => { const n = input(''); dialog('Save as Test Case', [field('Name', n), h('p', { class: 'muted' }, 'Keeps these inputs. Add what should come out under Test Cases.')], [['Cancel', () => {}], ['Save', async () => { if (!n.value.trim()) throw new Error('Give it a name'); st.tests.cases.push({ name: n.value, default: false, inputs: structuredClone(tests), assert: { kind: 'runs' } }); await api('PUT', `studio/objects/${enc(o.uuid)}/tests`, st.tests); toast('Test case saved'); }, 'primary']]); n.focus(); };
-  const box = tabbed([['Ad Hoc Test', b => { drawRows(); fill(b, rows, h('div', { class: 'row test-go' }, isRule && st.can && btn('Save as Test Case', save, 'small'), btn(isRule ? 'Test Rule' : 'Test', test, 'small primary', { title: 'Ctrl+Enter' })), h('h3', {}, 'Test Output'), out); }], ...(isRule ? [['Test Cases', b => fill(b, testCases(st, run, () => structuredClone(tests)))]] : [])]);
+  const box = tabbed([['Ad Hoc Test', b => { drawRows(); fill(b, rows, h('div', { class: 'row test-go' }, isRule && st.can && btn('Save as Test Case', save, 'small'), btn(isRule ? 'Test Rule' : 'Test', test, 'small primary', { title: 'Ctrl+Enter' })), h('h2', {}, 'Test Output'), out); }], ...(isRule ? [['Test Cases', b => fill(b, testCases(st, run, () => structuredClone(tests)))]] : [])]);
   Object.assign(st.keys, { 'ctrl+enter': () => (test(), true), 'alt+enter': () => (test(), true), 'ctrl+i': () => (inputs.querySelector('.add-input')?.click(), true) });
   const mid = h('div', { class: 'pane test-pane' }, box.el), right = h('div', { class: 'pane flush' }, inputs); if (isRule) drawInputs();
   fill(body, h('div', { class: 'panes three' }, h('div', { class: 'stage flat' }, ed.el), handle(mid, 'left', 'test'), splitter(mid, 'ruletest', 'left', 260, 760), mid, isRule && [handle(right, 'left', 'inputs'), splitter(right, 'ruleinputs', 'left', 190, 460), right]));
@@ -213,7 +213,7 @@ async function recordType(st, body) {
   });
   const touch = (k, again) => { if (KEYS.includes(k)) { st.extra.lists = { ...st.extra.lists, [k]: d[k] }; st.reload = true; } else (st.change.fields ??= {})[TAGS[k]] = d[k]; st.touch(); counts(); record(); if (again) redraw(); };
   const redraw = () => boxNow && at(boxNow), page = f => b => { boxNow = b; at = f; f(b); }, vars = () => d.fields.map(f => [`rv!record[${quoted(`recordType!${o.name}.fields.${f.name}`)}]`, f.label || f.name]);
-  const inp = (x, k, l, t, p = {}) => input(x[k] ?? '', { 'aria-label': t, readonly: ro, onchange: e => { x[k] = e.target.value; touch(l); }, ...p }), ex = (x, k, l, label, p = {}) => labelled(label, exprEditor(x[k], { label, readonly: ro, vars, height: p.height, onchange: v => { x[k] = v; touch(l); } }).el, p.hint);
+  const inp = (x, k, l, t, p = {}) => input(x[k] ?? '', { 'aria-label': t, readonly: ro, oninput: e => { x[k] = e.target.value; touch(l); }, ...p }), ex = (x, k, l, label, p = {}) => labelled(label, exprEditor(x[k], { label, readonly: ro, vars, height: p.height, onchange: v => { x[k] = v; touch(l); } }).el, p.hint);
   const menu = (l, i, n, more = []) => !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Actions for ${n}`, onclick: e => popMenu(e.currentTarget, [...more, ['arrow-up', 'Move up', i > 0 && (() => { d[l].splice(i - 1, 0, ...d[l].splice(i, 1)); touch(l, true); })], ['arrow-down', 'Move down', i < d[l].length - 1 && (() => { d[l].splice(i + 1, 0, ...d[l].splice(i, 1)); touch(l, true); })], null, ['trash', 'Remove', !d[l][i].key && (() => { d[l].splice(i, 1); touch(l, true); }), { danger: true }]]) }, icon('dots'));
   const head = (t, hint, b) => h('div', { class: 'head slim' }, h('div', {}, h('h2', {}, t), hint && h('p', {}, hint)), b);
   const overview = b => {
@@ -655,7 +655,7 @@ async function site(st, body) {
   const { o } = st, ro = !st.can, all = await objects(), t = all.filter(x => ['interface', 'recordType', 'processModel', 'report'].includes(x.kind)), docs = all.filter(x => x.kind === 'document'); let d = o.data, dragged = null; const names = { RecordType: 'recordType', ProcessModel: 'processModel', TempoReport: 'report', Interface: 'interface' }, S = d.settings || {}, pics = { logo: d.logo, favicon: d.favicon }, TYPES = { interface: 'Interface', processModel: 'Action', recordType: 'Record List', report: 'Report' };
   const sent = () => { st.extra.lists = { ...st.extra.lists, pages: d.pages }; st.touch(); };
   const record = track(st, () => [d.pages, S, pics], x => { const was = structuredClone(S); d.pages = x[0]; for (const k of Object.keys(S)) if (!(k in x[1])) S[k] = ''; Object.assign(S, x[1]); Object.assign(pics, x[2]); sent(); (st.change.fields ??= {}); for (const k of Object.keys(S)) if (S[k] !== was[k]) st.change.fields[k] = S[k]; st.extra.lists = { ...st.extra.lists, ...pics }; draw(); });
-  const touch = () => { sent(); record(); draw(); }, setting = (k, v) => { if (S[k] === v) return; S[k] = v; (st.change.fields ??= {})[k] = v; st.touch(); record(); draw(); }, isGroup = p => p.group || p.children?.length > 0, flat = (pages = d.pages) => pages.flatMap(p => [p, ...flat(p.children || [])]);
+  const touch = () => { sent(); record(); draw(); }, setting = (k, v, refresh = draw) => { if (S[k] === v) return; S[k] = v; (st.change.fields ??= {})[k] = v; st.touch(); record(); refresh?.(); }, isGroup = p => p.group || p.children?.length > 0, flat = (pages = d.pages) => pages.flatMap(p => [p, ...flat(p.children || [])]);
   const preview = pages => pages.flatMap(p => {
     if (!isGroup(p)) return p.hidden ? [] : [{ ...p, children: null }];
     const children = preview(p.children || []);
@@ -736,7 +736,7 @@ async function site(st, body) {
   report(o.brandingErrors);
   const displayName = () => {
     const dynamic = S.isStaticDisplayName === 'false';
-    return h('div', {}, field('Display Name', input(S.displayName ?? d.displayName, { readonly: ro || dynamic, onchange: e => setting('displayName', e.target.value) })),
+    return h('div', {}, field('Display Name', input(S.displayName ?? d.displayName, { readonly: ro || dynamic, oninput: e => setting('displayName', e.target.value, drawPreview) })),
       !ro && btn('Display name expression', () => expression('displayName', 'Display name expression'), 'small'),
       dynamic && !ro && btn('Use fixed name', () => configure({ displayName: o.name, isStaticDisplayName: 'true' }), 'small'));
   };
@@ -768,21 +768,24 @@ async function site(st, body) {
   const left = h('div', { class: 'pane flush site-pane' }), right = h('div', { class: 'stage' }), side = () => S.primaryNavLayoutType === 'SIDEBAR', nav = () => S.navigationBarStyle || 'STYLE1';
   const draw = () => {
     const at = left.scrollTop;
-    fill(left, warnings, pane('Configurations', null, displayName(), field('Web Address Identifier', input(S.urlStub ?? d.urlStub, { readonly: ro, onchange: e => { if (!/^[\w-]+$/.test(e.target.value)) return toast('Use letters, numbers and -', true); setting('urlStub', e.target.value); } }), 'Follows /suite/sites/. Changing it breaks saved links'), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: (S.tasksInSitesVisibility || 'HIDDEN') !== 'HIDDEN', disabled: ro, onchange: e => setting('tasksInSitesVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Show tasks in the site')),
+    fill(left, warnings, pane('Configurations', null, displayName(), field('Web Address Identifier', input(S.urlStub ?? d.urlStub, { readonly: ro, oninput: e => setting('urlStub', e.target.value, null) }), 'Follows /suite/sites/. Changing it breaks saved links'), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: (S.tasksInSitesVisibility || 'HIDDEN') !== 'HIDDEN', disabled: ro, onchange: e => setting('tasksInSitesVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Show tasks in the site')),
       pane('Pages', null, h('ul', { class: 'cards' }, d.pages.map((p, i) => pageCard(p, d.pages, i))), !d.pages.length && h('p', { class: 'muted' }, 'Pages show an interface, a record list, an action or a report.'), !ro && h('div', { class: 'row' }, btn('Add Page', () => pageBox(null), 'small', { disabled: d.pages.length >= 10 }), btn('Add Page Group', () => groupBox(null), 'small', { disabled: d.pages.length >= 10 }))),
       pane('Navigation Bar', null, choice('primaryNavLayoutType', 'Layout', [['TOPBAR', 'Header Bar'], ['SIDEBAR', 'Sidebar']], side() ? 'SIDEBAR' : 'TOPBAR'), !side() && choice('navigationBarStyle', 'Style', [['STYLE1', 'Helium'], ['STYLE2', 'Mercury'], ['STYLE3', 'Oxygen']], nav()), colour('headerBackgroundColor', 'Background Color', null, side() ? '#2A3445' : { STYLE2: '#0F203A', STYLE3: '#343A40' }[nav()] || '#46708C'), colour('selectedTabBackgroundColor', 'Selected Color', 'The page that is open', '#1D659C'), picture('logo', 'Logo'), picture('favicon', 'Browser Icon (favicon)'), bool('showName', 'Show the display name', null, true),
         choice('pageLabelCase', 'Page titles', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.pageLabelCase || 'SENTENCE_CASE'),
         bool('showProfile', 'Show profile in account menu', null, true), bool('showSettings', 'Show account settings', 'Language and password', true),
         h('label', { class: 'one f' }, h('input', { type: 'checkbox', disabled: ro, checked: S.tempoLinkVisibility === 'EVERYONE', onchange: e => setting('tempoLinkVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Link to Home in account menu')),
       pane('Branding', null, profileField(profiles, S.cssProfile, ro, v => setting('cssProfile', v)), schemePicker(), colour('accentColor', 'Accent Color', 'Buttons, links and selections', '#1D659C'), colour('loadingBarColor', 'Loading Bar Color', null, '#1D659C'), colour('pageBackgroundColor', 'Page Background Color', null, '#FFFFFF'), shapes('buttonShape', 'Button Shape'), shapes('inputShape', 'Input Shape'), shapes('dialogShape', 'Dialog Shape'), choice('buttonLabelCase', 'Button Labels', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.buttonLabelCase || 'SENTENCE_CASE')));
+    left.scrollTop = at;
+    drawPreview();
+  };
+  // Changing the name updates the preview without replacing the focused input.
+  const drawPreview = () => {
     const style = { cssProfile: profiles.profiles.find(p => p.name === (S.cssProfile || profiles.default)), accentColor: hexOf('accentColor'), headerBackgroundColor: hexOf('headerBackgroundColor'), selectedColor: hexOf('selectedTabBackgroundColor'), layout: S.primaryNavLayoutType, nav: nav(), buttonShape: S.buttonShape, inputShape: S.inputShape, dialogShape: S.dialogShape, buttonCase: S.buttonLabelCase, pageCase: S.pageLabelCase, pageBackground: hexOf('pageBackgroundColor') }, b = brand(style);
     fill(right, h('h2', {}, 'Branding Preview'), h('div', { class: 'brand-box ' + b.cls, inert: true, style: b.vars }, siteFrame({ name: S.isStaticDisplayName === 'false' ? o.name : S.displayName || d.displayName, showName: S.showName !== 'false', logo: pics.logo, pages: preview(d.pages), style, tasks: (S.tasksInSitesVisibility || 'HIDDEN') === 'HIDDEN' ? null : 2 }, { page: flat().find(p => !isGroup(p) && !p.hidden)?.url, href: () => '#', me: h('span', { class: 'avatar' }, 'JD') }, h('div', { class: 'sample canvas' }, h('h2', {}, flat().find(p => !isGroup(p) && !p.hidden)?.name || 'Page'), field('Text', input('Value')), h('div', { class: 'two' }, field('Choice', select(['Option 1', 'Option 2'], 'Option 1')), field('Date', h('input', { type: 'date' }))), h('p', {}, 'Text with ', h('a', { href: '#' }, 'a link'), '.'), h('div', { class: 'row' }, h('span', { class: 'grow' }), btn('Cancel', () => {}), btn('Submit', () => {}, 'primary'))))));
-    left.scrollTop = at;
   };
   st.saved = act(async () => {
     for (const p of flat()) delete p.isNew;
     if (S.urlStub) d.urlStub = S.urlStub;
-    draw();
     const saved = await api('GET', 'studio/objects/' + enc(o.uuid));
     if (saved.version === o.version) report(saved.brandingErrors);
   });

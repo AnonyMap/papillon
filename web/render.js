@@ -45,9 +45,11 @@ export function eventHistory(events, v = {}) {
       h('p', {}, r.comment))));
     if (replies) draw();
     const reply = e.canReply && v.reply && h('button', { type: 'button', class: 'linkish', onclick: () => {
-      const input = h('textarea', { rows: 4, maxlength: 2000, 'aria-label': 'Reply' });
-      dialog('Reply to comment', [h('p', {}, e.comment), input], [['Cancel', () => {}], ['Post reply', async () => {
-        if (!input.value.trim()) { input.focus(); return false; }
+      const comment = h('p', { id: uid() }, e.comment), error = h('p', { id: uid(), class: 'error', role: 'alert' });
+      const input = h('textarea', { rows: 4, maxlength: 2000, required: true, 'aria-label': 'Reply',
+        'aria-describedby': comment.id + ' ' + error.id, oninput: () => { error.textContent = ''; } });
+      dialog('Reply to comment', [comment, input, error], [['Cancel', () => {}], ['Post reply', async () => {
+        if (!input.value.trim()) { error.textContent = 'Enter a reply.'; input.focus(); return false; }
         const result = await v.reply(e.page, { thread: e.thread, message: input.value });
         if (!result) return false;
         e.replies.push(result);
@@ -1094,8 +1096,11 @@ function savedFilters(v, cx, filters, current, search, apply) {
   }
   function show(rows) {
     if (!box.isConnected || session.user?.username !== username) return;
-    saved = rows;
-    draw();
+    if (!saved) {
+      cache.set(key, rows);
+      saved = rows;
+      draw();
+    }
     if (cx.defaults && !cx.defaults.has(v['#id'])) {
       cx.defaults.add(v['#id']);
       const first = saved.find(x => x.default);
@@ -1103,13 +1108,14 @@ function savedFilters(v, cx, filters, current, search, apply) {
     }
   }
   const manage = () => {
-    const name = h('input', { maxlength: 80, required: true, placeholder: 'Filter name', 'aria-label': 'Filter name' });
-    const error = h('p', { role: 'alert', class: 'error' });
+    const error = h('p', { id: uid(), role: 'alert', class: 'error' });
+    const name = h('input', { maxlength: 80, required: true, placeholder: 'Filter name', 'aria-label': 'Filter name',
+      'aria-describedby': error.id, oninput: () => { error.textContent = ''; } });
     const write = async next => {
       if (writing) return false;
       writing = true;
       error.textContent = '';
-      try { saved = await request({ previous: saved, presets: next }); cache.set(key, Promise.resolve(saved)); }
+      try { saved = await request({ previous: saved, presets: next }); cache.set(key, saved); }
       catch (e) { error.textContent = e.message; return false; }
       finally { writing = false; }
       draw();
@@ -1124,7 +1130,8 @@ function savedFilters(v, cx, filters, current, search, apply) {
       return text(f.label) + ': ' + values;
     })].filter(Boolean).join(' · ') || 'All records';
     const listSaved = () => fill(entries, saved.map((x, i) => {
-      const rename = h('input', { value: x.name, maxlength: 80, 'aria-label': 'Rename ' + x.name });
+      const rename = h('input', { value: x.name, maxlength: 80, 'aria-label': 'Rename ' + x.name,
+        'aria-describedby': error.id, oninput: () => { error.textContent = ''; } });
       const update = async next => {
         if (!await write(next)) return;
         listSaved();
@@ -1165,7 +1172,11 @@ function savedFilters(v, cx, filters, current, search, apply) {
     }
   }), v.showManageFiltersMenu !== false && h('button', { type: 'button', class: 'btn small', onclick: manage }, 'Manage filters'));
   if (!cache.has(key)) cache.set(key, load());
-  cache.get(key).then(show).catch(e => {
+  // On redraw the saved controls must exist before focus is restored.
+  // Applying a default still waits for the screen to be mounted.
+  const rows = cache.get(key);
+  if (Array.isArray(rows)) { saved = rows; draw(); }
+  Promise.resolve(rows).then(show).catch(e => {
     cache.delete(key);
     if (box.isConnected) toast('Could not load saved filters. ' + e.message, true);
   });

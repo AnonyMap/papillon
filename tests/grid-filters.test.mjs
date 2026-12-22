@@ -10,10 +10,11 @@ async function open(saved, fail = false) {
   const key = 'pp-grid-["ben",true,["/page","g"]]';
   const storage = new Map([[key, JSON.stringify([preset])]]);
   const calls = [], applied = [], errors = [];
+  let selects = 0;
   const render = runInNewContext(source.slice(source.indexOf('function mergeFilters('), source.indexOf('function grid(')) + '\nsavedFilters', {
     session: { user: { username: 'ben' } }, location: { pathname: '/page' },
     localStorage: { getItem: k => storage.get(k), removeItem: k => storage.delete(k) },
-    h: () => ({ isConnected: true }), fill() {}, select() {}, toast: e => errors.push(e),
+    h: () => ({ isConnected: true }), fill() {}, select() { selects++; }, toast: e => errors.push(e),
     api: async (method, path, body) => {
       calls.push(body);
       if (fail && body.presets) throw new Error('offline');
@@ -25,8 +26,19 @@ async function open(saved, fail = false) {
   redraw();
   redraw();
   await new Promise(resolve => setImmediate(resolve));
-  return { calls, applied, errors, storage };
+  const before = selects;
+  redraw();
+  const ready = selects > before;
+  await new Promise(resolve => setImmediate(resolve));
+  return { calls, applied, errors, storage, ready };
 }
+
+test('redraw builds the saved dropdown in time for keyboard focus without reapplying the default', async () => {
+  const result = await open([preset]);
+  assert.equal(result.ready, true);
+  assert.deepEqual(result.applied, ['east']);
+  assert.equal(result.calls.length, 1);
+});
 
 test('first visit imports once, keeps the default and retries safely', async () => {
   const first = await open([]);

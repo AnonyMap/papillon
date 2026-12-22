@@ -8,9 +8,11 @@ from playwright.sync_api import sync_playwright, expect
 from studio import studio
 from terms import product_names, check_terms
 from showcases import dispatch, phones, tour, showcase
-from accessibility import audit
+from accessibility import audit, unused_files
 from tutorial import tutorial
 from clumsy import clumsy
+from workbench_walk import workbench_walk
+from record_walk import record_walk
 from slow_browser import slow_browser
 from large_screens import large_screens
 from editor_browser import designer_edits, expression_edits
@@ -445,6 +447,9 @@ with sync_playwright() as p:
     slow.goto(URL + "/suite/")
     expect(slow.get_by_role("heading", name="Home")).to_be_visible()
     designer_edits(adm, URL, TAG)
+    workbench_walk(adm, URL, TAG)
+    record_walk(adm, URL, TAG)
+    done("seeded Workbench and record walks")
     expression_edits(slow)
     paper = adm.context.new_page()
     print_pages(paper, URL)
@@ -698,6 +703,7 @@ with sync_playwright() as p:
     done("the risk report displays and downloads risks")
     for page in "overview users groups signin keys plugins processes jobs deployments outbox mailboxes files audit logs settings".split():
         adm.goto(f"{URL}/suite/admin/{page}"); expect(adm.locator(".side-nav")).to_be_visible(); expect(adm.locator("h1")).to_be_visible(); shot(adm, "admin-" + page)
+    unused_files(adm, URL)
     adm.goto(f"{URL}/suite/admin/files"); adm.get_by_role("button",name="Look for unused files").click(); expect(adm.get_by_text("No unused files.")).to_be_visible()
     adm.goto(f"{URL}/suite/admin/settings")
     setting = adm.get_by_role("row").filter(has_text="export.max-rows")

@@ -232,12 +232,32 @@ export async function designer(st, body) {
   }
   // Property inputs commit on change. Match clicking Save, which blurs them first.
   const saveKey = st.keys['ctrl+s'];
-  st.keys['ctrl+s'] = e => { if (props.contains(e.target) && e.target.matches('input,textarea')) e.target.blur(); return saveKey(e); };
+  st.keys['ctrl+s'] = e => {
+    const field = e.target;
+    if (props.contains(field) && field.matches('input,textarea')) {
+      // Commit without losing the selection when the preview returns.
+      const editing = typing;
+      field.blur();
+      if (field.isConnected && document.activeElement === document.body) {
+        field.focus({ preventScroll: true });
+        typing = editing;
+      }
+    }
+    return saveKey(e);
+  };
   // Keep native undo while a property is being typed. After Tab, an untouched
   // property should not swallow undo of the setting that just committed.
-  let typing = false;
-  props.addEventListener('focusin', () => { typing = false; });
-  props.addEventListener('input', e => { typing = e.target.matches('input[type=text],textarea'); });
+  let typing = false, initial;
+  props.addEventListener('focusin', e => { typing = false; initial = e.target.value; });
+  // Enable Save before blur without putting each keystroke into component history.
+  props.addEventListener('input', e => {
+    typing = e.target.matches('input[type=text],textarea');
+    if (typing && e.target.closest('[data-k]') && !e.target.closest('.editor-find')) {
+      st.pending = e.target.value !== initial;
+      st.status();
+    }
+  });
+  props.addEventListener('focusout', () => { if (st.pending) { st.pending = false; st.status(); } });
   for (const k of ['ctrl+z', 'ctrl+shift+z', 'ctrl+y']) {
     const original = st.keys[k];
     st.keys[k] = e => {
@@ -455,7 +475,16 @@ export async function designer(st, body) {
     const alike = !ro && SWAP.find(l => l.includes(n)), swap = e => popMenu(e.currentTarget, ['Change to', ...alike.filter(x => x !== n).map(x => [null, title(x), () => { let s = src, at = sel; for (const k of Object.keys(S.args(s, at))) if (!(k in PARAMS[x]) && k !== 'showWhen') { s = S.setArg(s, at, k, null); at = [at[0], S.components(s).find(c => c.s === at[0]).e]; } edit(s.slice(0, at[0]) + s.slice(at[0]).replace('a!' + n, 'a!' + x), at[0]); }])]);
     const active = document.activeElement, back = props.contains(active) && active.closest?.('[data-k]')?.dataset.k, sc = props.parentNode?.scrollTop;
     fill(props, h('div', { class: 'cfg-bar' }, h('nav', { 'aria-label': 'Selected component' }, crumbs.slice(-3, -1).map(c => [h('button', { type: 'button', onclick: () => choose([c.s, c.e]) }, title(c.name)), ' / ']), h('strong', {}, title(n))), alike && h('button', { type: 'button', class: 'icon-btn', title: 'Change to a similar component', 'aria-label': 'Change component type', onclick: swap }, icon('swap')), h('button', { type: 'button', class: 'icon-btn', title: 'Edit as expression', 'aria-label': 'Edit as expression', onclick: act.code }, icon('code')), !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Component actions', title: 'Actions', onclick: e => actions(e.currentTarget) }, icon('dots'))), h('div', { class: 'cfg-find' }, h('div', { class: 'find' }, filter, icon('search'))), groups);
-    list(); if (sc != null && props.parentNode) props.parentNode.scrollTop = sc; if (back) groups.querySelector(`[data-k="${back}"] :is(input,textarea,select,button)`)?.focus({ preventScroll: true });
+    list(); if (sc != null && props.parentNode) props.parentNode.scrollTop = sc;
+    if (back) {
+      // A preview can arrive between selecting text and typing. The first
+      // button in a property row is often its expression toggle.
+      const same = active.id && groups.querySelector('#' + CSS.escape(active.id));
+      const next = same || groups.querySelector(`[data-k="${back}"] :is(input,textarea,select,button)`);
+      next?.focus({ preventScroll: true });
+      if (same && same.value === active.value && active.selectionStart != null)
+        same.setSelectionRange(active.selectionStart, active.selectionEnd, active.selectionDirection);
+    }
   }
   const color = (id, v, set) => { const hex = /^#[0-9a-f]{6}$/i.test(v || ''), pickC = h('input', { type: 'color', value: hex ? v : '#3d5a99', 'aria-label': 'Choose a colour', disabled: ro, onchange: e => set(e.target.value.toUpperCase()) }); return h('div', { class: 'color' }, pickC, input(v ?? '', { id, readonly: ro, placeholder: 'Default', list: 'pp-colors', onchange: e => set(e.target.value.trim()) }), h('datalist', { id: 'pp-colors' }, COLORS.map(c => h('option', { value: c })))); };
   const iconBox = (id, v, set) => h('div', { class: 'color' }, h('span', { class: 'icon-show' }, v && icon(v)), input(v ?? '', { id, readonly: ro, placeholder: 'None', onchange: e => set(e.target.value.trim()) }), !ro && h('button', { type: 'button', class: 'btn small', onclick: () => iconPick(set) }, 'Browse'));
