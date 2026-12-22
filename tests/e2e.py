@@ -1528,6 +1528,33 @@ def exercise_generated(adm, ben, sql, sql_one, dee):
     assert sql("update appdata.flx_journal set title='Replaced' where id=1")
     eq("old comment cannot receive new replies",reply(first,"Stale")[0],403)
     eq("replacement starts empty",timeline(adm).ui["events"][0]["replies"],[])
+    c,r=adm("PUT",path+log,dict(version=obj(log)["version"],lists={"rowSecurity":[]}))
+    assert c==200,r
+    replacement=timeline(adm)
+    eq("reply to replacement",reply(replacement,"New discussion")[0],200)
+    other_comments=comments.replace("value:1","value:2")
+    second=timeline(adm,other_comments)
+    eq("reply to another record",reply(second,"Keep me")[0],200)
+    assert sql(f"""insert into pp_event_reply(thread,author,message) values ('{second.ui["events"][0]["thread"]}','admin','Legacy');
+        create table flx_hold (journal bigint references appdata.flx_journal(id));
+        insert into flx_hold values (2)""")
+    def remove_journal(*ids):
+        records=",".join(f"'recordType!FLX Journal'(id:{i})" for i in ids)
+        x=Screen(adm,kind="preview",expression=f'a!buttonWidget(label:"Delete",saveInto:a!deleteRecords(records:{{{records}}}))')
+        return x.send("Delete")[0]
+    def discussion():
+        return sql_one(f"""select count(*),count(a.reply) from pp_event_reply r left join pp_reply_alert a on a.reply=r.id
+            where r.thread in ('{first.ui["events"][0]["thread"]}','{replacement.ui["events"][0]["thread"]}')""")
+    eq("second delete blocked",remove_journal(1,2),400)
+    eq("rollback keeps both discussions and alert",discussion(),"4|1")
+    eq("delete event record",remove_journal(1),200)
+    eq("delete clears all comments' replies and alerts",discussion(),"0|0")
+    assert sql("insert into appdata.flx_journal(id,title,stamp,author) values (1,'Arrived','2025-01-02','ben')")
+    eq("reused key and comment start empty",timeline(adm).ui["events"][0]["replies"],[])
+    eq("other record and legacy replies survive",[m["comment"] for m in timeline(adm,other_comments).ui["events"][0]["replies"]],["Keep me","Legacy"])
+    assert sql("drop table flx_hold; delete from appdata.flx_journal where id=2")
+    eq("delete missing event",remove_journal(2),200)
+    eq("no cleanup for a direct SQL delete",sql_one(f"""select count(*) from pp_event_reply where thread='{second.ui["events"][0]["thread"]}'"""),"2")
     assert sql("create table appdata.flx_country(code text primary key, title text, rate numeric, day date)")
     fields = adm("GET",studio+"tables/flx_country")[1]
     c,country=adm("POST",studio+"objects",dict(app=app["uuid"],kind="recordType",name="FLX Country",table="flx_country",fields=fields,importTable=True))

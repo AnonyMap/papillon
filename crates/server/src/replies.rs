@@ -1,5 +1,5 @@
 //! One level under an event comment. The screen supplies the source, never the caller.
-use crate::{auth, host::PHost, http::deny, ui};
+use crate::{auth, host::PHost, http::deny, records::Table, ui};
 use anyhow::Result;
 use papillon_expr::{Ctx, Value};
 use serde_json::{json, Value as J};
@@ -54,6 +54,14 @@ pub fn post(h: &PHost, page: &J, request: &J) -> Result<J> {
     };
     let key = event["thread"].as_str().unwrap();
     let source = &event["source"];
+    // A delete must either see this reply or finish before we try to post it.
+    let rt = h.readable_record(&Value::obj("recordType", source["type"].as_str().unwrap_or("")))?;
+    if Table::source_rule(&rt).is_none() {
+        let table = Table::record(&h.reg, &rt)?;
+        if !table.lock_row(&mut **h.c.borrow_mut(), &Value::from_json(&source["id"]))? {
+            return deny(403, "This comment is unavailable. Refresh the history.")
+        }
+    }
     let me = &h.user.username;
     // Order simultaneous replies, so the second writer sees the first participant.
     h.c.borrow_mut().execute("select pg_advisory_xact_lock(hashtextextended($1, 7312))", &[&key])?;
@@ -66,8 +74,8 @@ pub fn post(h: &PHost, page: &J, request: &J) -> Result<J> {
     if participants.len() >= 100 { return deny(400, "This comment already has 100 replies") }
     let mut names: std::collections::BTreeSet<String> = participants.iter().map(|r| r.get(0)).collect();
     if let Some(name) = event["actor"].as_str().filter(|n| !n.is_empty()) { names.insert(name.into()); }
-    let row = h.c.borrow_mut().query_one("insert into pp_event_reply(thread,author,message,key) values ($1,$2,$3,$4) returning id,(at at time zone 'UTC')::text",
-        &[&key, me, &message, &press])?;
+    let row = h.c.borrow_mut().query_one("insert into pp_event_reply(thread,author,message,key,rt,record_id) values ($1,$2,$3,$4,$5,$6) returning id,(at at time zone 'UTC')::text",
+        &[&key, me, &message, &press, &rt.uuid, &source["id"]])?;
     let id: i64 = row.get(0);
     for name in names {
         if name.eq_ignore_ascii_case(me) { continue }

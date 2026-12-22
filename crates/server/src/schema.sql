@@ -167,6 +167,8 @@ alter table pp_task add column if not exists notify boolean not null default tru
 alter table pp_task add column if not exists return_groups text[] not null default '{}';
 alter table pp_task add column if not exists deadline timestamptz;
 create table if not exists pp_event_reply (id bigserial primary key, thread text not null, author text not null, message text not null, at timestamptz not null default now(), key text);
+alter table pp_event_reply add column if not exists rt text;
+alter table pp_event_reply add column if not exists record_id jsonb;
 create index if not exists pp_event_thread on pp_event_reply(thread,id);
 create table if not exists pp_reply_alert (username text references pp_user on delete cascade, thread text, source jsonb not null,
   reply bigint not null references pp_event_reply on delete cascade, primary key(username,thread));
