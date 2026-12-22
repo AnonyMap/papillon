@@ -378,6 +378,56 @@ def exercise_excel_formats(client):
     eq("raw named date",read(f'readexcelcellbyname({doc},"due",0,true)'),raw[0])
 
 
+def exercise_online_indexes(a, b, sql, sql_one):
+    section("Concurrent process and task indexes")
+    # Both nodes are stopped. Leave the schema fingerprint in place.
+    indexes = ("pp_monitor_order","pp_task_open_date","pp_assignee_user","pp_assignee_group")
+    assert sql("drop index pp_monitor_order,pp_assignee_user,pp_assignee_group")
+    oid = sql_one("select 'pp_task_open_date'::regclass::oid")
+    with ThreadPoolExecutor(2) as workers:
+        # Keep a writer active so the build pauses before its first scan.
+        workers.submit(sql, "begin; lock pp_process in row exclusive mode; select pg_sleep(45) /* index test writer */; rollback")
+        writer = until(lambda: sql_one("select pid from pg_stat_activity where datname=current_database() and query like 'begin; lock pp_process%index test writer%' and wait_event='PgSleep'"))
+        assert writer
+        try:
+            startup = workers.submit(a.cli, "start")
+            builder = until(lambda: sql_one("select pid from pg_stat_progress_create_index where datname=current_database() and relid='pp_process'::regclass and command='CREATE INDEX CONCURRENTLY'"))
+            assert builder
+            check("another writer can continue",sql("begin; set local lock_timeout='1s'; insert into pp_process(id,model,model_version,name,status,pvs,state,initiator) values (-121,'test',1,'test','completed','{}','{}','admin'); rollback"))
+            assert sql_one(f"select pg_cancel_backend({builder})::text")=="true"
+            check("interrupted build fails startup",startup.result().returncode!=0)
+            eq("cancelled index is invalid",sql_one("select indisvalid::text from pg_index where indexrelid='pp_monitor_order'::regclass"),"false")
+        finally:
+            sql_one(f"select pg_cancel_backend({writer})")
+    eq("two nodes recover together",race(a,b,lambda n: n.cli("start").returncode),[0,0])
+    eq("valid index retained",sql_one("select 'pp_task_open_date'::regclass::oid"),oid)
+    eq("all four indexes valid",sql_one(f"select count(*) from pg_index where indisvalid and indexrelid::regclass::text in {indexes}"),"4")
+
+def exercise_presets(adm, ben, b):
+    section("Saved grid filters")
+    path = "/suite/api/grids/filters"
+    scope = dict(username="ben", grid='[true,[["region",null,false]]]')
+    preset = dict(name="East", search="alpha", filters={"region":["e"]}, default=True)
+    save = dict(scope, previous=[], presets=[preset])
+    eq("new grid", ben("POST",path,scope), (200,[]))
+    eq("import browser filters", ben("POST",path,save), (200,[preset]))
+    eq("another node reads the default", ben("POST",path,scope,node=b), (200,[preset]))
+    eq("other account cannot read", adm("POST",path,scope)[0], 403)
+    eq("other account cannot write", adm("POST",path,save)[0], 403)
+    eq("same grid separate account", adm("POST",path,dict(scope,username="admin")), (200,[]))
+    eq("stale edits rejected", ben("POST",path,save,node=b)[0], 409)
+    for label,rows in [("too many",[dict(preset,name=str(i),default=False) for i in range(11)]),
+                       ("too large",[dict(preset,search="x"*32769)]),
+                       ("duplicate name",[preset,dict(preset,default=False)]),
+                       ("two defaults",[preset,dict(preset,name="West")]),
+                       ("invalid choices",[dict(preset,filters={"region":[1]})])]:
+        eq(label,ben("POST",path,dict(save,previous=[preset],presets=rows))[0],400)
+    eq("delete from second device",ben("POST",path,dict(scope,previous=[preset],presets=[]),node=b),(200,[]))
+    eq("deleted across nodes",ben("POST",path,scope),(200,[]))
+    results = race(ben.node,b,lambda n: ben("POST",path,save,node=n)[0])
+    eq("two first saves cannot overwrite each other",sorted(results),[200,409])
+    eq("clear raced grid",ben("POST",path,dict(scope,previous=[preset],presets=[])),(200,[]))
+
 def exercise_grid_guidance(client, app):
     studio = "/suite/api/studio/"
     def create(kind, name, expression):
@@ -1191,7 +1241,7 @@ def exercise_special_repair(adm, ben, sql, sql_one):
     eq("the audit names the references set",audit["references"],dict(file=["document "+doc],files=["document "+other,"document "+doc],person=["user ben"],team=["group "+group],destination=["folder repair-box"]))
     eq("cancel repair fixture",adm("POST",f"/suite/api/admin/processes/{pid}/cancel",{})[0],200)
 
-def exercise_generated(adm, ben, sql, sql_one):
+def exercise_generated(adm, ben, sql, sql_one, dee):
     section("Generate record actions and summary")
     studio = "/suite/api/studio/"
     path = studio+"objects/"
@@ -1234,7 +1284,7 @@ def exercise_generated(adm, ben, sql, sql_one):
     eq("plural record fields reject unoffered keys", x.send("Region",[{"recordChoice":9}])[0],400)
     eq("plural record fields accept offered keys", x.send("Region",[{"recordChoice":8}])[0],200)
 
-    log = make("Journal",[{"name":"stamp","type":"DateTime"}])
+    log = make("Journal",[{"name":"stamp","type":"DateTime"},{"name":"author","type":"Text"}])
     assert sql("insert into appdata.flx_journal(id,title,stamp) values (1,'Arrived','2025-01-02'),(2,'Departed','2025-01-03')")
     history = """a!eventHistoryListField(eventData: {a!eventData(
         recordType: 'recordType!FLX Journal', timestamp: 'recordType!FLX Journal.fields.stamp',
@@ -1244,7 +1294,7 @@ def exercise_generated(adm, ben, sql, sql_one):
     eq("event labels use the filtered row", [e["label"] for e in x.ui["events"]], ["ARRIVED"])
     x = Screen(adm,kind="preview",expression=history.replace("value:1", "value:9"))
     eq("no event rows do not evaluate the label", x.ui["events"], [])
-    assert sql("insert into appdata.flx_journal select i,'Log '||i,'2025-01-04' from generate_series(3,103) i")
+    assert sql("insert into appdata.flx_journal(id,title,stamp) select i,'Log '||i,'2025-01-04' from generate_series(3,103) i")
     x = Screen(adm,kind="preview",expression=history.replace('operator:"="','operator:">="'))
     eq("first hundred events", (len(x.ui["events"]),x.ui["more"]), (100,True))
     request = dict(screen=x.r["screen"],id=x.ui["#id"],historyPage=1)
@@ -1265,6 +1315,48 @@ def exercise_generated(adm, ben, sql, sql_one):
     eq("final events after merging short sources",([e["label"] for e in last["events"]],last["more"]),(["LOG 103","DEPARTED","ARRIVED"],False))
     eq("negative history page refused",adm("POST","/suite/api/event",dict(request,historyPage=-1))[0],400)
     eq("history stops at 5,000 events",adm("POST","/suite/api/event",dict(request,historyPage=50))[0],400)
+    section("Replies on event records")
+    def viewers(users):
+        c,r=adm("PUT",path+log,dict(version=obj(log)["version"],roles={"record_type_viewer":{"users":users}}))
+        assert c==200,r
+    assert sql("update appdata.flx_journal set author='ben' where id=1")
+    viewers(["ben","dee"])
+    comments = history.replace("eventTypeName:", "user:'recordType!FLX Journal.fields.author', comment:'recordType!FLX Journal.fields.title', eventTypeName:")
+    def timeline(person, expr=comments): return Screen(person,kind="preview",expression=expr)
+    def reply(x, message, key=None):
+        return x.c("POST","/suite/api/event",dict(screen=x.r["screen"],id=x.ui["#id"],historyPage=0,
+            reply=dict(thread=key or x.ui["events"][0]["thread"],message=message)))
+    def alerts(person): return person("GET","/suite/api/home")[1]["replyAlerts"]
+    first = timeline(adm)
+    assert first.ui["events"],first.r
+    check("record lookup stays on server", "source" not in first.ui["events"][0])
+    eq("invalid thread",reply(first,"guess","other")[0],403)
+    eq("empty reply",reply(first,"   ")[0],400)
+    eq("reply size bound",reply(first,"a"*2001)[0],400)
+    eq("reply as current reader",reply(first,"Welcome")[0],200)
+    eq("original author notified", [m["comment"] for m in alerts(ben)], ["Welcome"])
+    eq("no self notification",alerts(adm),[])
+    other = timeline(dee,comments.replace("eventTypeName:", "allowUsersToReply:false,eventTypeName:"))
+    eq("read-only history shares replies",[m["comment"] for m in other.ui["events"][0]["replies"]],["Welcome"])
+    eq("read-only enforced",reply(other,"No")[0],403)
+    opened = timeline(dee)
+    eq("second participant",reply(opened,"Thanks")[0],200)
+    eq("first respondent notified",[m["comment"] for m in alerts(adm)],["Thanks"])
+    eq("one alert per discussion",[m["comment"] for m in alerts(ben)],["Thanks"])
+    aid = alerts(adm)[0]["id"]
+    adm("POST",f"/suite/api/reply-alerts/{aid}/dismiss",{})
+    eq("dismiss reply alert",alerts(adm),[])
+    rule = dict(everyone=True,expr="a!queryFilter(field:'recordType!FLX Journal.fields.id',operator:\"<>\",value:1)")
+    c,r=adm("PUT",path+log,dict(version=obj(log)["version"],lists={"rowSecurity":[rule]}))
+    assert c==200,r
+    eq("row rule hides existing alert",alerts(ben),[])
+    eq("open screen loses reply access",reply(opened,"Too late")[0],403)
+    eq("another reply",reply(first,"Done")[0],200)
+    eq("no new notification for removed participants",sql_one("select count(*) from pp_reply_alert where reply=(select max(id) from pp_event_reply)"),"0")
+    eq("thread order across screens",[m["actor"] for m in timeline(adm).ui["events"][0]["replies"]],["admin","dee","admin"])
+    assert sql("update appdata.flx_journal set title='Replaced' where id=1")
+    eq("old comment cannot receive new replies",reply(first,"Stale")[0],403)
+    eq("replacement starts empty",timeline(adm).ui["events"][0]["replies"],[])
     assert sql("create table appdata.flx_country(code text primary key, title text, rate numeric, day date)")
     fields = adm("GET",studio+"tables/flx_country")[1]
     c,country=adm("POST",studio+"objects",dict(app=app["uuid"],kind="recordType",name="FLX Country",table="flx_country",fields=fields,importTable=True))
@@ -2257,6 +2349,7 @@ def main():
         if n == "ana": eq("a one-time password only allows changing it", x("GET", "/suite/api/home")[0], 403)
         x("POST", "/suite/api/password", {"old": r["password"], "new": passwords[n]}); P[n] = Client(a, n, passwords[n])
     ana, ben, dee, zed = (P[n] for n in ("ana", "ben", "dee", "zed"))
+    exercise_presets(adm, ben, b)
     eq("designers cannot compare", dee.form(f"{DEP}/comparisons", meta, pk_zip)[0], 403)
     eq("designers cannot promote", dee.form(f"{DEP}/deployments", meta, pk_zip)[0], 403)
     before_sessions = sql_one("select count(*) from pp_session where username='ana'")
@@ -4533,6 +4626,7 @@ def main():
     for title, params, want in [("Printed",args,"Hello A & <B>"), ("Snapshot",[P_("Interface",'a!formLayout(label: "Status", contents: {a!textField(value: "Sent"), a!textField(value: "Hidden", showWhen: false)})')],"Sent")]:
         pdf = generated(generate("pdf",title,params))
         check("PDF text "+title, pdf.startswith(b"%PDF-") and want.encode().hex().upper().encode() in pdf and b"48696464656E" not in pdf)
+        if title == "Printed": check("Word PDF includes merged box text", b"Box A & <B>".hex().upper().encode() in pdf)
     text_id = adm.upload("letter.txt","For ###name### — €5".encode())
     text_pdf = generated(generate("pdf","Text letter",[P_("Template",f'todocument("{text_id}")'),args[1]]))
     check("text template prints punctuation", "For A & <B> — €5".encode("cp1252").hex().upper().encode() in text_pdf)
@@ -7233,7 +7327,7 @@ def main():
     exercise_insight_versions(Client(a, key=dk), sql)
     exercise_archived_timings(Client(a, key=dk), sql)
     exercise_special_repair(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
-    exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
+    exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one, Client(a, "dee", passwords["dee"]))
     exercise_exported(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one, pr, Client(a,"dee",passwords["dee"]))
 
@@ -7281,7 +7375,8 @@ def main():
     # As if a newer version had added tables that refer to older ones
     assert sql("create table pp_later(username text references pp_user(username)); create table appdata.later(id int, f text references public.pp_user(username)); insert into appdata.later values (1)")
     r = a.cli("restore", TMP / "b.tar"); check("restore asks for --yes", r.returncode != 0, r)
-    a.cli("stop"); b.cli("stop"); r = a.cli("restore", TMP / "b.tar", "--yes"); check("restore", r.returncode == 0, r.stdout + r.stderr); a.cli("start")
+    a.cli("stop"); b.cli("stop"); r = a.cli("restore", TMP / "b.tar", "--yes"); check("restore", r.returncode == 0, r.stdout + r.stderr)
+    exercise_online_indexes(a,b,sql,sql_one)
     left = len(Client(a, key=dk)("GET", "/suite/webapi/equipment-requests")[1]); eq("data is back", left, before)
     eq("tables a newer version added don't stop a restore",sql_one("select (to_regclass('pp_later') is null)::text||(select count(*) from appdata.later)"),"true1")
     logs = "".join(f.read_text() for n in (a, b, prod) for f in n.home.rglob("server.log")); check("no panics or passwords in the logs", "panicked" not in logs and "first console pw" not in logs and dk not in logs, [l for l in logs.splitlines() if "panick" in l][:3])

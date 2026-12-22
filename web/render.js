@@ -39,8 +39,24 @@ export function eventHistory(events, v = {}) {
     const at = new Date(e.at.replace(' ', 'T') + 'Z');
     const stamp = v.formatTimestamp === 'DATE' ? at.toLocaleDateString(undefined, options) : at.toLocaleString(undefined, options);
     const changes = e.changes?.length && h('ul', {}, e.changes.map(c => h('li', {}, h('strong', {}, c.label), ' ', value(c.old), ' → ', value(c.new))));
+    const replies = e.thread && h('ol', { 'aria-label': 'Replies' });
+    const draw = () => fill(replies, e.replies.map(r => h('li', {}, h('strong', {}, r.actor),
+      h('span', { class: 'muted' }, ' · ' + new Date(r.at.replace(' ', 'T') + 'Z').toLocaleString(undefined, options)),
+      h('p', {}, r.comment))));
+    if (replies) draw();
+    const reply = e.canReply && v.reply && h('button', { type: 'button', class: 'linkish', onclick: () => {
+      const input = h('textarea', { rows: 4, maxlength: 2000, 'aria-label': 'Reply' });
+      dialog('Reply to comment', [h('p', {}, e.comment), input], [['Cancel', () => {}], ['Post reply', async () => {
+        if (!input.value.trim()) { input.focus(); return false; }
+        const result = await v.reply(e.page, { thread: e.thread, message: input.value });
+        if (!result) return false;
+        e.replies.push(result);
+        draw();
+      }, 'primary']]);
+      input.focus();
+    } }, 'Reply');
     return h('li', {}, eventAvatar(v, e.actor), h('strong', {}, e.label || e.operation), e.actor && [' by ', e.actor],
-      h('span', { class: 'muted' }, ' · ' + stamp), e.comment && h('p', {}, e.comment),
+      h('span', { class: 'muted' }, ' · ' + stamp), e.comment && h('p', {}, e.comment), replies, reply,
       changes ? v.collapseDetailsByDefault ? h('details', {}, h('summary', {}, 'Changes'), changes) : changes : null);
   }));
 }
@@ -51,7 +67,7 @@ export function historyPages(v, next) {
   let oldest = false, page = 0;
   const update = () => {
     const term = search?.value?.trim().toLowerCase() || '';
-    const rows = events.filter(e => [e.actor, e.label, e.operation, e.comment].join(' ').toLowerCase().includes(term));
+    const rows = events.filter(e => [e.actor, e.label, e.operation, e.comment, ...list(e.replies).flatMap(r => [r.actor, r.comment])].join(' ').toLowerCase().includes(term));
     fill(body, eventHistory(oldest ? rows.reverse() : rows, v));
   };
   const search = v.showSearchBox && h('input', { type: 'search', 'aria-label': 'Search events', placeholder: 'Search events', oninput: update });
@@ -75,6 +91,7 @@ export function historyPages(v, next) {
   return h('div', {}, h('div', { class: 'row' }, search, reverse), body, more);
 }
 function historyList(v, cx) {
+  v = { ...v, reply: (page, reply) => cx.history(v['#id'], page, reply) };
   const full = () => historyPages(v, page => cx.history(v['#id'], page));
   const preview = v.eventStyle === 'PREVIEW_LIST' || !v.eventStyle && v.previewListPageSize != null;
   const limit = Math.max(1, Math.min(10, Number(v.previewListPageSize) || 5));
@@ -1019,18 +1036,35 @@ export function downloads(url, onclick) {
 function gridCell(v, i, content, style) {
   return i + 1 === v.rowHeader ? h('th', { scope: 'row', style }, content) : h('td', { style }, content);
 }
+// Retrying an import after a lost response must not duplicate a preset.
+function mergeFilters(saved, local) {
+  const next = [...saved];
+  for (const x of local) {
+    const sameName = next.find(y => x.name === y.name);
+    if (sameName) {
+      if (x.search !== sameName.search || Object.keys({ ...x.filters, ...sameName.filters })
+        .some(k => JSON.stringify(x.filters[k]) !== JSON.stringify(sameName.filters[k]))) {
+        throw new Error('Rename the account filter “' + x.name + '” and reload to import both.');
+      }
+      continue;
+    }
+    next.push({ ...x, default: !!x.default && !next.some(y => y.default) });
+  }
+  return next;
+}
 // Keep saved searches separate by person, page, component and filter definition.
 // Only save on request. Never write portal searches or a designer's preview.
 function savedFilters(v, cx, filters, current, search, apply) {
   if (!session.user || cx.design || location.pathname.startsWith('/suite/portal/') || !(search || filters.length)) return;
   const definition = filters.map(f => [f.id, f.kind, f.multiple]).sort(([a], [b]) => a.localeCompare(b));
-  const key = 'pp-grid-' + JSON.stringify([session.user.username, !!search,
-    filters.length ? definition : [location.pathname, v['#id']]]);
+  const username = session.user.username;
+  const scope = [!!search, filters.length ? definition : [location.pathname, v['#id']]];
+  const key = 'pp-grid-' + JSON.stringify([username, ...scope]);
+  const request = changes => api('POST', 'grids/filters', { username, grid: JSON.stringify(scope), ...changes });
+  // One read per screen, even when typing elsewhere redraws the grid during import.
+  const cache = cx.presets ??= new Map();
   const box = h('span', { class: 'row wrap' });
-  let saved;
-  try { saved = JSON.parse(localStorage.getItem(key) || '[]'); } catch { return; }
-  if (!Array.isArray(saved)) return;
-  saved = saved.filter(x => typeof x?.name === 'string' && typeof x.search === 'string' && x.filters && typeof x.filters === 'object');
+  let saved, writing = false;
   function use(x) {
     // A missing option must not silently widen the set of records.
     const selected = {};
@@ -1043,19 +1077,41 @@ function savedFilters(v, cx, filters, current, search, apply) {
     }
     apply({ filters: selected, search: x.search });
   }
-  if (cx.defaults && !cx.defaults.has(v['#id'])) {
-    cx.defaults.add(v['#id']);
-    const first = saved.find(x => x.default);
-    if (first && !v.search && v.startIndex === 1) queueMicrotask(() => use(first));
+  async function load() {
+    let rows = await request();
+    let raw;
+    try { raw = localStorage.getItem(key); } catch { /* Storage may be disabled. */ }
+    if (raw) {
+      try {
+        const next = mergeFilters(rows, JSON.parse(raw));
+        if (next.length !== rows.length) rows = await request({ previous: rows, presets: next });
+        if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
+      } catch (e) {
+        if (box.isConnected) toast('Filters remain in this browser. ' + e.message, true);
+      }
+    }
+    return rows;
+  }
+  function show(rows) {
+    if (!box.isConnected || session.user?.username !== username) return;
+    saved = rows;
+    draw();
+    if (cx.defaults && !cx.defaults.has(v['#id'])) {
+      cx.defaults.add(v['#id']);
+      const first = saved.find(x => x.default);
+      if (first && !v.search && v.startIndex === 1 && !search?.value && !cx.filters?.has(v['#id'])) use(first);
+    }
   }
   const manage = () => {
     const name = h('input', { maxlength: 80, required: true, placeholder: 'Filter name', 'aria-label': 'Filter name' });
     const error = h('p', { role: 'alert', class: 'error' });
-    const write = next => {
+    const write = async next => {
+      if (writing) return false;
+      writing = true;
       error.textContent = '';
-      try { localStorage.setItem(key, JSON.stringify(next)); }
-      catch { error.textContent = 'This browser could not store the filters.'; return false; }
-      saved = next;
+      try { saved = await request({ previous: saved, presets: next }); cache.set(key, Promise.resolve(saved)); }
+      catch (e) { error.textContent = e.message; return false; }
+      finally { writing = false; }
       draw();
       return true;
     };
@@ -1069,8 +1125,8 @@ function savedFilters(v, cx, filters, current, search, apply) {
     })].filter(Boolean).join(' · ') || 'All records';
     const listSaved = () => fill(entries, saved.map((x, i) => {
       const rename = h('input', { value: x.name, maxlength: 80, 'aria-label': 'Rename ' + x.name });
-      const update = next => {
-        if (!write(next)) return;
+      const update = async next => {
+        if (!await write(next)) return;
         listSaved();
         (entries.children[Math.min(i, saved.length - 1)]?.querySelector('summary') || name).focus();
       };
@@ -1087,7 +1143,7 @@ function savedFilters(v, cx, filters, current, search, apply) {
           h('button', { type: 'button', class: 'btn small danger', onclick: () => update(saved.filter(y => y !== x)) }, 'Delete')));
     }));
     listSaved();
-    const panel = dialog('Manage filters', [entries, h('p', {}, 'Save the current search and filters in this browser for this account.'), name, h('label', { class: 'one' }, automatic, 'Set as default'), error],
+    const panel = dialog('Manage filters', [entries, h('p', {}, 'Save the current search and filters for this account on all devices.'), name, h('label', { class: 'one' }, automatic, 'Set as default'), error],
       [['Close', () => {}], ['Save filters', () => {
         const label = name.value.trim();
         if (!label || saved.some(x => x.name === label)) {
@@ -1108,7 +1164,11 @@ function savedFilters(v, cx, filters, current, search, apply) {
       use(saved[+e.target.value]);
     }
   }), v.showManageFiltersMenu !== false && h('button', { type: 'button', class: 'btn small', onclick: manage }, 'Manage filters'));
-  draw();
+  if (!cache.has(key)) cache.set(key, load());
+  cache.get(key).then(show).catch(e => {
+    cache.delete(key);
+    if (box.isConnected) toast('Could not load saved filters. ' + e.message, true);
+  });
   return box;
 }
 function grid(v, cx) {
@@ -2125,7 +2185,7 @@ export function runScreen(el, opened, o) {
     return found;
   };
   cx.ask = (id, suggest, page) => query(id, { suggest, page });
-  cx.history = (id, historyPage) => query(id, { historyPage });
+  cx.history = (id, historyPage, reply) => query(id, { historyPage, reply });
   // Redrawing between mouse down and mouse up would swallow the click
   const down = () => { held = true; }, up = () => setTimeout(() => { held = false; if (later) { later = null; draw(); } }, 0);
   el.addEventListener('pointerdown', down); host.addEventListener('pointerup', up); host.addEventListener('pointercancel', up);
@@ -2133,7 +2193,7 @@ export function runScreen(el, opened, o) {
   async function enter(task) {
     opened = await api('POST', 'screen', { kind: 'task', id: task });
     conflict = null; cx.invalid.clear(); outbox.length = 0;
-    opening = true; typed = false; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.defaults.clear(); cx.legends.clear(); o.chain(opened.title);
+    opening = true; typed = false; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.defaults.clear(); cx.presets?.clear(); cx.legends.clear(); o.chain(opened.title);
     schedule(opened.refreshMs); if (opened.responsive) watchWidth();
     soon();
   }

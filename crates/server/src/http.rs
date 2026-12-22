@@ -264,7 +264,11 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("GET", ["home"]) => tx(app, &u, |h| {
             let sites: Vec<J> = h.reg.of("site").iter().filter(|o| h.can(o) >= Level::Viewer).map(|o| json!({ "name": ui::site_name(h, o), "url": o.data["urlStub"], "description": o.description, "accent": ui::site_color(h, o, "accentColor") })).collect();
             let reports: Vec<J> = h.reg.of("report").iter().filter(|o| h.can(o) >= Level::Viewer && o.data["task"] != true).map(|o| json!({ "name": o.name, "url": o.data["urlStub"], "description": o.description })).collect();
-            Ok(Resp::json(json!({ "sites": sites, "reports": reports, "tasks": tasks(h)?, "mentions": crate::news::alerts(h)?, "processAlerts": crate::proc::alerts(h)?, "branding": admin::branding(&mut h.c.borrow_mut())? })))
+            Ok(Resp::json(json!({ "sites": sites, "reports": reports, "tasks": tasks(h)?, "mentions": crate::news::alerts(h)?, "replyAlerts": crate::replies::alerts(h)?, "processAlerts": crate::proc::alerts(h)?, "branding": admin::branding(&mut h.c.borrow_mut())? })))
+        }),
+        ("POST", ["reply-alerts", id, "dismiss"]) => tx(app, &u, |h| {
+            h.c.borrow_mut().execute("delete from pp_reply_alert where username=$1 and reply=$2", &[&u.username, &id.parse::<i64>()?])?;
+            ok()
         }),
         ("POST", ["process-alerts", id, "dismiss"]) => tx(app, &u, |h| {
             h.c.borrow_mut().execute("delete from pp_process_alert where username=$1 and id=$2", &[&u.username, &id.parse::<i64>()?])?;
@@ -276,6 +280,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             crate::proc::handoff(h, id.parse()?, action, data["username"].as_str().unwrap_or(""))?;
             ok()
         }),
+        ("POST", ["grids", "filters"]) => tx(app, &u, |h| Ok(Resp::json(ui::grid_filters(h, &r.json()?)?))),
         ("GET", ["grids", "export"]) => tx(app, &u, |h| ui::export_grid(h, &r.q("screen").unwrap_or_default(), &r.q("id").unwrap_or_default(), r.q("format"))),
         ("GET", ["records", rt, "export"]) => tx(app, &u, |h| ui::export(h, rt, r.q("screen"), r.q("format"))),
         ("GET", ["tasks"]) => tx(app, &u, |h| Ok(Resp::json(json!(tasks(h)?)))),

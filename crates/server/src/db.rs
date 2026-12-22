@@ -47,7 +47,47 @@ pub fn background(f: impl FnOnce()) { f() }
 /// Creates or updates tables. Safe to run from several nodes at once.
 pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
     let mut c = p.get()?;
+    // Keep the migration lock across the commit and all four concurrent builds.
+    // A blocking SELECT could hold an old snapshot that the index builder needs to drain.
+    #[cfg(not(target_arch = "wasm32"))]
+    while !c.query_one("select pg_try_advisory_lock(7271001)", &[])?.get::<_, bool>(0) {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let result = migrate_locked(&mut c, log);
+    #[cfg(not(target_arch = "wasm32"))]
+    c.execute("select pg_advisory_unlock(7271001)", &[])?;
+    result
+}
+
+// Both sides of the user-or-group filter need an index for sparse assignments.
+// Statistics for lower(id) let the planner start with recent tasks for busy assignees.
+const INDEXES: &[(&str, &str, &str)] = &[
+    ("pp_monitor_order", "pp_process", "((status='paused') desc, started_at desc)"),
+    ("pp_task_open_date", "pp_task", "(created_at desc) where status in ('assigned','accepted')"),
+    ("pp_assignee_user", "pp_task_assignee", "(lower(id),task)"),
+    ("pp_assignee_group", "pp_task_assignee", "(id,task) where kind='group'"),
+];
+
+#[cfg(not(target_arch = "wasm32"))]
+fn concurrent_indexes(c: &mut Conn, log: &crate::log::Log) -> Result<()> {
+    for &(name, table, definition) in INDEXES {
+        // A cancelled CREATE leaves an invalid index. IF NOT EXISTS would silently keep it.
+        // Check on every start, even when the schema fingerprint was already committed.
+        if let Some(r) = c.query_opt("select indisvalid from pg_index where indexrelid=to_regclass($1)
+            and indrelid=to_regclass($2) and not indisunique", &[&name, &table])? {
+            if r.get::<_, bool>(0) { continue }
+            log.warn(&format!("Rebuilding incomplete index {name}"));
+            c.batch_execute(&format!("drop index concurrently {name}"))?;
+        }
+        log.info(&format!("Building {name} concurrently"));
+        c.batch_execute(&format!("create index concurrently {name} on {table} {definition}"))?;
+    }
+    Ok(())
+}
+
+fn migrate_locked(c: &mut Conn, log: &crate::log::Log) -> Result<()> {
     let mut t = c.transaction()?;
+    #[cfg(target_arch = "wasm32")]
     t.execute("select pg_advisory_xact_lock(7271001)", &[])?;
     // DDL locks whole tables even when nothing changes. A node starting next to busy ones
     // skips it when this exact schema.sql is already applied, so it can't deadlock with them.
@@ -56,7 +96,14 @@ pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
     let applied = t.query_one("select to_regclass('pp_setting') is not null", &[])?.get::<_, bool>(0)
         // Written in the same transaction as 'schema': an older Papillon that rewrites 'schema' alone invalidates it
         && t.query_opt("select 1 from pp_setting f join pp_setting v on v.key='schema' and v.xmin=f.xmin where f.key='schema-sql' and f.value=to_jsonb($1::text)", &[&fingerprint])?.is_some();
-    if !applied { t.batch_execute(sql)?; }
+    if !applied {
+        t.batch_execute(sql)?;
+        // The browser sample has a single worker and no other writers.
+        #[cfg(target_arch = "wasm32")]
+        for &(name, table, definition) in INDEXES {
+            t.batch_execute(&format!("create index if not exists {name} on {table} {definition}"))?;
+        }
+    }
     t.batch_execute(include_str!("repairs.sql"))?;
     let v = t.query_opt("select value from pp_setting where key='schema'", &[])?
         .and_then(|r| r.get::<_, serde_json::Value>(0).as_i64()).unwrap_or(0);
@@ -93,6 +140,8 @@ pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
     t.execute("insert into pp_setting values ('schema', $1) on conflict (key) do update set value=$1", &[&serde_json::json!(SCHEMA_VERSION)])?;
     t.execute("insert into pp_setting values ('schema-sql', to_jsonb($1::text)) on conflict (key) do update set value=excluded.value", &[&fingerprint])?;
     t.commit()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    concurrent_indexes(c, log)?;
     for (column, converted, skipped) in embedded {
         let line = format!("Embedded values in {column} converted {converted}, skipped {skipped}");
         if skipped > 0 { log.warn(&line) } else { log.info(&line) }
