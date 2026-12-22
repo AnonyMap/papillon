@@ -2074,6 +2074,52 @@ def main():
         eq(kind + " refuses another uploader's document", form.send("Attach", [own[0]["id"], foreign])[0], 400)
         eq(kind + " retains existing document", attachment(f'todocument("{foreign}")').send("Attach", [foreign])[0], 200)
         eq(kind + " can clear", form.send("Attach", [])[0], 200)
+    # a!submitUploadedFiles() files uploads without a submit button, and a document as target gets a new version
+    assert sql("insert into pp_folder(id,name,parent,created_by) values ('f-submitted','Submitted',null,'admin')")
+    place = lambda d: sql_one(f"select coalesce(folder,'none') from pp_document where id='{d}'")
+    def uploader(target, save="a!submitUploadedFiles(onSuccess: a!save(local!said, \"Filed\"), onError: a!save(local!said, fv!error.message))", kind="fileUploadField"):
+        return Screen(adm, kind="preview", expression=f"""a!localVariables(local!doc: null, local!other: null, local!said: "Nothing yet", {{
+            a!{kind}(label: "File", target: {target}, value: local!doc, saveInto: local!doc),
+            a!{kind}(label: "Other", target: {target}, value: local!other, saveInto: local!other),
+            a!textField(label: "Said", value: local!said, readOnly: true),
+            a!buttonWidget(label: "Keep", submit: false, saveInto: {save})}})""")
+    said = lambda form: find(form.ui, labelled("Said"))["value"]
+    for kind in ("fileUploadField", "signatureField"):
+        form = uploader('tofolder("f-submitted")', kind=kind); d = adm.upload("sheet.png", b"\x89PNG\r\n\x1a\n")
+        form.send("File", [d]); eq(kind + " waits for a!submitUploadedFiles", place(d), "none")
+        eq(kind + " is filed by it", (form.send("Keep")[0], said(form), place(d)), (200, "Filed", "f-submitted"))
+        eq("submitting again is harmless", (form.send("Keep")[0], place(d)), (200, "f-submitted"))
+    form = uploader('tofolder("f-submitted")', save="a!submitUploadedFiles(documents: local!other)"); d, e_ = adm.upload("one.txt", b"1"), adm.upload("two.txt", b"2")
+    form.send("File", [d]); form.send("Other", [e_]); form.send("Keep")
+    eq("documents limits which files are submitted", (place(d), place(e_)), ("none", "f-submitted"))
+    form = uploader('tofolder("f-nowhere")'); d = adm.upload("lost.txt", b"1"); form.send("File", [d]); c, r = form.send("Keep")
+    check("a folder that can't take files runs onError", c == 200 and "Editor rights" in said(form) and place(d) == "none", said(form))
+    check("it doesn't run while a screen is shown", "only run when something is saved" in json.dumps(Screen(adm, kind="preview", expression="a!submitUploadedFiles()").r))
+    manual = adm.upload("manual.txt", b"first"); assert sql(f"update pp_document set folder='f-submitted' where id='{manual}'")
+    revision = lambda d: sql_one(f"select version||' '||name from pp_document where id='{d}'")
+    form = uploader(f'todocument("{manual}")'); d = adm.upload("changed.txt", b"second"); form.send("File", [d]); form.send("Keep"); form.send("Keep")
+    eq("a document as target gets one new version and keeps its name", (said(form), revision(manual), adm.raw("GET", base + "/" + manual)[1]), ("Filed", "2 manual", b"second"))
+    eq("the earlier version stays in its history", adm.raw("GET", base + "/" + manual + "/versions/1")[1], b"first")
+    form = uploader(f'todocument("{manual}")'); form.send("File", [adm.upload("wrong.png", b"\x89PNG\r\n\x1a\n")]); form.send("Keep")
+    check("the new version needs the same kind of file", ".txt" in said(form) and revision(manual) == "2 manual", said(form))
+    form = uploader(f'todocument("{manual}")'); form.send("File", [adm.upload("x.txt", b"x"), adm.upload("y.txt", b"y")]); form.send("Keep")
+    check("and one file", "one file" in said(form) and revision(manual) == "2 manual", said(form))
+    assert sql(f"update pp_document set locked_by='someone' where id='{manual}'")
+    form = uploader(f'todocument("{manual}")'); form.send("File", [adm.upload("x.txt", b"x")]); c, r = form.send("Keep")
+    check("a locked document can't be replaced by an upload", "nlock this document" in said(form) and revision(manual) == "2 manual", (c, r, said(form)))
+    assert sql(f"update pp_document set locked_by=null where id='{manual}'")
+    form = Screen(adm, kind="preview", expression="""a!localVariables(local!doc: null, {
+        a!fileUploadField(label: "Proof", value: local!doc, saveInto: local!doc, maxSelections: 2, fileNames: "Proof: " & fv!file.name & " " & fv!file.size,
+          validations: {if(length(fv!files) > 1, "One is enough", null), if(contains(touniformstring(fv!files.extension), "exe"), "No programs", null), if(sum(fv!files.size) > 5, "Too big", null)}),
+        a!buttonWidget(label: "Go", submit: true)})""")
+    proof = lambda: find(form.ui, labelled("Proof"))
+    small, large = adm.upload("a.txt", b"123"), adm.upload("b.exe", b"1234567")
+    check("an empty upload passes checks on fv!files", form.status == 200 and not [x for x in proof().get("validations") or [] if x], form.r)
+    c, r = form.send("Proof", [small]); eq("fileNames names the upload from fv!file", (c, proof()["value"]["label"]), (200, "Proof_ a 3"))
+    form.send("Proof", [small, large]); eq("validations read each file's extension and size", [x for x in proof()["validations"] if x], ["One is enough", "No programs", "Too big"])
+    eq("a file already there keeps its name", proof()["value"][0]["label"], "Proof_ a 3")
+    eq("and they stop the form", len(form.send("Go")[1].get("problems", [])) >= 3, True)
+    eq("maxSelections is checked on the server", form.send("Proof", [small, large, adm.upload("c.txt", b"1")])[0], 400)
     # A grid selection is rows the grid showed, as plain keys
     pick = Screen(adm, kind="preview", expression='a!localVariables(local!sel: {}, {a!gridField(label: "Pick", data: {a!map(id: 1, n: "a"), a!map(id: 2, n: "b"), a!map(id: 3, n: "c")}, columns: a!gridColumn(label: "N", value: fv!row.n), selectable: true, maxSelections: 2, selectionValue: local!sel, selectionSaveInto: local!sel), a!textField(label: "Got", value: joinarray(local!sel, ","), readOnly: true)})')
     grid = find(pick.ui, labelled("Pick")); keys = grid.get("ids") or [1, 2, 3]
@@ -5119,11 +5165,12 @@ def main():
     # As in Appian, an upload with a target folder is filed there when the form is submitted, by the
     # service account, which needs Editor rights on the folder. Unfiled visitor files stay on the screen.
     assert sql("insert into pp_folder(id,name,parent,created_by) values ('f-visitor-files','Visitor files',null,'zed'),('f-closed-files','Closed',null,'admin')")
-    filing = adm("POST", S+"objects", {"kind":"interface", "name":"FLT_Filing", "app":mine["uuid"]})[1]["uuid"]
-    assert adm("PUT", S+"objects/"+filing, {"version":1, "change":{"params":[{"name":"to","type":"Text"},{"name":"peek","type":"Text"}], "expression":"""a!localVariables(local!doc: null(), {
+    FILING = """a!localVariables(local!doc: null(), {
         a!textField(label: "Seen", readOnly: true, value: if(isnull(ri!peek), "", a!doesDocumentExist(todocument(ri!peek)))),
         a!fileUploadField(label: "Scan", target: tofolder(ri!to), value: local!doc, saveInto: local!doc),
-        a!buttonWidget(label: "File it", submit: true)})"""}})[0] == 200
+        a!buttonWidget(label: "File it", submit: true)})"""
+    filing = adm("POST", S+"objects", {"kind":"interface", "name":"FLT_Filing", "app":mine["uuid"]})[1]["uuid"]
+    assert adm("PUT", S+"objects/"+filing, {"version":1, "change":{"params":[{"name":"to","type":"Text"},{"name":"peek","type":"Text"}], "expression":FILING}})[0] == 200
     saved = adm("GET", S+"objects/"+po)[1]
     pages = saved["data"]["pages"] + [{"name":"Filing", "url":"filing", "target":filing, "parameters":["to","peek"]}]
     assert adm("PUT", S+"objects/"+po, {"version":saved["version"], "portal":{"pages":pages}})[0] == 200
@@ -5141,6 +5188,18 @@ def main():
     eq("people with rights on the folder can", adm("GET", "/suite/api/documents/"+d)[0], 200)
     c, done, d = filed("f-closed-files")
     check("without Editor rights on the folder the form says so and keeps the file", c == 400 and "Editor rights" in json.dumps(done) and sql_one(f"select folder is null and portal_screen is not null from pp_document where id='{d}'") == "t", (c, done))
+    # A document as target gets a new version from a visitor, if the service account has Editor rights where it is
+    versioned = adm("GET", S+"objects/"+filing)[1]
+    assert adm("PUT", S+"objects/"+filing, {"version":versioned["version"], "change":{"expression":FILING.replace("tofolder(ri!to)", "todocument(ri!to)")}})[0] == 200
+    saved = adm("GET", S+"objects/"+po)[1]
+    mine_ = sql_one("select id from pp_document where folder='f-visitor-files' and from_portal is not null limit 1")
+    assert sql("""insert into pp_document(id,name,ext,size,folder,bytes,created_by) values
+        ('d-open-notice','Notice','pdf',3,'f-visitor-files','old','admin'), ('d-closed-notice','Notice','pdf',3,'f-closed-files','old','admin'), ('d-loose-notice','Notice','pdf',3,null,'old','zed')""")
+    version_ = lambda d: sql_one(f"select version from pp_document where id='{d}'")
+    eq("a visitor's upload can be a new version of the target document", (filed("d-open-notice")[0], version_("d-open-notice")), (200, "2"))
+    for other, why in (("d-closed-notice", "in a folder the account can't edit"), ("d-loose-notice", "that isn't in a folder"), (mine_, "another visitor sent"), ("d-missing", "that doesn't exist")):
+        c, done, _ = filed(other)
+        check("but not of a document " + why, c == 400 and "Editor rights" in json.dumps(done) and version_(other) in ("1", ""), (c, done))
     def portal_warnings(uid):
         findings = adm("GET", S+"health?object="+uid)[1]["findings"]
         return [x["text"] for x in findings if x["group"] == "Portal URL parameters" and x["level"] == "warning"]

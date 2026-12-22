@@ -219,6 +219,8 @@ create index if not exists pp_document_portal on pp_document(portal_screen) wher
 alter table pp_document add column if not exists from_portal text;
 create index if not exists pp_document_from_portal on pp_document(from_portal) where from_portal is not null;
 create index if not exists pp_process_portal on pp_process(portal_screen) where portal_screen is not null;
+-- An upload already saved as a new version of this document, so submitting the form again doesn't add another
+alter table pp_document add column if not exists version_of text;
 alter table pp_document add column if not exists object_key text;
 -- Enforce the hold under the writer's row lock, including package imports and recursive deletes.
 alter table pp_document add column if not exists locked_by text;

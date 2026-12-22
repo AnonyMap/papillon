@@ -751,35 +751,51 @@ fn find(v: &Value, id: &str) -> Option<Value> {
         _ => None,
     }
 }
-/// As in Appian, a file upload with a target folder files what was uploaded into it when the form is submitted.
-/// In a portal the service account files them, so it needs Editor rights on the folder. Only files this
-/// person uploaded on this screen move, and only once: a filed document leaves the portal screen.
-fn file_uploads(h: &PHost, tree: &Value) -> Result<()> {
-    let mut fields = vec![];
-    uploads_in(tree, &mut fields);
+/// As in Appian, a file upload (or signature) with a target files what was uploaded there: into a folder,
+/// or as a new version of a document. It happens when the form is submitted, or when a!submitUploadedFiles() runs.
+/// In a portal the service account files them, so it needs Editor rights on the target. Only files this
+/// person uploaded on this screen are filed, and only once: a filed document leaves the portal screen.
+/// `only` limits it to these document IDs. Returns the documents filed.
+pub(crate) fn file_uploads(h: &PHost, fields: &[(Value, Vec<Value>)], only: Option<&[String]>) -> Result<Vec<String>> {
+    let mut done = vec![];
     for (target, docs) in fields {
-        // A folder or knowledge center, or its ID. A document as target (Appian's new version) isn't supported yet
-        let folder = match &target { Value::Obj(o) if o.kind != "document" => o.id.clone(), Value::Text(_) | Value::Int(_) => target.to_text(), _ => continue };
         // Documents that come with an application are part of the design and never move
-        let ids: Vec<String> = docs.iter().filter_map(|d| match d { Value::Obj(o) if o.kind == "document" && h.reg.get(&o.id).is_none() => Some(o.id.clone()), _ => None }).collect();
+        let ids: Vec<String> = docs.iter().filter_map(|d| match d { Value::Obj(o) if o.kind == "document" && h.reg.get(&o.id).is_none() => Some(o.id.clone()), _ => None })
+            .filter(|id| only.is_none_or(|l| l.contains(id))).collect();
         if ids.is_empty() { continue }
-        let mine: Vec<String> = h.c.borrow_mut().query("select id from pp_document where id=any($1) and lower(created_by)=lower($2) and folder is null and portal_screen is not distinct from $3 for update",
+        let mine: Vec<String> = h.c.borrow_mut().query("select id from pp_document where id=any($1) and lower(created_by)=lower($2) and folder is null and version_of is null and portal_screen is not distinct from $3 order by id for update",
             &[&ids, &h.user.username, &*h.portal_screen.borrow()])?.iter().map(|r| r.get(0)).collect();
         if mine.is_empty() { continue }
+        // A folder, knowledge center or record type, or the ID of a folder
+        let folder = match target {
+            Value::Obj(o) if o.kind == "document" => {
+                let [file] = mine.as_slice() else { bail!("An upload that replaces a document takes one file at a time") };
+                crate::documents::upload_version(h, &o.id, file)?;
+                done.extend(mine);
+                continue
+            }
+            Value::Obj(o) if o.kind == "recordType" => format!("record:{}", o.id),
+            Value::Obj(o) => o.id.clone(),
+            Value::Text(_) | Value::Int(_) => target.to_text(),
+            _ => continue,
+        };
         if h.can_add_to(&folder, true).is_err() {
             return Err(anyhow::anyhow!(if h.portal_screen.borrow().is_some() { "This form can't save files: the portal's service account needs Editor rights on the upload folder" }
                 else { "You can't save files to this upload's folder. Ask for Editor rights on it" }))
         }
         // A filed visitor file remembers its form, so inside portals only that form and its processes reach it
         h.c.borrow_mut().execute("update pp_document set folder=$2, from_portal=portal_screen, portal_screen=null where id=any($1)", &[&mine, &folder])?;
+        done.extend(mine);
     }
-    Ok(())
+    Ok(done)
 }
+/// The upload and signature fields on a screen that have a target, with the files in them.
+fn uploads(tree: &Value) -> Vec<(Value, Vec<Value>)> { let mut fields = vec![]; uploads_in(tree, &mut fields); fields }
 fn uploads_in(v: &Value, out: &mut Vec<(Value, Vec<Value>)>) {
     match v {
         Value::List(l) => l.iter().for_each(|x| uploads_in(x, out)),
         Value::Map(m) => {
-            if kind(v) == "fileUploadField" {
+            if matches!(kind(v).as_str(), "fileUploadField" | "signatureField") {
                 if let Some(t) = m.get("target").filter(|t| !t.is_null()) { out.push((t.clone(), m.get("value").map(Value::items).unwrap_or_default())) }
             }
             m.values().for_each(|x| uploads_in(x, out));
@@ -916,6 +932,18 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J) -> Result<Value> 
                 allowed.insert(row.get(0));
             }
             if ids.iter().any(|id| !allowed.contains(id)) { bail!("Upload the file yourself before attaching it") }
+        }
+        if let Some(max) = c.field("maxSelections").and_then(Value::int).filter(|m| *m > 0 && k == "fileUploadField") {
+            if ids.len() as i64 > max { bail!("Upload at most {max} file{}", if max == 1 { "" } else { "s" }) }
+        }
+        // fileNames names what this person just uploaded, never a document that was already here or filed
+        let had: std::collections::HashSet<String> = c.field("value").map(Value::items).unwrap_or_default().into_iter().filter_map(|x| match x { Value::Obj(o) => Some(o.id.clone()), _ => None }).collect();
+        let new: Vec<Value> = ids.iter().filter(|id| !had.contains(*id)).map(|id| Value::obj("document", id)).collect();
+        for (doc, name) in new.iter().zip(ctx.file_names(c, &new)?) {
+            if let (Value::Obj(o), Some(name)) = (doc, name) {
+                h.c.borrow_mut().execute("update pp_document set name=$2 where id=$1 and folder is null and lower(created_by)=lower($3) and portal_screen is not distinct from $4
+                    and not exists(select 1 from pp_object where uuid=$1)", &[&o.id, &name, &h.user.username, &*h.portal_screen.borrow()])?;
+            }
         }
         let l: Vec<Value> = ids.iter().map(|id| Value::obj("document", id)).collect();
         return Ok(if l.is_empty() { Value::Null } else if l.len() == 1 { l[0].clone() } else { Value::list(l) })
@@ -1176,7 +1204,11 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             "hierarchyBrowserFieldColumns" | "hierarchyBrowserFieldTree" => "pathSaveInto",
             _ => "saveInto",
         };
-        if let Some(Value::Func(f)) = c.field(which) { if let Closure::Lazy(e, en) = &**f { ctx.exec_saves(e, en, &v)? } }
+        // a!submitUploadedFiles() files what the screen's uploads hold, as the person saw them when they clicked
+        h.uploads.replace(Some(uploads(&tree)));
+        let saves = c.field(which).map(|f| match f { Value::Func(f) => match &**f { Closure::Lazy(e, en) => ctx.exec_saves(e, en, &v), _ => Ok(()) }, _ => Ok(()) });
+        h.uploads.replace(None);
+        if let Some(r) = saves { r? }
         else if !submit && kind(&c) != "buttonWidget" && kind(&c) != "dynamicLink" { bail!("This control doesn't save anything") }
     }
     // A draft saved by this form is no one else's change. Anyone's earlier change still counts
@@ -1193,7 +1225,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     if submit {
         // The submit button's own saves may change an upload's target or files: file against the form as it is now
         let (now, _) = show(h, &ctx, &scr)?;
-        file_uploads(h, &now)?;
+        file_uploads(h, &uploads(&now), None)?;
         let mut next = None;
         if let Some(t) = &scr.task {
             proc::complete(h, t, saved(&ctx, "ac", &t.inputs))?;
