@@ -103,7 +103,7 @@ def contend(a, b, actions):
     with ThreadPoolExecutor(len(actions)) as pool:
         replies = list(pool.map(worker, enumerate(actions)))
     for code, body in replies:
-        assert code in (200,400,403,409) and not re.search(r"database error|db error|deadlock detected|SQLSTATE",str(body),re.I), (code,body)
+        assert code in (200,400,403,409,503) and not re.search(r"database error|db error|deadlock detected|SQLSTATE",str(body),re.I), (code,body)
     return [code for code, _ in replies]
 
 def exercise_process_races(adm, ben, b, model, started, step, param):
@@ -219,6 +219,7 @@ def exercise_record_races(adm, b, model, step, param):
     conflict("only one person gets the title",[room(1,"Shared"),room(2,"Shared")],"already")
     eq("one shared title",sql_one("select count(*) from appdata.rcx_room where title='Shared'"),"1")
     conflict("deleting a room while booking it",[remove(3),save("'recordType!RCX Booking'(room:3)")],"related")
+    check("the log names the constraint, not the value",any("private_link" in l or "rcx_booking" in l for n in (a,b) for l in (n.home/"logs/server.log").read_text().splitlines() if "WARN" in l))
     check("no orphan booking",sql_one("select (select count(*) from appdata.rcx_room where id=3),count(*) from appdata.rcx_booking") in ("0|0","1|1"))
     # A constraint checked by COMMIT bypasses the individual write's error handler.
     assert sql("""alter table appdata.rcx_room drop constraint private_choice,

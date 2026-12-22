@@ -582,7 +582,8 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
             if let Some(c) = x.child("papillonDisableReassignment") { e.text(c, &n.disable_reassignment.to_string()) }
             else if let Some(c) = x.child("ac") { e.insert(c.range().start, "<papillonDisableReassignment>true</papillonDisableReassignment>".into()) }
         }
-        if n.handoff != o.handoff {
+        // The tag can be out of step with the switch above after an edit on an older node
+        if n.handoff != x.txt("papillonHandoff") {
             if let Some(c) = x.child("papillonHandoff") { e.text(c, &n.handoff) }
             else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<papillonHandoff>{}</papillonHandoff>", esc(&n.handoff))) }
         }

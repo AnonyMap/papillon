@@ -322,7 +322,7 @@ fn task_with(h: &PHost, id: i64, lock: bool) -> Result<Task> {
     let groups: Vec<String> = h.user.groups.iter().cloned().collect();
     let r = h.c.borrow_mut().query_opt("select t.process,t.token,t.node,t.name,t.inputs,t.status,p.model,p.model_version,p.pvs,p.initiator,
         (select count(*)>1 or coalesce(bool_or(kind='group'),false) from pp_task_assignee where task=t.id),
-        cardinality(t.return_groups)>0 or cardinality(t.pool)>1 and (select count(*)=1 and bool_and(kind='user') from pp_task_assignee where task=t.id),p.type_versions,
+        cardinality(t.return_groups)>0 or coalesce(cardinality(t.pool),0)>1 and (select count(*)=1 and coalesce(bool_and(kind='user'),false) from pp_task_assignee where task=t.id),p.type_versions,
         (select tok from jsonb_array_elements(p.state->'tokens') tok where tok->>'id'=t.token::text and tok->'instance' <> 'null'::jsonb),t.priority,p.name,p.started_at,t.status in ('assigned','accepted') and jsonb_array_length(p.state->'tokens')=1
             and exists(select 1 from pp_task b where b.id=t.previous and b.status='completed' and lower(b.owner)=lower($2))
             and (select count(*)=1 and bool_and(kind='user' and lower(id)=lower($2)) from pp_task_assignee where task=t.id),t.restored,
@@ -337,6 +337,11 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
     let t = task(h, id)?;
     if action == "accept" {
         if !t.shared { return deny(409, "This task already has an owner") }
+        // An administrator can open every task, but a step that limits handoffs keeps it among its people
+        if t.handoff() != "any" && h.c.borrow_mut().query_opt("select 1 from pp_task_assignee where task=$1 and (kind='user' and lower(id)=lower($2) or kind='group' and id=any($3)) limit 1",
+            &[&id, &h.user.username, &h.user.groups.iter().cloned().collect::<Vec<String>>()])?.is_none() {
+            return deny(403, "This step can only be accepted by the people and groups it was given to")
+        }
     } else if t.shared && !h.user.admin() {
         return deny(403, "Accept the task before reassigning it")
     }
@@ -364,6 +369,9 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
             return deny(400, "Enter an active username")
         };
         let owner: String = row.get(0);
+        // A task accepted on an older node remembers only its groups
+        c.execute("update pp_task t set pool=case when cardinality(return_groups)>0 then array(select 'group:'||g from unnest(return_groups) g)
+            else (select array_agg(kind||':'||id) from pp_task_assignee where task=$1) end where id=$1 and pool is null", &[&id])?;
         if action == "reassign" && t.handoff() == "pool" {
             let mut allowed = vec![format!("user:{}", owner.to_lowercase())];
             if let Some(u) = crate::auth::load(&mut c, &owner)? { allowed.extend(u.groups.iter().map(|g| format!("group:{g}"))) }
@@ -371,7 +379,6 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
                 return deny(403, "This step can only be passed to the people and groups it was first given to")
             }
         }
-        c.execute("update pp_task set pool=(select array_agg(kind||':'||id) from pp_task_assignee where task=$1) where id=$1 and pool is null", &[&id])?;
         // Administrators still see the task after a handoff. Don't notify the same owner twice.
         if c.execute("update pp_task set owner=$2,status='accepted' where id=$1 and (status<>'accepted' or owner is distinct from $2)", &[&id, &owner])? == 0 {
             return deny(409, "This person already owns the task")

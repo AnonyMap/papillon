@@ -119,6 +119,7 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     let timeout = if arg("timeout").is_null() { 30 } else { arg("timeout").int().unwrap_or(0) };
     if !(1..=30).contains(&timeout) { return Err(ExprError::new("Use a timeout from 1 to 30 seconds")) }
 
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout as u64);
     // Resolve against the catalog before checking operation permissions. Never interpolate
     // a caller-provided parameter name, value or type into the statement.
     let rows = c.query("select p.prokind::text, p.provolatile::text, p.provariadic <> 0,
@@ -260,7 +261,7 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     if rows.len() > 10000 { return Err(ExprError::new("Stored function returned more than 10000 rows")) }
 
     let (out, sets) = if procedure || cursor_function {
-        read_outputs(c, &rows, keep, error)?
+        read_outputs(c, &rows, keep, deadline, error)?
     } else {
         let data = if typed {
             rows.iter().map(row_value).collect::<Result<_>>()?
@@ -277,7 +278,7 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
 
 const PORTALS: &str = "select name from pg_catalog.pg_cursors";
 
-fn read_outputs(c: &mut Conn, rows: &[postgres::Row], mut keep: HashSet<String>,
+fn read_outputs(c: &mut Conn, rows: &[postgres::Row], mut keep: HashSet<String>, deadline: std::time::Instant,
     error: impl Fn(postgres::Error) -> ExprError + Copy) -> Result<(Fields, Vec<Value>)> {
     let mut out = Fields::new();
     let mut sets = vec![];
@@ -323,6 +324,8 @@ fn read_outputs(c: &mut Conn, rows: &[postgres::Row], mut keep: HashSet<String>,
             #[cfg(not(target_arch = "wasm32"))]
             let fetch = c.prepare(&fetch).map_err(error)?;
             while let Some(row) = c.query_opt(&fetch, &[]).map_err(error)? {
+                // PostgreSQL's limit starts again with every fetch
+                if std::time::Instant::now() > deadline { return Err(ExprError::new("The cursors took longer than the timeout to read")) }
                 remaining = remaining.checked_sub(1).ok_or_else(|| ExprError::new("Cursor returned more than 10000 rows"))?;
                 let item = row_value(&row)?;
                 let size = item.to_json().to_string().len();

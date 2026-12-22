@@ -19,7 +19,10 @@ pub fn db(e: postgres::Error) -> ExprError {
         let code = d.code().code();
         #[cfg(target_arch = "wasm32")]
         let code = d.code();
-        if let Some(message) = crate::db::conflict(code) { return ExprError::new(message) }
+        if let Some(message) = crate::db::conflict(code) {
+            crate::db::note_conflict(d);
+            return ExprError::new(message)
+        }
         return ExprError::new(format!("Database error: {}", d.message()))
     }
     ExprError::new(format!("Database error: {e}"))

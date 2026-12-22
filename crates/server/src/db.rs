@@ -56,6 +56,14 @@ pub fn conflict(code: &str) -> Option<&'static str> {
     }
 }
 
+/// Where a running node logs what the generic messages above leave out.
+pub static CONFLICTS: std::sync::OnceLock<&'static crate::log::Log> = std::sync::OnceLock::new();
+/// The message names the constraint and the table. The values are only in its detail, which isn't logged.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn note_conflict(e: &postgres::error::DbError) { if let Some(log) = CONFLICTS.get() { log.warn(&format!("Data conflict {}: {}", e.code().code(), e.message())) } }
+#[cfg(target_arch = "wasm32")]
+pub fn note_conflict(_: &postgres::DbError) {}
+
 /// Creates or updates tables. Safe to run from several nodes at once.
 pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
     let mut c = p.get()?;
@@ -66,7 +74,7 @@ pub fn migrate(p: &Pool, log: &crate::log::Log) -> Result<()> {
         with_lock(&mut c, 7271001, log, |c| migrate_locked(c, log))?;
         // Builds before this one wait for 7271001 inside a transaction, and an index build waits for old transactions.
         // A lock of its own keeps the two from waiting for each other.
-        with_lock(&mut c, 7271002, log, |c| concurrent_indexes(c, p, log))
+        with_lock(&mut c, 7271005, log, |c| concurrent_indexes(c, p, log))
     }
 }
 
