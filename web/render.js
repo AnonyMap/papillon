@@ -326,6 +326,7 @@ function fileButton(v, label, onclick, input) {
   return el;
 }
 function upload(v, cx) {
+  const id = v['#id'], pending = cx.uploads?.get(id);
   const cur = list(v.value), actions = list(v.documentActions);
   const file = d => {
     if (cx.go?.portalPage) return 'Uploaded file';
@@ -336,10 +337,12 @@ function upload(v, cx) {
         onclick: () => dialog(label, viewer({ document: d, height: 'EXTRA_TALL', hideDownload: !download }, cx), [], 'big') }, 'Preview')];
   };
   const names = h('ul', { class: 'files', style: cur.length && v.showBorder !== false ? { border: '1px solid var(--line)', padding: '8px' } : null }, cur.map((d, i) => h('li', { title: v.fileDescriptions?.[i] }, icon('file'), file(d),
-    !v.readOnly && !v.disabled && (!cx.go?.portalPage || cx.go.upload) && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + (d.label || 'file'), title: 'Remove', onclick: () => change(v, cx, cur.filter(x => x !== d).map(x => x.id)) }, icon('times')))));
+    !v.readOnly && !v.disabled && (!cx.go?.portalPage || cx.go.upload) && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + (d.label || 'file'), title: 'Remove', onclick: () => cx.uploads?.has(id) ? toast('Wait for the upload to finish', true) : change(v, cx, cur.filter(x => x !== d).map(x => x.id)) }, icon('times')))));
   if (v.readOnly || cx.go?.portalPage && !cx.go.upload) return wrap(v, cx, names);
   const expanded = v.dropZoneStyle === 'EXPANDED';
   const e = h('input', { type: 'file', 'aria-label': text(v.label) || 'Upload', accept: cx.go?.portalPage ? '.pdf,.png,.jpg,.jpeg' : null, multiple: v.maxSelections !== 1, disabled: v.disabled, onchange: () => send([...e.files]) });
+  // The input itself may be replaced by an unrelated field save.
+  if (pending) { pending.enable = () => { e.disabled = !!v.disabled; }; e.disabled = true; }
   async function send(files) {
     if (!files.length || e.disabled || cx.design) return;
     if (v.maxSelections > 0 && files.length + (v.maxSelections === 1 ? 0 : cur.length) > v.maxSelections) {
@@ -349,12 +352,15 @@ function upload(v, cx) {
     }
     const f = new FormData();
     for (const x of files) f.append('file', x);
+    const lock = { enable: () => { e.disabled = !!v.disabled; } };
+    cx.uploads?.set(id, lock);
     e.disabled = true;
     try {
       const r = cx.go?.portalPage ? await cx.go.upload(f) : await api('POST', 'documents', f);
-      change(v, cx, [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)]);
+      cx.tried?.add(id);
+      await cx.send(id, { value: [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)] });
     } catch (x) { toast(x.message, true); }
-    finally { e.disabled = !!v.disabled; e.value = ''; }
+    finally { cx.uploads?.delete(id); lock.enable(); e.value = ''; }
   }
   const zone = h('div', { class: 'btn-row', style: expanded ? { padding: '32px 12px', border: '1px dashed var(--muted)', justifyContent: 'center' } : null,
     ondragover: event => event.preventDefault(), ondrop: event => { event.preventDefault(); send([...event.dataTransfer.files]); } },
@@ -633,6 +639,167 @@ const richPaths = {
   'at': 'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v7q6 2 6-4a10 10 0 1 0-5 10',
   hashtag: 'M10 3L6 21M18 3l-4 18M4 9h17M3 15h17',
 };
+// Related symbols share an outline. Keep the distinguishing mark, especially
+// on controls where the fill level or direction carries information.
+const disk = 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0';
+const speaker = 'M3 9h4l6-5v16l-6-5H3z';
+const mic = 'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v4M8 22h8';
+const diagonal = 'M2 2l20 20';
+const levels = ['empty', 'quarter', 'half', 'three-quarters', 'full'];
+levels.forEach((suffix, i) => {
+  richPaths['battery-' + suffix] = 'M2 6h18v12H2zM22 10v4' + ['M5 9v6', 'M9 9v6', 'M13 9v6', 'M17 9v6'].slice(0, i).join('');
+  richPaths['thermometer-' + suffix] = 'M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 18v-' + (1 + 3 * i);
+});
+for (const [direction, line] of Object.entries({ up: 'M7 15l5-6 5 6z', down: 'M7 9l5 6 5-6z', left: 'M15 7l-6 5 6 5z', right: 'M9 7l6 5-6 5z' })) {
+  richPaths['caret-square-' + direction] = richPaths['caret-square-o-' + direction] = 'M3 3h18v18H3z' + line;
+}
+const die = 'M3 3h18v18H3z';
+['one', 'two', 'three', 'four', 'five', 'six'].forEach((suffix, i) => {
+  richPaths['dice-' + suffix] = die + (i % 2 ? '' : 'M12 12h.1') + (i ? 'M7 7h.1M17 17h.1' : '') +
+    (i >= 3 ? 'M7 17h.1M17 7h.1' : '') + (i === 5 ? 'M7 12h.1M17 12h.1' : '');
+});
+Object.assign(richPaths, {
+  'closed-captioning': 'M2 5h20v14H2zM10 9a3 3 0 1 0 0 6M18 9a3 3 0 1 0 0 6',
+  ad: 'M2 4h20v16H2zM5 16l3-8 3 8M6 13h4M18 8v8h-2a3 3 0 0 1 0-6h2',
+  'h-square': die + 'M8 7v10M16 7v10M8 12h8',
+  'wave-square': 'M2 17h5V7h10v10h5',
+  'vector-square': 'M2 2h5v5H2zM17 2h5v5h-5zM2 17h5v5H2zM17 17h5v5h-5zM7 4h10M7 20h10M4 7v10M20 7v10',
+  'object-ungroup': 'M2 3h10v8H2zM12 13h10v8H12z',
+  'remove-format': 'M5 4h14M12 4L8 20M15 14l7 7M15 21l7-7',
+  'text-height': 'M2 5h11M7 5v14M4 19h6M18 3v18M15 6l3-3 3 3M15 18l3 3 3-3',
+  'text-width': 'M6 3h12M12 3v10M9 13h6M3 19h18M6 16l-3 3 3 3M18 16l3 3-3 3',
+  superscript: 'M3 9l10 12M3 21L13 9M16 5q2-5 5-1t-5 6h6',
+  subscript: 'M3 4l10 12M3 16L13 4M16 16q2-5 5-1t-5 6h6',
+  eraser: 'M3 15L15 3l7 7-11 11H9zM8 10l7 7M11 21h11',
+  ruler: 'M3 15L15 3l6 6L9 21zM6 12l3 3M9 9l2 2M12 6l3 3',
+  'ruler-horizontal': 'M2 8h20v8H2zM6 8v4M10 8v2M14 8v4M18 8v2',
+  'ruler-vertical': 'M8 2h8v20H8zM8 6h4M8 10h2M8 14h4M8 18h2',
+  'paint-roller': 'M3 3h15v6H3zM18 6h3v6h-9v3M10 15h4v7h-4z',
+  'paint-brush': 'M8 14L19 3q4-2 2 2L11 17M11 17q-1 6-9 4c4-2 0-9 6-7z',
+  scissors: 'M8 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M8 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M7 8l14 12M7 16L21 4',
+  stamp: 'M3 21h18M4 18v-4h5V9a4 4 0 1 1 6 0v5h5v4z',
+  eyedropper: 'M4 17L15 6l3 3L7 20l-4 1zM13 4l7 7M16 6l4-4 2 2-4 4',
+  voicemail: 'M12 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0 5 5 0 1 1 10 0 5 5 0 1 1-10 0M7 17h10',
+  bug: 'M7 9h10v7a5 5 0 1 1-10 0zM9 8a3 3 0 1 1 6 0M12 13v8M3 6l4 4M2 14h5M3 21l4-4M21 6l-4 4M17 14h5M21 21l-4-4',
+  microchip: 'M5 5h14v14H5zM9 9h6v6H9zM9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3',
+  mouse: 'M5 9a7 7 0 1 1 14 0v6a7 7 0 1 1-14 0zM5 10h14M12 2v8',
+  robot: 'M3 7h18v14H3zM12 7V3h2M8 11v2M16 11v2M9 17h6',
+  'sim-card': 'M5 2h10l4 5v15H5zM8 11h8v7H8zM12 11v7M8 14h8',
+  magnet: 'M4 3h5v10a3 3 0 0 0 6 0V3h5v10a8 8 0 0 1-16 0zM4 8h5M15 8h5',
+  glasses: 'M11 14a4 4 0 1 1-8 0v-4h8zM21 14a4 4 0 1 1-8 0v-4h8zM3 10l2-5M21 10l-2-5M11 12h2',
+  'traffic-light': 'M7 2h10v20H7zM12 6h.1M12 12h.1M12 18h.1',
+  'map-signs': 'M12 2v20M3 4h15l3 3-3 3H3zM21 13H6l-3 3 3 3h15z',
+  ship: 'M2 13l10-4 10 4-4 7H6zM6 11V6h12v5M10 6V3h4v3M12 9v11',
+  campground: 'M2 20L15 2M22 20L9 2M2 20h20M8 20l4-7 4 7',
+  bed: 'M3 4v17M3 16h18v5M3 9h7v7M10 8h8q3 0 3 4v4',
+  wheelchair: 'M13 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0M10 7l1 7h6l3 6h2M11 10h5M7 11a6 6 0 1 0 8 6',
+  'universal-access': disk + 'M12 7h.2M6 10h12M12 10v3l-3 5M12 13l3 5',
+  walking: 'M15 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0M5 13l2-4 5-1-2 7 5 3v4M10 15l-5 7M12 8l4 5h4',
+  bicycle: 'M10 16a4 4 0 1 1-8 0 4 4 0 1 1 8 0M22 16a4 4 0 1 1-8 0 4 4 0 1 1 8 0M6 16l5-8 7 8-4-12h3M7 6h4',
+  'wine-bottle': 'M10 2h4v6q4 2 4 6v8H6v-8q0-4 4-6zM6 14h12M6 19h12',
+  beer: 'M3 5h13v16H3zM16 9h5v8h-5M7 9v8M12 9v8',
+  cutlery: 'M3 3v6q3 5 6 0V3M6 3v18M19 21V3q-6 3-5 11h5',
+  'birthday-cake': 'M3 10h18v11H3zM3 15q3-3 6 0t6 0 6 0M7 10V5M12 10V3M17 10V5',
+  apple: 'M12 7C1 0 0 17 8 21l4-1 4 1C24 17 23 0 12 7zM12 7q0-5 5-5',
+  paw: 'M5 18q7-14 14 0c0 5-5 2-7 2s-7 3-7-2M4 9v2M9 4v3M15 4v3M20 9v2',
+  fire: 'M12 22Q0 19 7 8l2 4Q14 6 12 2q15 16 0 20zM12 22q-5-2 0-8 5 6 0 8',
+  snowflake: 'M12 2v20M3 7l18 10M3 17L21 7M9 4l3 3 3-3M9 20l3-3 3 3M4 10l3-1-1-3M18 18l-1-3 3-1M4 14l3 1-1 3M18 6l-1 3 3 1',
+  rainbow: 'M2 18a10 10 0 0 1 20 0M6 18a6 6 0 0 1 12 0M10 18a2 2 0 0 1 4 0',
+  'prescription-bottle': 'M5 3h14v4H5zM6 7v14h12V7M9 14h6M12 11v6',
+  'band-aid': 'M3 15L15 3q6-3 6 6L9 21q-6 3-6-6zM7 11l6 6M11 7l6 6',
+  ribbon: 'M6 22L17 7Q17 0 12 2 7 0 7 7l11 15M7 7q5-3 10 0',
+  jpy: 'M5 3l7 9 7-9M12 12v9M6 12h12M6 16h12',
+  inr: 'M5 4h14M5 8h14M8 4a5 5 0 0 1 0 10H6l8 8',
+  rub: 'M8 21V3h6a5 5 0 0 1 0 10H5M5 17h11',
+  krw: 'M2 4l5 16 5-13 5 13 5-16M2 10h20M2 14h20',
+  tenge: 'M4 3h16M4 7h16M12 7v14',
+  trademark: 'M2 6h8M6 6v12M13 18V6l4 6 4-6v12',
+  'align-left': 'M3 5h18M3 10h11M3 15h18M3 20h11',
+  'align-right': 'M3 5h18M10 10h11M3 15h18M10 20h11',
+  'align-center': 'M3 5h18M7 10h10M3 15h18M7 20h10',
+  'align-justify': 'M3 5h18M3 10h18M3 15h18M3 20h18',
+  indent: 'M3 4h18M11 9h10M11 15h10M3 20h18M3 9l4 3-4 3',
+  outdent: 'M3 4h18M11 9h10M11 15h10M3 20h18M7 9l-4 3 4 3',
+  paragraph: 'M21 4H9a5 5 0 0 0 0 10h2M11 4v17M16 4v17',
+  bold: 'M7 3h6a4 4 0 0 1 0 8H7h7a5 5 0 0 1 0 10H7zM9 3v18',
+  italic: 'M10 3h10M4 21h10M15 3L9 21',
+  underline: 'M5 3v8a7 7 0 0 0 14 0V3M4 22h16',
+  strikethrough: 'M18 6C15 0 2 4 7 10M17 14C22 20 9 24 5 17M2 12h20',
+  font: 'M3 21l9-18 9 18M7 14h10',
+  header: 'M5 3v18M19 3v18M5 12h14',
+  'i-cursor': 'M7 3q5 0 5 3v12q0 3-5 3M17 3q-5 0-5 3M12 18q0 3 5 3M9 12h6',
+  backspace: 'M2 12l6-8h14v16H8zM11 9l6 6M11 15l6-6',
+  terminal: 'M3 5l7 7-7 7M12 19h9',
+  keyboard: 'M2 5h20v14H2zM5 9h1m3 0h1m3 0h1m3 0h1M6 12h1m3 0h1m3 0h1M8 15h8',
+  'quote-left': 'M10 5q-7 1-7 9v4h7v-7H5M21 5q-7 1-7 9v4h7v-7h-5',
+  'quote-right': 'M3 19q7-1 7-9V6H3v7h5M14 19q7-1 7-9V6h-7v7h5',
+  'less-than': 'M18 4L6 12l12 8', 'greater-than': 'M6 4l12 8-12 8',
+  'less-than-equal': 'M18 3L6 10l12 7M6 21h12', 'greater-than-equal': 'M6 3l12 7-12 7M6 21h12',
+  equals: 'M4 9h16M4 15h16', 'not-equal': 'M4 9h16M4 15h16M17 4L7 20',
+  divide: 'M3 12h18M12 6h.2M12 18h.2', 'square-root': 'M2 13h4l3 7 5-16h8',
+  infinity: 'M12 12C0-6 0 30 12 12S24 30 12 12', slash: diagonal,
+  asterisk: 'M12 3v18M4 7l16 10M4 17L20 7',
+  'level-down': 'M4 4h10v16l-5-5M14 20l5-5', 'level-up': 'M4 20h10V4l-5 5M14 4l5 5',
+  arrows: 'M2 12h20M12 2v20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3',
+  expand: 'M3 9V3h6M15 3h6v6M3 15v6h6M15 21h6v-6',
+  compress: 'M3 9h6V3M15 3v6h6M3 15h6v6M15 21v-6h6',
+  crop: 'M6 2v16h16M2 6h16v16M8 16L21 3',
+  'window-maximize': 'M3 4h18v16H3zM3 8h18', 'window-minimize': 'M3 20h18',
+  'window-restore': 'M3 8h13v13H3zM8 6V3h13v13h-3',
+  'step-forward': 'M5 4l11 8-11 8zM19 4v16', 'step-backward': 'M19 4L8 12l11 8zM5 4v16',
+  forward: 'M3 5l9 7-9 7zM12 5l9 7-9 7z', backward: 'M21 5l-9 7 9 7zM12 5l-9 7 9 7z',
+  eject: 'M3 15l9-11 9 11zM3 20h18',
+  'volume-off': speaker, 'volume-down': speaker + 'M16 9q4 3 0 6',
+  'volume-up': speaker + 'M16 9q4 3 0 6M19 5q7 7 0 14',
+  'volume-mute': speaker + 'M17 10l5 5M17 15l5-5',
+  microphone: mic, 'microphone-slash': mic + diagonal,
+  music: 'M9 17V6l12-3v12M9 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0M21 15a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
+  rss: 'M4 20h.1M4 12a8 8 0 0 1 8 8M4 4a16 16 0 0 1 16 16',
+  signal: 'M4 20v-3M9 20v-7M14 20V9M19 20V4',
+  'compact-disc': disk + 'M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0M16 7l2-2',
+  'life-ring': disk + 'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M5 5l3 3M16 16l3 3M5 19l3-3M16 8l3-3',
+  copyright: disk + 'M15 8a5 5 0 1 0 0 8',
+  registered: disk + 'M9 17V7h4a3 3 0 0 1 0 6H9M12 13l4 4',
+  peace: disk + 'M12 2v20M5 19l7-7 7 7',
+  adjust: disk + 'M12 2v20M15 6v12M18 8v8',
+  'heart-broken': 'M12 21L3 12C-1 5 7 1 12 7c5-6 13-2 9 5zM12 7l-2 5 4 1-2 5',
+  heartbeat: 'M5 14l7 7 7-7M3 10C1 4 8 2 12 7c4-5 11-3 9 3M2 12h6l2-3 3 7 2-4h7',
+  'file-medical': sheet + 'M15 10v8M11 14h8',
+  medkit: 'M3 7h18v14H3zM8 7V3h8v4M8 14h8M12 10v8',
+  hospital: 'M5 22V3h14v19M2 22h20M9 22v-6h6v6M9 9h6M12 6v6',
+  pills: 'M4 6a3 3 0 0 1 6 0v10a3 3 0 0 1-6 0zM4 11h6M22 16a5 5 0 1 1-10 0 5 5 0 0 1 10 0M14 13l6 6',
+  flask: 'M9 3h6M10 3v7L3 21h18l-7-11V3M8 15h8',
+  'graduation-cap': 'M2 9l10-5 10 5-10 5zM6 11v6q6 4 12 0v-6M22 9v8',
+  trophy: 'M6 3h12v6a6 6 0 0 1-12 0zM6 5H2q0 7 5 7M18 5h4q0 7-5 7M12 15v6M7 21h10',
+  gift: 'M2 8h20v4H2zM4 12v9h16v-9M12 8v13M12 8C0 8 9-4 12 8c12 0 3-12 0 0',
+  ticket: 'M2 5h20v5a2 2 0 0 0 0 4v5H2v-5a2 2 0 0 0 0-4zM15 6v2m0 3v2m0 3v2',
+  coffee: 'M3 8h14v6q0 6-7 6t-7-6zM17 9h2a3 3 0 0 1 0 6h-2M7 2v3M12 2v3',
+  'wine-glass': 'M6 3h12v5a6 6 0 0 1-12 0zM6 8h12M12 14v7M7 21h10',
+  sun: 'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1',
+  moon: 'M15 3a9 9 0 1 0 6 14A10 10 0 0 1 15 3z',
+  'cloud-rain': 'M6 15a5 5 0 1 1 0-10 7 7 0 0 1 13 3 4 4 0 0 1 0 8M9 15l-2 6M14 15l-2 6M19 15l-2 6',
+  umbrella: 'M2 12a10 9 0 0 1 20 0H2M12 2v17a2 2 0 0 0 4 0',
+  wind: 'M2 9h11a3 3 0 1 0-3-3M2 13h17a3 3 0 1 0-3-3M4 17h8a2 2 0 1 1-2 2',
+  water: 'M2 6q3-3 6 0t6 0 7 0M2 12q3-3 6 0t6 0 7 0M2 18q3-3 6 0t6 0 7 0',
+  tint: 'M12 2Q5 11 5 15a7 7 0 0 0 14 0Q19 11 12 2z',
+  leaf: 'M4 18Q0 5 21 3q0 21-17 15zM2 22L15 10',
+  seedling: 'M12 22V11Q3 11 3 3q9 0 9 8M12 16q10 0 10-10-10 0-10 10',
+  mountain: 'M2 20L12 3l10 17zM7 12l3-2 3 3 3-3',
+  plane: 'M10 9V4q2-5 4 0v5l8 5v2l-8-2v4l3 3H7l3-3v-4l-8 2v-2z',
+  anchor: 'M15 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0M12 8v13M6 10h12M2 14q10 14 20 0M2 18v-4h4M18 14h4v4',
+  road: 'M3 22L8 2M21 22L16 2M12 3v3m0 4v4m0 4v4',
+  bus: 'M4 19V5q0-3 8-3t8 3v14zM4 13h16M4 6h16M7 16h1M16 16h1M6 19v3M18 19v3',
+  train: 'M5 17V4q7-4 14 0v13zM5 6h14M5 12h14M9 17l-5 5M15 17l5 5M8 15h1M15 15h1',
+  parking: die + 'M9 18V6h4a4 4 0 0 1 0 8H9',
+  'door-open': 'M2 21h20M5 21V4h13v17M5 4l9-2v20l-9-1M11 12h.1',
+  'door-closed': 'M2 21h20M5 21V3h14v18M14 12h.1',
+  wrench: 'M21 4l-5 5-2-2 5-5a6 6 0 0 0-8 7L3 17a3 3 0 0 0 4 4l8-8a6 6 0 0 0 6-9z',
+  'hard-hat': 'M2 16h20v4H2zM4 16a8 9 0 0 1 16 0M10 11V4h4v7',
+  'code-fork': 'M6 8v8M6 14q12 0 12-6M9 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0M21 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0M9 19a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
+  diamond: 'M2 9l5-6h10l5 6-10 12zM2 9h20M7 9l5-6 5 6-5 12z',
+  crown: 'M3 6l5 5 4-8 4 8 5-5-3 14H6zM6 16h12',
+});
+for (const name of ['plane', 'tint', 'video-camera', 'handshake', 'store']) richPaths[name + '-slash'] = richPaths[name] + diagonal;
 const richAliases = {
   'list-ul': 'list', 'list-alt-solid': 'list', 'table-bold': 'table', 'border-all': 'table', 'th-list': 'list',
   'paperclip-bold': 'paperclip', 'unlock-keyhole': 'unlock', 'credit-card-solid': 'credit-card',
@@ -648,12 +815,55 @@ const richAliases = {
   'square-full': 'square', landmark: 'university', poll: 'bar-chart', repeat: 'refresh', sms: 'comment',
   commenting: 'comment', pictures: 'picture', cube: 'box', cubes: 'boxes', certificate: 'award', medal: 'award',
 };
+// Use the closest existing symbol for variants of the same concept.
+for (const [base, names] of Object.entries({
+  'closed-captioning': 'cc', 'handshake-slash': 'handshake-alt-slash', 'store-slash': 'store-alt-slash',
+  walking: 'running hiking', bicycle: 'biking', wheelchair: 'wheelchair-alt', 'map-signs': 'sign',
+  'paint-brush': 'brush', fire: 'flame burn', microchip: 'memory', 'vector-square': 'draw-polygon',
+  'user-slash': 'users-slash', bed: 'procedures', medkit: 'first-aid briefcase-medical hand-holding-medical',
+  smile: 'smile-beam smile-o-beam smile-o-wink smile-wink laugh laugh-beam laugh-squint laugh-wink grin grin-alt grin-beam grin-beam-sweat grin-hearts grin-squint grin-squint-tears grin-stars grin-tears grin-tongue grin-tongue-squint grin-tongue-wink grin-wink',
+  frown: 'angry dizzy grimace sad-cry sad-tear tired', meh: 'flushed meh-blank meh-o-blank meh-o-rolling-eyes meh-rolling-eyes surprise',
+  'sort-amount-asc': 'sort-alpha-asc sort-alpha-asc-alt sort-numeric-asc sort-numeric-asc-alt',
+  'sort-amount-desc': 'sort-alpha-desc sort-alpha-desc-alt sort-numeric-desc sort-numeric-desc-alt',
+  'arrow-down': 'hand-down hand-o-down', 'arrow-left': 'hand-left hand-o-left',
+  'arrow-right': 'hand-right hand-o-right', 'arrow-up': 'hand-up hand-o-up',
+  'balance-scale': 'balance-scale-left balance-scale-right', 'dice-five': 'dice dice-d6',
+  'volume-up': 'volume-control-phone', 'volume-mute': 'deaf', headset: 'headphones assistive-listening-systems',
+  backward: 'fast-backward', forward: 'fast-forward', 'compact-disc': 'record-vinyl',
+  camera: 'camera-retro', 'video-camera': 'film picture-video', desktop: 'television',
+  'microphone-slash': 'microphone-alt-slash', microphone: 'podcast', rss: 'rss-square broadcast-tower',
+  globe: 'globe-africa globe-asia globe-europe atlas', 'map-marker': 'street-view', map: 'map-marked route',
+  'paper-plane': 'location-arrow', train: 'subway tram', plane: 'plane-arrival plane-departure fighter-jet',
+  car: 'car-side taxi', bus: 'shuttle-van', truck: 'truck-loading truck-monster truck-pickup',
+  cloud: 'cloud-moon cloud-sun smog', 'cloud-rain': 'cloud-moon-rain cloud-showers-heavy cloud-sun-rain',
+  'thermometer-full': 'temperature-high', 'thermometer-quarter': 'temperature-low', 'thermometer-half': 'thermometer',
+  'battery-full': 'car-battery', bolt: 'charging-station', umbrella: 'umbrella-beach',
+  'wine-glass': 'glass glass-cheers glass-martini cocktail', coffee: 'mug-hot', gift: 'gifts',
+  'user-md': 'user-nurse', user: 'child portrait', users: 'people-arrows', 'id-card': 'passport',
+  'graduation-cap': 'user-graduate', university: 'school', building: 'city hotel-alt', home: 'home-user',
+  hospital: 'hospital-user clinic-medical hospital-symbol',
+  pills: 'capsules tablets', 'file-medical': 'file-prescription notes-medical prescription', flask: 'vial vials',
+  'book-open': 'book-reader', 'file-text': 'blog newspaper scroll', 'comment': 'comment-dollar comments-dollar comment-medical',
+  'envelope': 'mail-bulk', 'handshake': 'hands-helping', heart: 'hand-holding-heart', money: 'donate hand-holding-usd',
+  wallet: 'cash-register', coins: 'piggy-bank', filter: 'funnel-dollar', 'shopping-cart': 'cart-arrow-down shopping-basket',
+  briefcase: 'suitcase-rolling toolbox', box: 'box-open', boxes: 'pallet', trash: 'dumpster', print: 'fax',
+  save: 'sd-card', server: 'hdd', laptop: 'laptop-code laptop-house laptop-medical',
+  cursor: 'mouse-pointer hand-pointer', bullseye: 'crosshairs', search: 'search-dollar search-location',
+  'eye-slash': 'low-vision', grip: 'grip-horizontal grip-lines grip-lines-vertical grip-vertical',
+  'layer-group': 'object-group', grid: 'th th-large chess-board', list: 'stream', compress: 'compress-arrows compress-corners',
+  'bar-chart': 'poll-h', 'clipboard-check': 'vote-yea', check: 'spell-check', swap: 'retweet random',
+  cog: 'cogs', wrench: 'tools', gavel: 'hammer', stopwatch: 'stopwatch-20', bell: 'concierge-bell',
+  sparkle: 'magic', rocket: 'space-shuttle', crown: 'chess-king chess-queen', diamond: 'gem',
+  palette: 'swatchbook', pencil: 'highlighter pen-fancy pen-nib pencil-ruler', shield: 'shield-virus',
+  flag: 'flag-checkered', circle: 'ring genderless', 'square': 'border-style',
+  'book': 'book-medical book-dead', 'arrow-circle-right': 'directions',
+})) for (const name of names.split(' ')) if (name) richAliases[name] = base;
 function richIcon(name, label) {
   const key = name.toLowerCase().replace(/^fa-/, '');
-  const base = key.replace(/-(o|alt|large|bold)$/, '');
+  const base = key.replace(/-(o|alt|large|bold|solid)$/, '');
   const alias = Object.hasOwn(richAliases, key) ? richAliases[key] : Object.hasOwn(richAliases, base) ? richAliases[base] : null;
   const path = [alias, key, base].find(k => k && Object.hasOwn(richPaths, k));
-  const svg = icon(alias || (key.endsWith('-bold') ? base : key), label);
+  const svg = icon(alias || (/-(bold|solid)$/.test(key) ? base : key), label);
   if (path) svg.querySelector('path').setAttribute('d', richPaths[path]);
   return svg;
 }
@@ -1699,10 +1909,15 @@ export function runScreen(el, opened, o) {
     });
     observer.observe(el);
   }
-  const cx = { get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: step => draw(step), picks: new Map(), orders: new Map(), defaults: new Set(), legends: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false, openIn) => {
+  let lastPage;
+  const cx = { uploads: new Map(), get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: step => draw(step), picks: new Map(), orders: new Map(), defaults: new Set(), legends: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false, openIn) => {
     if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
     // A queued second click would otherwise inherit the first submit's new revision.
     if (body.submit && submitting) return;
+    if (body.submit && cx.uploads.size) return toast('Wait for the upload to finish before submitting', true);
+    // Two quick presses on the same pager both saw the same starting row.
+    if (body.grid?.start && lastPage?.id === id && lastPage.start === body.grid.start) return queue;
+    const page = lastPage = body.grid?.start ? { id, start: body.grid.start } : null;
     const tab = openIn === 'NEW_TAB' && host.open('about:blank', '_blank');
     if (openIn === 'NEW_TAB' && !tab) return toast('Allow pop-ups to open this action', true);
     if (tab) tab.opener = null;
@@ -1776,6 +1991,7 @@ export function runScreen(el, opened, o) {
       } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }
     }).finally(() => {
       if (tab && !started) tab.close();
+      if (lastPage === page) lastPage = null;
       if (body.submit) submitting = false;
       el.classList.toggle('busy', --busy > 0);
     });
@@ -1799,7 +2015,15 @@ export function runScreen(el, opened, o) {
     const peers = root => [...root.querySelectorAll('button,a,input,select,textarea,summary,[tabindex="0"]')].filter(x => x.closest('[data-owner]') === root);
     const index = owner && peers(owner).indexOf(a);
     const back = keepEditor(el);
-    fill(el, ...[render(ui, cx)].flat(9).filter(Boolean));
+    const children = [render(ui, cx)].flat(9).filter(Boolean);
+    // Chromium fires change and blur while replacing the focused input.
+    // The replacement below carries its draft and saves on a real blur.
+    const replacement = keep && children.flatMap(child => child.nodeType === 1 ?
+      [child, ...child.querySelectorAll('[data-f]')] : []).filter(x => x.dataset.f === keep.f)[keep.i];
+    const ignore = e => e.stopImmediatePropagation();
+    if (replacement && keep.text) a.addEventListener('change', ignore, true);
+    try { fill(el, ...children); }
+    finally { if (replacement && keep.text) a.removeEventListener('change', ignore, true); }
     back();
     if (owner) {
       const root = [...el.querySelectorAll('[data-owner]')].find(x => x.dataset.owner === owner.dataset.owner);
@@ -1810,17 +2034,26 @@ export function runScreen(el, opened, o) {
         next.focus({ preventScroll: true });
       }
     }
-    if (keep) { const n = [...el.querySelectorAll('[data-f]')].filter(x => x.dataset.f === keep.f)[keep.i]; if (n) { if (keep.text) { if (keep.v !== a._v) {
-      n._v = n.value; n.value = keep.v;
-      // Text typed while a save was on its way. The browser doesn't count text set here as a change, so leaving the field sends it
-      if (n.value !== n._v) {
-        n.addEventListener('change', () => { n._v = n.value; });
-        n.addEventListener('blur', () => { if (n.isConnected && n.value !== n._v) n.dispatchEvent(new Event('change', { bubbles: true })); });
-        if (n.dataset.live || n.nextElementSibling?.classList.contains('char-count')) n.dispatchEvent(new Event('input', { bubbles: true }));
+    if (replacement) {
+      const n = replacement;
+      if (keep.text && keep.v !== a._v) {
+        n._v = n.value; n.value = keep.v;
+        // Text typed while a save was on its way. The browser doesn't count text set here as a change, so leaving the field sends it
+        if (n.value !== n._v) {
+          n.addEventListener('change', () => { n._v = n.value; });
+          n.addEventListener('blur', () => { if (n.isConnected && n.value !== n._v) n.dispatchEvent(new Event('change', { bubbles: true })); });
+          if (n.dataset.live || n.nextElementSibling?.classList.contains('char-count')) n.dispatchEvent(new Event('input', { bubbles: true }));
+        }
       }
-    } }
       if (a.closest('details')?.open && n.closest('details')) n.closest('details').open = true;
-      n.focus({ preventScroll: true }); try { if (keep.s?.[0] != null) n.setSelectionRange(...keep.s); } catch { /* not a text input */ } } }
+      n.focus({ preventScroll: true }); try { if (keep.s?.[0] != null) n.setSelectionRange(...keep.s); } catch { /* not a text input */ }
+    }
+    // A board action can remove its own button. Keep the keyboard on this
+    // screen without putting a different action under the next Enter press.
+    if ((owner || keep) && el.ownerDocument.activeElement === el.ownerDocument.body) {
+      if (!el.hasAttribute('tabindex')) el.tabIndex = -1;
+      el.focus({ preventScroll: true });
+    }
     for (const x of el.querySelectorAll('input[data-f],textarea[data-f]')) x._v = x._v ?? x.value;
     // Only entering a screen or explicitly navigating a wizard can request focus.
     if ((opening || step) && !o.design) {

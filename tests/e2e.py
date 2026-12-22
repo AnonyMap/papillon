@@ -7158,6 +7158,7 @@ def main():
     exercise_grid_parameters(Client(a,key=dk), sql)
     exercise_chart_formats(Client(a,key=dk))
     exercise_form_controls(Client(a,key=dk))
+    exercise_late_answers(Client(a,key=dk))
     exercise_grid_permissions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_grid_downloads(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql_one)
     exercise_archive_pages(Client(a, key=dk), Client(a,"dee",passwords["dee"]), sql)
@@ -7763,6 +7764,24 @@ def exercise_form_controls(adm):
     eq("open a later page",apply(start=2),(2,3))
     eq("restore search and filter together",apply(search="red",filters={fid:["blue"]}),(1,1))
     eq("clear both in one event",apply(search="",filters={fid:[]}),(1,3))
+
+def exercise_late_answers(adm):
+    section("Late answers while editing a form")
+    screen = Screen(adm, kind="preview", expression="""a!localVariables(local!name:"",local!changes:0,{
+      a!textField(label:"Name",value:local!name,saveInto:{local!name,a!save(local!changes,local!changes+1)}),
+      a!textField(label:"Changes",value:local!changes,readOnly:true())})""")
+    assert screen.status == 200, screen.r
+    first = dict(screen=screen.r["screen"], id=find(screen.ui, labelled("Name"))["#id"],
+                 revision=0, key="edit1", value="Ada")
+    def send(event):
+        code, reply = adm("POST", "/suite/api/event", event)
+        assert code == 200, reply
+        return (reply["revision"], *(find(reply["ui"], labelled(label))["value"] for label in ("Name", "Changes")))
+    eq("the first edit commits", send(first), (1, "Ada", 1))
+    eq("retrying a lost answer runs the save once", send(first), (1, "Ada", 1))
+    eq("the next edit advances the screen", send(dict(first, revision=1, key="edit2", value="Ada B")), (2, "Ada B", 2))
+    eq("a late retry based on an older revision is refused", adm("POST", "/suite/api/event", first)[0], 409)
+    eq("the newer text survives the stale request", send(dict(first, revision=1, key="edit2", value="Ada B")), (2, "Ada B", 2))
 
 if __name__ == "__main__":
     name = f"papillon-e2e-{os.getpid()}"

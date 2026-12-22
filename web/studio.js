@@ -335,9 +335,12 @@ async function editor(id, app) {
   const status = () => { mark.className = st.dirty ? 'dirty' : 'saved'; mark.textContent = st.dirty ? (st.drafted ? 'Draft, not published' : 'Unsaved changes') : `Version ${o.version}`; save.disabled = saving || !st.dirty || !st.can; };
   st.status = () => status(); st.again = () => { setGuard(null); return again(); };
   let edits = 0, saving = false;
+  st.editNumber = () => edits;
+  st.publishing = () => saving;
   st.touch = () => { if (!st.can) return; edits++; st.dirty = true; st.drafted = false; status(); };
   st.save = async () => {
     if (saving || !st.dirty || !st.can) return;
+    if (st.savingDraft) return toast('Wait for the draft to finish saving', true);
     if (st.stale) {
       dialog('Reload before saving again', [h('p', {}, 'Your last save was merged with someone else\'s, and this tab doesn\'t show their changes yet. Saving from it again could undo theirs or yours.'), h('p', {}, 'Copy the edits you still need, then reload.')], [['Keep editing', () => {}, 'primary']]);
       return;

@@ -10,6 +10,8 @@ from terms import product_names, check_terms
 from showcases import dispatch, phones, tour, showcase
 from accessibility import audit
 from tutorial import tutorial
+from clumsy import clumsy
+from slow_browser import slow_browser
 from workbench import workbench
 import builders
 URL, OUT = (sys.argv + ["http://127.0.0.1:8080", "/tmp"])[1:3] if len(sys.argv) > 2 else ((sys.argv + ["http://127.0.0.1:8080"])[1], None)
@@ -433,6 +435,15 @@ with sync_playwright() as p:
     expect(maria.get_by_text("CM Maintenance", exact=True).first).to_be_visible(); maria.get_by_role("link", name="Repair").click()
     expect(maria.get_by_text("Photo of the repair")).to_be_visible(); shot(maria, "case-type"); done("a case manager sees a type's workflow in the control panel")
     adm = person("admin")
+    clumsy(b, URL)
+    done("seeded walk through Night Orchard and Pressroom")
+    slow = adm.context.new_page()
+    slow.on("pageerror", lambda e: problems.append(f"slow browser: {e}"))
+    slow.goto(URL + "/suite/")
+    expect(slow.get_by_role("heading", name="Home")).to_be_visible()
+    slow_browser(slow, URL)
+    slow.close()
+    done("lost replies, duplicate paging, pending uploads and model drafts")
     choices = adm.evaluate("""async () => {
       const {render} = await import('/suite/static/render.js');
       const saves = [];

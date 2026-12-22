@@ -80,6 +80,34 @@ function offeredSteps(steps) {
   return out;
 }
 
+// Literal limits are known here. Expressions go through the model's parser
+// check and can depend on process variables at runtime.
+function timingProblems(n) {
+  const errors = [], mu = n.multi;
+  const check = (field, value, max) => {
+    const t = (value || '').replace(/^\s*=/, '').trim();
+    if (!t) errors.push([field, 'Enter a value or expression for “' + field + '”']);
+    else if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(t) &&
+      (!Number.isFinite(+t) || +t <= 0 || max && (!Number.isInteger(+t) || +t > max))) {
+      errors.push([field, field + (max ? ' must be a whole number from 1 to ' + max : ' must be greater than zero')]);
+    }
+  };
+  for (const t of n.timers) {
+    if (!t.amounts.length && !t.absolute.replace(/^\s*=/, '').trim()) errors.push([n.kind === 'core.7' ? 'Date or date and time' : 'Date and time to start', 'Enter the date to wait for']);
+    if (n.kind !== 'core.7') for (const [, value] of t.amounts) check('Wait: how many', value);
+  }
+  if (mu) {
+    if (mu.kind === 2) {
+      if (!mu.expr.replace(/^\s*=/, '').trim()) errors.push(['List expression', 'Choose a list or enter a list expression']);
+    } else check('How many times', mu.expr, 1000);
+    if (!mu.sequential && mu.after === 'count') {
+      const total = mu.kind === 4 && Number(mu.expr.replace(/^\s*=/, ''));
+      check('How many have to be done', mu.count, total > 0 && Number.isInteger(total) ? Math.min(total, 1000) : 1000);
+    }
+  }
+  return errors;
+}
+
 export async function modeler(st, body) {
   shareSteps();
   // An unpublished draft opens in place of the published model, as in Appian
@@ -98,11 +126,18 @@ export async function modeler(st, body) {
   let draftAt = draft?.at ?? null, base = draft?.base ?? st.o.version;
   async function saveDraft() {
     if (!st.dirty) return toast('There are no changes to keep as a draft');
-    const r = await api('PUT', `studio/objects/${enc(st.o.uuid)}/draft`, { ...collectModel(), base, draft: draftAt });
+    if (st.savingDraft || st.publishing()) return toast('A save is already in progress');
+    const submitted = st.editNumber();
+    st.savingDraft = true;
+    let r;
+    try { r = await api('PUT', `studio/objects/${enc(st.o.uuid)}/draft`, { ...collectModel(), base, draft: draftAt }); }
+    finally { st.savingDraft = false; }
     draftAt = r.at;
-    st.o.draft = true; st.drafted = true; st.status(); toast(`Draft saved. Processes still start from version ${st.o.version}`); draftNote({ by: 'you', at: r.at, base });
+    st.o.draft = true; st.drafted = st.editNumber() === submitted; st.status();
+    toast(st.drafted ? `Draft saved. Processes still start from version ${st.o.version}` : 'Draft saved, but newer edits are still unsaved'); draftNote({ by: 'you', at: r.at, base });
   }
   function discardDraft() {
+    if (st.savingDraft || st.publishing()) return toast('Wait for the save to finish', true);
     dialog('Discard the draft?', h('p', {}, `The model goes back to version ${st.o.version}, the one processes start from.`), [['Cancel', () => {}], ['Discard', async () => { await api('DELETE', `studio/objects/${enc(st.o.uuid)}/draft`); toast('Draft discarded'); st.again(); }, 'danger']]);
   }
   const draftNote = d => fill(st.newer, h('div', { class: 'notice info row', role: 'status' }, h('span', { class: 'grow' }, `This is a draft saved by ${d.by} on ${new Date(d.at).toLocaleString(undefined, { timeZone: timeZone() })}. Processes start from version ${st.o.version} until it’s published.` + (d.base !== st.o.version ? ` Version ${st.o.version} was published after the draft was started from version ${d.base}; publishing the draft replaces it.` : '')), !ro && btn('Discard Draft', discardDraft, 'small')));
@@ -169,7 +204,11 @@ export async function modeler(st, body) {
     const flows = m.nodes.flatMap(a => a.to.map((c, i) => { const b = node(c.to); if (!b) return null; const back = b.to.some(x => x.to === a.id) ? 12 : 0; let p = edge(a, mid(b)), q = edge(b, mid(a)); if (back) { const d = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, ox = -(q[1] - p[1]) / d * back, oy = (q[0] - p[0]) / d * back; p = [p[0] + ox, p[1] + oy]; q = [q[0] + ox, q[1] + oy]; } const d = `M${p}L${q}`, on = flow?.from === a.id && flow.i === i, t = flowText(a, c), choose = e => { if (e.button) return; e.stopPropagation(); sel.clear(); flow = { from: a.id, i }; draw(); panel(); };
       return h('g', { ondblclick: e => { e.stopPropagation(); flowBox(a, c); }, oncontextmenu: e => { e.preventDefault(); e.stopPropagation(); flow = { from: a.id, i }; sel.clear(); draw(); flowMenu({ x: e.clientX, y: e.clientY }); } }, h('path', { d, class: 'flow' + (on ? ' on' : ''), 'marker-end': `url(#${id})` }), h('path', { d, class: 'flow-hit', onpointerdown: choose }), t && h('text', { class: 'flow-label', x: (p[0] + q[0]) / 2, y: (p[1] + q[1]) / 2 - 6, 'text-anchor': 'middle' }, t)); }));
     const nodes = m.nodes.map(n => { const [w, g] = half(n), [x, y] = [n.x, n.y], box = !ROUND.has(n.kind) && !GATE.has(n.kind), on = sel.has(n.id), auto = box && n.kind !== TASK; const shape = ROUND.has(n.kind) ? h('circle', { cx: x, cy: y, r: w, class: 'shape' }) : GATE.has(n.kind) ? h('path', { d: `M${x - w} ${y}L${x} ${y - w}L${x + w} ${y}L${x} ${y + w}Z`, class: 'shape' }) : h('rect', { x: x - w, y: y - g, width: w * 2, height: g * 2, rx: 3, class: 'shape' }), ls = wrap(n.name), ic = box && icon(ICON(n.kind)); if (ic) for (const [k, v] of Object.entries({ x: x - 13, y: y - 13, width: 26, height: 26 })) ic.setAttribute(k, v);
-      return h('g', { class: 'node' + (auto ? ' auto' : '') + (on ? ' on' : '') + state(n) + (bad.has(n.id) ? ' bad' : ''), data: { id: n.id }, tabindex: 0, role: 'button', 'aria-label': `${label(n.kind)}: ${n.name}` + (bad.has(n.id) ? ', check messages' : ''), 'aria-pressed': String(on), onpointerdown: e => grab(e, n), ondblclick: e => { e.stopPropagation(); nodeBox(n); }, oncontextmenu: e => { e.preventDefault(); e.stopPropagation(); if (!sel.has(n.id)) { sel = new Set([n.id]); flow = null; draw(); panel(); } menu({ x: e.clientX, y: e.clientY }); }, onkeydown: e => keys(e, n) }, shape, ic, bad.has(n.id) && h('text', { x: x + w + 5, y: y - g, style: { fill: 'var(--bad)', fontWeight: 'bold' } }, '!'), GLYPH[n.kind] && h('text', { class: 'glyph', x, y: y + 5 }, n.schedule ? GLYPH['core.7'] : GLYPH[n.kind]), ls.map((l, i) => h('text', { x, y: y + w + 16 + i * 14 }, l)), !ro && n.kind !== 'core.1' && h('circle', { class: 'port', cx: x + w, cy: y, r: 7, onpointerdown: e => connect(e, n) })); });
+      const wait = box && n.timers.length > 0, repeat = !!n.multi;
+      const status = [wait && 'Delayed start', repeat && 'Repeats'].filter(Boolean).join(', ');
+      return h('g', { class: 'node' + (auto ? ' auto' : '') + (on ? ' on' : '') + state(n) + (bad.has(n.id) ? ' bad' : ''), data: { id: n.id }, tabindex: 0, role: 'button', 'aria-label': `${label(n.kind)}: ${n.name}` + (status ? ', ' + status : '') + (bad.has(n.id) ? ', check messages' : ''), 'aria-pressed': String(on), onpointerdown: e => grab(e, n), ondblclick: e => { e.stopPropagation(); nodeBox(n); }, oncontextmenu: e => { e.preventDefault(); e.stopPropagation(); if (!sel.has(n.id)) { sel = new Set([n.id]); flow = null; draw(); panel(); } menu({ x: e.clientX, y: e.clientY }); }, onkeydown: e => keys(e, n) }, shape, ic,
+        status && h('text', { x, y: y - g - 4, style: { fontWeight: 'bold' } }, [wait && '◷', repeat && '↻'].filter(Boolean).join(' '), h('title', {}, status)),
+        bad.has(n.id) && h('text', { x: x + w + 5, y: y - g, style: { fill: 'var(--bad)', fontWeight: 'bold' } }, '!'), GLYPH[n.kind] && h('text', { class: 'glyph', x, y: y + 5 }, n.schedule ? GLYPH['core.7'] : GLYPH[n.kind]), ls.map((l, i) => h('text', { x, y: y + w + 16 + i * 14 }, l)), !ro && n.kind !== 'core.1' && h('circle', { class: 'port', cx: x + w, cy: y, r: 7, onpointerdown: e => connect(e, n) })); });
     let top = 0; const bands = m.lanes.map((l, i) => { const y = top, hgt = Math.max(40, +l.size || 200); top += hgt; return h('g', { class: 'lane' }, h('rect', { x: view[0] - 4000, y, width: view[2] + 8000, height: hgt, fill: l.color || '#E5E7EB', 'fill-opacity': 0.14, stroke: '#9ca3af', 'stroke-width': 1 }), h('text', { class: 'lane-label', x: view[0] + 28, y: y + 20 }, l.label || `Lane ${i + 1}`, l.assign && l.assignees.length ? ' · assigns its tasks' : '')); });
     fill(svg, ...bands, h('defs', {}, h('marker', { id, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' }, h('path', { d: 'M0 0L10 5L0 10z', fill: '#6d7185' }))), ...flows.filter(Boolean), ...m.nodes.flatMap(a => a.exceptions.filter(x => node(x.to)).map(x => { const b = node(x.to), p = edge(a, mid(b)), q = edge(b, mid(a)); return h('path', { class: 'flow exception', d: `M${p}L${q}`, 'marker-end': `url(#${id})` }, h('title', {}, `If ${a.name} takes too long`)); })), ...nodes);
   }
@@ -185,10 +224,17 @@ export async function modeler(st, body) {
   let last = [null, 0];
   function grab(e, n) {
     if (e.button) return; e.stopPropagation();
-    // The canvas is redrawn on every press, so double clicks are counted here
+    // A drag can replace the original target between clicks.
     const twice = last[0] === n.id && e.timeStamp - last[1] < 400; last = [n.id, e.timeStamp]; if (twice) { last = [null, 0]; return nodeBox(n); }
     if (e.shiftKey || e.ctrlKey) sel.has(n.id) ? sel.delete(n.id) : sel.add(n.id); else if (!sel.has(n.id)) sel = new Set([n.id]);
-    flow = null; const [x, y] = at(e), from = [...sel].map(node).map(k => [k, k.x, k.y]); let moved = false; draw(); panel(); svg.querySelector(`.node[data-id="${n.id}"]`)?.focus({ preventScroll: true });
+    flow = null; const [x, y] = at(e), from = [...sel].map(node).map(k => [k, k.x, k.y]); let moved = false;
+    svg.querySelector('.flow.on')?.classList.remove('on');
+    for (const item of svg.querySelectorAll('.node')) {
+      const on = sel.has(+item.dataset.id);
+      if (item.classList.contains('on') === on) continue;
+      item.classList.toggle('on', on); item.setAttribute('aria-pressed', String(on));
+    }
+    panel(); svg.querySelector(`.node[data-id="${n.id}"]`)?.focus({ preventScroll: true });
     track(v => { if (ro) return; const [a, b] = at(v); if (!moved && Math.hypot(a - x, b - y) < 4) return; moved = true; for (const [k, i, j] of from) { k.x = snap(i + a - x); k.y = snap(j + b - y); } draw(); }, () => { if (moved) touch(); else if (!e.shiftKey && !e.ctrlKey && sel.size > 1) { sel = new Set([n.id]); draw(); panel(); } }, () => { for (const [k, i, j] of from) { k.x = i; k.y = j; } draw(); });
   }
   const under = ([x, y], not) => m.nodes.find(o => o !== not && Math.abs(o.x - x) <= half(o)[0] + 6 && Math.abs(o.y - y) <= half(o)[1] + 6);
@@ -293,7 +339,17 @@ export async function modeler(st, body) {
       if (!known.has(k) && k !== 'core.5' && !/^(internal|appian|core)/.test(k)) put(n, `Papillon doesn’t recognize this ${term('smartService')}`, true);
       n.params.forEach(p => { see(n, p.name, p.expr, 'Data', p.custom && [SCRIPT, TASK].includes(k) ? p.name + ' starts as' : p.name); if (p.saveTo && !has(p.saveTo)) put(n, `There is no variable named ${p.saveTo}`, false, 'Data', `Save ${p.name} into`); });
       const outputTab = k === 'core.0' ? 'Message' : 'Data';
-      n.outputs.forEach((x, i) => { see(n, x.target || 'Output', x.expr, outputTab, 'Value', i); if (!x.target.trim()) put(n, 'A value isn’t saved to any variable', false, outputTab, 'Variable', i); else if (!has(x.target)) put(n, `There is no variable named ${x.target}`, false, outputTab, 'Variable', i); }); n.conditions.forEach((c, i) => see(n, `Condition ${i + 1}`, c, 'Setup')); n.timers.forEach(t => { if (t.absolute) see(n, 'Timer', t.absolute, 'Setup', 'Date or date and time'); }); if (n.multi) see(n, 'Repeat', n.multi.expr, 'Start and repeat', n.multi.kind === 2 ? 'List expression' : 'How many times');
+      n.outputs.forEach((x, i) => { see(n, x.target || 'Output', x.expr, outputTab, 'Value', i); if (!x.target.trim()) put(n, 'A value isn’t saved to any variable', false, outputTab, 'Variable', i); else if (!has(x.target)) put(n, `There is no variable named ${x.target}`, false, outputTab, 'Variable', i); }); n.conditions.forEach((c, i) => see(n, `Condition ${i + 1}`, c, 'Setup'));
+      const tab = k === 'core.7' ? 'Setup' : 'Start and repeat';
+      for (const [field, message] of timingProblems(n)) put(n, message, false, tab, field);
+      n.timers.forEach(t => {
+        see(n, 'Timer', t.absolute, tab, k === 'core.7' ? 'Date or date and time' : 'Date and time to start');
+        for (const [, value] of t.amounts) see(n, 'Wait', value, tab, k === 'core.7' ? 'Amount' : 'Wait: how many');
+      });
+      if (n.multi) {
+        see(n, 'Repeat', n.multi.expr, 'Start and repeat', n.multi.kind === 2 ? 'List expression' : 'How many times');
+        if (!n.multi.sequential && n.multi.after === 'count') see(n, 'Move on', n.multi.count, 'Start and repeat', 'How many have to be done');
+      }
     }
     (m.alerts || []).filter(a => a.kind === 'expression').forEach((a, i) => see(null, 'Alert recipients', a.value, 'Alerts', 'Recipients', i));
     see(null, 'Start form', m.startForm?.expression, 'Start form', 'Form'); if (/^\s*=/.test(m.processName)) see(null, 'Process name', m.processName, 'General', 'Name of each process');
@@ -337,6 +393,7 @@ export async function modeler(st, body) {
     if (document.querySelector('dialog[open]')) return; const w = structuredClone(n), k = n.kind, pages = [], service = !ROUND.has(k) && !GATE.has(k) && ![TASK, SCRIPT, SUB].includes(k), acv = () => [...w.params.filter(p => p.custom).map(p => ['ac!' + p.name, typeName(p.type)]), ...vars()], others = w.to.map(c => [String(c.to), node(c.to)?.name || '?']);
     const joinable = k === 'core.3' || (!['core.0', 'core.2', 'core.5'].includes(k) && m.nodes.filter(a => a.to.some(c => c.to === n.id)).length > 1);
     pages.push(['General', b => fill(b, field('Name', input(w.name, { readonly: ro, oninput: e => { w.name = e.target.value; } })), h('p', { class: 'muted' }, ABOUT[k] || label(k)),
+      k === TASK && h('p', { class: 'muted sub' }, 'Set priority in Assignment. Choose whether to recalculate starting values in Data. Use Start and repeat for delays, repeated tasks and returning flows.'),
       field('Run as', select([['default', 'Default (person advancing the process)'], ['designer', 'Whoever designed this process model']], w.runAsDesigner ? 'designer' : 'default',
         { disabled: ro, onchange: e => { w.runAsDesigner = e.target.value === 'designer'; } }), 'This option uses the permissions of the person who saved this version. Task assignments stay the same.'),
       joinable && field('Incoming flows', select([['each', 'Run for each arrival'], ['first', 'Run on the first arrival'], ['all', 'Wait for all paths']], w.join || 'each',
@@ -412,14 +469,14 @@ export async function modeler(st, body) {
       fill(b, their, field('Process model', select([['', 'Choose…'], ...all.filter(o => o.kind === 'processModel' && o.uuid !== st.o.uuid).map(o => [o.uuid, o.name]), ...(s.model && !all.some(o => o.uuid === s.model) ? [[s.model, 'A process model that isn’t here']] : [])], s.model, { disabled: ro, onchange: act(async e => { s.model = e.target.value; if (s.model && !s.inputs.length) s.inputs = (await api('GET', 'studio/objects/' + enc(s.model))).model.pvs.filter(p => p.parameter).map(p => ({ target: p.name, expr: m.pvs.some(v => v.name === p.name) ? 'pv!' + p.name : '' })); again(); }) })), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: s.asynchronous, disabled: ro, onchange: e => { s.asynchronous = e.target.checked; again(); } }), 'Carry on without waiting for it'),
         h('h3', {}, 'Values passed in'), grid(['Their variable', 'Value', ''], s.inputs.map((x, i) => [input(x.target, { 'aria-label': 'Their variable', list: 'their-pvs', readonly: ro, onchange: e => { x.target = e.target.value; } }), E(x, 'expr', null, null, { compact: true, label: 'Value' }), drop(s.inputs, i, again, 'value')]), 'None.'), more('Add value', () => { s.inputs.push({ target: '', expr: '' }); again(); }),
         h('h3', {}, 'Values that come back'), s.asynchronous ? h('p', { class: 'muted' }, 'Nothing comes back when this process doesn’t wait.') : [grid(['Their variable', 'Save into', ''], s.outputs.map((x, i) => [input(x.expr, { 'aria-label': 'Their variable', list: 'their-pvs', readonly: ro, onchange: e => { x.expr = e.target.value; } }), pvList(x, 'target', 'Save into', 'Choose a variable'), drop(s.outputs, i, again, 'value')]), 'None.'), more('Add value', () => { s.outputs.push({ target: '', expr: '' }); again(); })]); }]);
-    const delay = again => { const t = w.timers[0], how = !t ? '' : t.absolute ? 'at' : 'after', units = ['minutes', 'hours', 'days', 'weeks'], a = t?.amounts[0]; return [h('h3', {}, 'Start'),
-      field('Start this step', select([['', 'At once'], ['after', 'After a while'], ['at', 'At a date and time']], how, { disabled: ro, onchange: e => { w.timers = e.target.value === 'after' ? [{ amounts: [['hours', '1']], to: null, absolute: '' }] : e.target.value === 'at' ? [{ amounts: [], to: null, absolute: 'today() + 1' }] : []; again(); } })),
-      how === 'after' && a && h('div', { class: 'row line' }, input(a[1], { 'aria-label': 'Wait: how many', class: 'short', readonly: ro, onchange: e => { a[1] = e.target.value; } }), select(units.includes(a[0]) ? units : [...units, a[0]], a[0], { 'aria-label': 'Wait: unit', disabled: ro, onchange: e => { a[0] = e.target.value; } })),
-      how === 'at' && E(t, 'absolute', 'Date and time to start', null, { compact: true })]; };
+    const delay = again => { const t = w.timers[0], how = !t ? '' : t.amounts.length ? 'after' : 'at', units = ['minutes', 'hours', 'days', 'weeks'], a = t?.amounts[0]; return [h('h3', {}, 'Start'),
+      field('Start this step', select([['', 'At once'], ['after', 'After a delay'], ['at', 'At a date and time']], how, { disabled: ro, onchange: e => { w.timers = e.target.value === 'after' ? [{ amounts: [['hours', '1']], to: null, absolute: '' }] : e.target.value === 'at' ? [{ amounts: [], to: null, absolute: 'today() + 1' }] : []; again(); } })),
+      how === 'after' && a && h('div', { class: 'row line' }, 'Wait for', input(a[1], { 'aria-label': 'Wait: how many', class: 'short', readonly: ro, oninput: e => { a[1] = e.target.value; } }), select(units.includes(a[0]) ? units : [...units, a[0]], a[0], { 'aria-label': 'Wait: unit', disabled: ro, onchange: e => { a[0] = e.target.value; } })),
+      how === 'at' && E(t, 'absolute', 'Date and time to start', 'Enter an expression such as today() + 1.', { compact: true })]; };
     if (!ROUND.has(k) && !GATE.has(k)) pages.push(['Start and repeat', function page(b) { const mu = w.multi, again = () => page(b), kind = !mu ? '' : mu.kind === 2 ? '2' : '4'; fill(b, k !== 'papillon.receive-message' && delay(again), h('h3', {}, 'Repeat'), field('Run this step', select([['', 'Once'], ['2', 'Once for each item in a list'], ['4', 'A number of times']], kind, { disabled: ro, onchange: e => { w.multi = e.target.value ? { kind: +e.target.value, expr: '' } : null; again(); } })), kind === '2' ? [field('List', select([['', 'Choose a variable'], ...m.pvs.filter(p => /\?list$/.test(p.type)).map(p => ['pv!' + p.name, p.name]), ...(mu.expr && !m.pvs.some(p => 'pv!' + p.name === mu.expr && /\?list$/.test(p.type)) ? [mu.expr] : [])], mu.expr, { disabled: ro, onchange: e => { mu.expr = e.target.value; again(); } }), 'Inside this step, the same variable holds one item'),
         E(mu, 'expr', 'List expression', 'For example, a!groupMembers(cons!Reviewers). Assign the task to tp!instanceItem for one task per member.', { compact: true })] : kind === '4' && E(mu, 'expr', 'How many times', 'Up to 1,000'),
-        mu && h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: !!mu.sequential, disabled: ro, onchange: e => { mu.sequential = e.target.checked; } }), 'Run one instance at a time'),
-        mu && !mu.sequential && field('Move on', select([['', 'When every instance is done'], ['first', 'When the first instance is done'], ['count', 'When a number of instances are done'], ['each', 'Each time an instance is done']], mu.after || '', { disabled: ro, onchange: e => { mu.after = e.target.value; again(); } }), mu.after && 'The other instances stay open'),
+        mu && h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: !!mu.sequential, disabled: ro, onchange: e => { mu.sequential = e.target.checked; again(); } }), 'Run one instance at a time'),
+        mu && !mu.sequential && field('Move on', select([['', 'When every instance is done'], ['first', 'When the first instance is done'], ['count', 'When a number of instances are done'], ['each', 'Each time an instance is done']], mu.after || '', { disabled: ro, onchange: e => { mu.after = e.target.value; again(); } }), mu.after === 'each' ? 'Each completion starts a separate path.' : mu.after && 'The remaining instances stay open after the process moves on.'),
         mu && !mu.sequential && mu.after === 'count' && E(mu, 'count', 'How many have to be done', null, { compact: true }),
         k !== SCRIPT && field('If the flow comes back while this step is open', select([['', 'Start it another time'], ['keep', 'Leave the open one'], ['replace', 'End the open one and start again']], w.reentry || '', { disabled: ro, onchange: e => { w.reentry = e.target.value; } }))); }]);
     if ([TASK, 'core.7', 'papillon.receive-message'].includes(k) || (k === SUB && !w.sub?.asynchronous)) pages.push([k === TASK ? 'Time limits' : 'Exceptions', function page(b) {
@@ -448,7 +505,7 @@ export async function modeler(st, body) {
       const s = w.schedule;
       const valid = (n, max) => Number.isInteger(n) && n >= 1 && n <= max;
       if (!s.at || s.repeat === 'weekly' && !s.days.length || ['minutes', 'hours', 'days'].includes(s.repeat) && !valid(s.every, 10000) || s.repeat === 'monthly' && !valid(s.day, 31)) throw new Error('Check the start date and repeat settings on the Timer tab');
-    } if (!w.name.trim()) throw new Error('Give it a name'); if (w.timers.some(t => !t.amounts.length && !t.absolute.trim())) throw new Error('Enter the date to wait for'); if (w.multi && !w.multi.expr.trim()) throw new Error('Choose what decides how often the step repeats'); if (w.exceptions.some(x => x.to == null)) throw new Error('Choose a destination for each exception flow'); if (w.escalations?.some(e => !e.reassign.length && !e.email.length && !e.priority)) throw new Error('Each escalation gives the task to someone, emails someone or changes its priority'); if (w.multi?.after === 'count' && !w.multi.count?.trim()) throw new Error('Enter how many instances have to be done'); w.outputs = w.outputs.filter(x => x.target || x.expr.trim()); w.params.push(...mailExtras.filter(p => p.expr.trim())); Object.assign(n, w); touch(); draw(); panel(); }, 'primary']], 'big'); d.el.classList.add('node-box');
+    } if (!w.name.trim()) throw new Error('Give it a name'); const issue = timingProblems(w)[0]; if (issue) throw new Error(issue[1]); if (w.exceptions.some(x => x.to == null)) throw new Error('Choose a destination for each exception flow'); if (w.escalations?.some(e => !e.reassign.length && !e.email.length && !e.priority)) throw new Error('Each escalation gives the task to someone, emails someone or changes its priority'); w.outputs = w.outputs.filter(x => x.target || x.expr.trim()); w.params.push(...mailExtras.filter(p => p.expr.trim())); Object.assign(n, w); touch(); draw(); panel(); }, 'primary']], 'big'); d.el.classList.add('node-box');
     focusProblem(d, problem);
   }
   function focusProblem(d, problem) {
@@ -499,7 +556,7 @@ export async function modeler(st, body) {
   function panel() {
     const n = only(), kids = [];
     if (live) kids.push(h('section', { class: 'vars' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, `Debugging process ${live.id}`), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Stop watching', onclick: stopWatch }, icon('times'))), h('p', {}, h('span', { class: live.status === 'completed' ? 'up' : /error|paused|fail/i.test(live.status) ? 'down' : '' }, live.status.replace(/^./, c => c.toUpperCase()))), (live.state?.tokens || []).map(t => h('p', { class: t.state === 'error' ? 'error' : 'muted' }, `${node(t.node)?.name || t.node}: `, { task: 'waiting for someone', timer: 'waiting for a timer', rule: 'waiting for a condition', sub: 'waiting for a subprocess', error: t.message, ready: 'about to run' }[t.state] || t.state)), h('table', { class: 'mini' }, h('tbody', {}, Object.entries(live.variables || {}).map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', {}, h('button', { type: 'button', class: 'val', onclick: () => dialog('pv!' + k, h('pre', { class: 'out' }, JSON.stringify(v, null, 2))) }, v == null ? h('i', {}, 'null') : typeof v === 'object' ? v.label ?? v.$date ?? v.$dt ?? v.$dec ?? 'Show' : String(v).slice(0, 60)))))))));
-    if (n) { const row = (a, b) => b && [h('dt', {}, a), h('dd', {}, b)]; kids.push(h('section', { class: 'vars' }, h('h2', {}, n.name), h('p', { class: 'muted' }, label(n.kind)), h('dl', { class: 'kv tight' }, row('Timer', n.schedule && `${n.schedule.at.replace('T', ' ')} · ${n.schedule.zone} · ${n.schedule.repeat}`), row('Assigned to', n.kind === TASK && (n.assignees.map(a => a.kind === 'expression' ? a.value : all.find(o => o.uuid === a.value)?.name || a.value).join(', ') || 'No one')), row('Form', n.kind === TASK && (/rule!\w+/.exec(n.form?.expression || '')?.[0] || all.find(o => o.uuid === n.form?.interface)?.name || 'None')), row('Runs', n.kind === SUB && (all.find(o => o.uuid === n.sub?.model)?.name || 'Nothing chosen')), row('Saves', [...n.outputs.map(x => x.target), ...n.params.map(p => p.saveTo)].filter(Boolean).join(', ')), row('Repeats', n.multi?.expr), row('Leads to', n.to.map(c => node(c.to)?.name).join(', '))), btn(ro ? 'Show settings' : 'Settings', () => nodeBox(n), 'small primary'), ' ', n.kind === SUB && n.sub?.model && btn('Open model', () => window.open('/suite/design/object/' + enc(n.sub.model), '_blank', 'noopener'), 'small'))); }
+    if (n) { const row = (a, b) => b && [h('dt', {}, a), h('dd', {}, b)]; kids.push(h('section', { class: 'vars' }, h('h2', {}, n.name), h('p', { class: 'muted' }, label(n.kind)), h('dl', { class: 'kv tight' }, row('Timer', n.schedule && `${n.schedule.at.replace('T', ' ')} · ${n.schedule.zone} · ${n.schedule.repeat}`), row('Assigned to', n.kind === TASK && (n.assignees.map(a => a.kind === 'expression' ? a.value : all.find(o => o.uuid === a.value)?.name || a.value).join(', ') || 'No one')), row('Form', n.kind === TASK && (/rule!\w+/.exec(n.form?.expression || '')?.[0] || all.find(o => o.uuid === n.form?.interface)?.name || 'None')), row('Runs', n.kind === SUB && (all.find(o => o.uuid === n.sub?.model)?.name || 'Nothing chosen')), row('Saves', [...n.outputs.map(x => x.target), ...n.params.map(p => p.saveTo)].filter(Boolean).join(', ')), row('Start', n.timers.map(t => t.absolute || t.amounts.map(([unit, value]) => value + ' ' + unit).join(', ')).join(' or ')), row('Repeats', n.multi?.expr), row('Priority', n.kind === TASK && ['High', 'Normal', 'Low'][n.priority ?? 1]), row('While open', n.reentry === 'keep' ? 'Keep open' : n.reentry === 'replace' && 'Restart'), row('Starting values', n.refresh && 'Recalculate on open'), row('Leads to', n.to.map(c => node(c.to)?.name).join(', '))), btn(ro ? 'Show settings' : 'Settings', () => nodeBox(n), 'small primary'), ' ', n.kind === SUB && n.sub?.model && btn('Open model', () => window.open('/suite/design/object/' + enc(n.sub.model), '_blank', 'noopener'), 'small'))); }
     else if (sel.size > 1) kids.push(h('section', { class: 'vars' }, h('h2', {}, `${sel.size} steps selected`), h('p', { class: 'muted' }, 'Drag to move them together. Right-click for more.')));
     else if (flow) { const a = node(flow.from), c = a?.to[flow.i]; if (c) kids.push(h('section', { class: 'vars' }, h('h2', {}, 'Flow'), h('p', { class: 'muted' }, `${a.name} to ${node(c.to)?.name}`), btn('Label', () => flowBox(a, c), 'small'), ' ', !ro && btn('Delete', remove, 'small'))); }
     const edit = (l, i) => h('button', { type: 'button', class: 'icon-btn', 'aria-label': l, title: l, onclick: () => props(i) }, icon(ro ? 'eye' : 'pencil'));
