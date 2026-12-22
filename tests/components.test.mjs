@@ -38,3 +38,12 @@ test('choice fields expose automatic, always and never search settings', () => {
     assert.equal(groupOf('searchDisplay'), 'Behavior');
   }
 });
+
+test('grid, field and button settings use the matching property editors', () => {
+  const grid = PARAMS.gridField;
+  assert.equal(grid.secondarySorts, grid.initialSorts);
+  assert.equal(groupOf('secondarySorts'), 'Data');
+  assert.equal(grid.disableRowSelectionWhen, 'expr');
+  for (const setting of [grid.showSelectionCount, PARAMS.textField.showCharacterCount,
+    PARAMS.paragraphField.showCharacterCount, PARAMS.buttonWidget.loadingIndicator]) assert.equal(setting, 'bool');
+});

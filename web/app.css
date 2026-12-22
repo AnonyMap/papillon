@@ -409,3 +409,9 @@ main.portal:has(> .screen > .header-page:only-child, > .screen > .form > .full-h
 .plan-samples { display: grid; gap: 10px; }
 .plan-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; padding: 12px; background: var(--head); overflow-wrap: anywhere; }
 .chart .point { cursor: pointer; } .chart .point:hover { opacity: .8; } .chart .point:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.grid-fixed > .table > thead { position: sticky; top: 0; z-index: 1; }
+.char-count { display: block; text-align: end; font-size: .85rem; }
+.btn[aria-busy="true"]::before { content: ""; display: inline-block; width: .85em; height: .85em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: button-spin .8s linear infinite; }
+@keyframes button-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .btn[aria-busy="true"]::before { animation: none; } }

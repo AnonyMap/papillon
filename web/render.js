@@ -111,11 +111,22 @@ const readonly = (v, cx, shown) => wrap(v, cx, h('div', { class: 'ro' }, shown |
 // refreshAfter: "KEYPRESS" saves once typing pauses, as well as on leaving the field
 const typing = (v, save) => { let t, last = v.refreshAfter === 'KEYPRESS' ? text(v.value) : undefined; const now = x => { clearTimeout(t); if (x !== last) { last = x; save(x); } }; return { 'data-live': v.refreshAfter === 'KEYPRESS' ? '1' : null, onchange: e => now(e.target.value), oninput: v.refreshAfter === 'KEYPRESS' && (e => { clearTimeout(t); const x = e.target.value; t = setTimeout(() => e.target.isConnected && now(x), 400); }) }; };
 const change = (v, cx, value) => { cx.tried?.add(v['#id']); cx.send(v['#id'], { value }); };
+function counted(v, cx, e) {
+  if (!v.showCharacterCount || e.maxLength < 0 || v.readOnly) return wrap(v, cx, e);
+  const count = h('span', { class: 'char-count muted', id: uid() });
+  const update = () => { count.textContent = e.value.length + ' / ' + e.maxLength; };
+  update();
+  e.addEventListener('input', update);
+  const field = wrap(v, cx, e);
+  e.after(count);
+  e.setAttribute('aria-describedby', [e.getAttribute('aria-describedby'), count.id].filter(Boolean).join(' '));
+  return field;
+}
 function typed(type, read = x => x, show = plain, extra = {}) {
   return (v, cx) => {
     if (v.readOnly && type !== 'password') return readonly(v, cx, text(v.value));
     const e = h('input', { type, autocomplete: type === 'password' ? (v.readOnly ? 'off' : 'new-password') : null, readonly: !!v.readOnly, value: show(v.value) ?? '', disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, inputmode: v.inputPurpose === 'EMAIL' ? 'email' : null, ...extra, ...typing(v, x => change(v, cx, x === '' ? null : read(x))) });
-    return wrap(v, cx, e);
+    return v['#t'] === 'textField' ? counted(v, cx, e) : wrap(v, cx, e);
   };
 }
 /** Choices by position, so the server can refuse anything it didn't offer. */
@@ -279,8 +290,27 @@ function cards(v, cx) {
 
 function button(v, cx) {
   const st = (v.style || 'OUTLINE').toUpperCase(), c = v.color && color(v.color);
-  return h('button', { type: 'button', class: `btn ${({ SOLID: 'primary', PRIMARY: 'primary', LINK: 'ghost', GHOST: '', DESTRUCTIVE: 'danger' })[st] ?? ''} ${v.color === 'NEGATIVE' ? 'danger' : ''} ${v.width === 'FILL' ? 'wide' : ''}`, style: c && v.color !== 'NEGATIVE' && st === 'SOLID' ? { background: c, borderColor: c, color: on(c) } : null, disabled: v.disabled, title: v.tooltip,
-    onclick: () => { if ((v.confirmHeader || v.confirmMessage) && !cx.design && !confirm([text(v.confirmHeader), text(v.confirmMessage)].filter(Boolean).join('\n\n'))) return; cx.send(v['#id'], { value: null, submit: !!v.submit, validate: v.validate }); } }, v.icon && icon(text(v.icon)), text(v.label));
+  const id = v['#id'];
+  const el = h('button', { type: 'button', class: `btn ${({ SOLID: 'primary', PRIMARY: 'primary', LINK: 'ghost', GHOST: '', DESTRUCTIVE: 'danger' })[st] ?? ''} ${v.color === 'NEGATIVE' ? 'danger' : ''} ${v.width === 'FILL' ? 'wide' : ''}`, style: c && v.color !== 'NEGATIVE' && st === 'SOLID' ? { background: c, borderColor: c, color: on(c) } : null, disabled: v.disabled, title: v.tooltip,
+    onclick: async () => {
+      if ((v.confirmHeader || v.confirmMessage) && !cx.design && !confirm([text(v.confirmHeader), text(v.confirmMessage)].filter(Boolean).join('\n\n'))) return;
+      const body = { value: null, submit: !!v.submit, validate: v.validate };
+      if (!v.loadingIndicator) return cx.send(id, body);
+      busy(true);
+      try { await cx.send(id, body); }
+      finally {
+        (cx.loading?.get(id) ?? busy)(false);
+        cx.loading?.delete(id);
+      }
+    } }, v.icon && icon(text(v.icon)), text(v.label));
+  // A field save queued before the click can redraw this button while it waits.
+  function busy(on) {
+    el.disabled = on || !!v.disabled;
+    if (on) { el.setAttribute('aria-busy', 'true'); cx.loading?.set(id, busy); }
+    else el.removeAttribute('aria-busy');
+  }
+  if (cx.loading?.has(id)) busy(true);
+  return el;
 }
 /** Wraps content in whatever the link component does. */
 function anchor(v, cx, ...content) {
@@ -413,7 +443,9 @@ function grid(v, cx) {
     const next = v.selectionStyle === 'ROW_HIGHLIGHT' || v.maxSelections === 1 ? (yes ? [k] : []) : yes ? [...selection(), k] : selection().filter(p => !same(p, k));
     cx.send(id, { value: next }, true);
   };
-  const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: picked.some(p => same(p, k)), onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return h('td', { style: { ...al(c), background: bg || null, color: bg ? on(bg) : null } }, render(cell ? x.value : x, cx)); })); });
+  const height = { SHORT: '12rem', MEDIUM: '20rem', TALL: '30rem', EXTRA_SHORT: '8rem', EXTRA_TALL: '40rem' }[v.height];
+  const count = v.selectable && v.showSelectionCount && h('span', { class: 'muted', role: 'status' }, picked.length + ' selected');
+  const body = cells.map((r, n) => { const k = r.k ?? v.ids?.[n] ?? n + from; return h('tr', {}, can && h('td', {}, h('input', { type: 'checkbox', 'aria-label': 'Select row', checked: picked.some(p => same(p, k)), disabled: !!v.disabledRows?.[n], onchange: e => pick(k, e.target.checked) })), cols.map((c, i) => { const x = r.v?.[i], cell = x?.['#t'] === 'cell', bg = cell && color(x.backgroundColor); return h('td', { style: { ...al(c), background: bg || null, color: bg ? on(bg) : null } }, render(cell ? x.value : x, cx)); })); });
   // Enter can fire both change and submit before the grid redraws.
   let lastSearch = v.search || '';
   const searchFor = term => { if (term !== lastSearch) { lastSearch = term; op({ search: term }); } };
@@ -421,16 +453,19 @@ function grid(v, cx) {
   const download = v.showExportButton && cx.gridScreen && downloads('/suite/api/grids/export?' + new URLSearchParams({ screen: cx.gridScreen, id }), downloadGrid);
   const refresh = v.showRefreshButton && h('button', { type: 'button', class: 'icon-btn', title: 'Refresh', 'aria-label': 'Refresh', onclick: () => cx.send('', { refresh: true }) }, icon('refresh'));
   // User filters: a dropdown each, or a checklist where several choices are allowed
-  const fl = list(v.filterChoices), now = Object.fromEntries(fl.map(f => [f.id, list(f.selected)])), choose = (fid, ids) => op({ filters: { ...now, [fid]: ids } }), set = f => list(f.selected).some(x => x);
+  // Keep both ends of a range when the second change precedes the first reply.
+  const fl = list(v.filterChoices), saved = Object.fromEntries(fl.map(f => [f.id, list(f.selected)]));
+  const current = () => cx.filters?.get(id) ?? saved;
+  const choose = (fid, ids) => op({ filters: { ...current(), [fid]: ids } }), set = f => current()[f.id]?.some(Boolean);
   const filters = fl.length > 0 && h('div', { class: 'user-filters', role: 'group', 'aria-label': 'Filters' }, fl.map(f => {
-    const opts = list(f.options), sel = now[f.id], name = text(f.label) || 'Filter';
+    const opts = list(f.options), sel = current()[f.id] ?? [], name = text(f.label) || 'Filter';
     // A date range: from and to, either left open
-    if (f.kind === 'dateRange') { const [a = '', b = ''] = sel, d = (val, label, i) => h('input', { type: 'date', value: val, 'aria-label': `${name} ${label}`, onchange: e => { const x = [a, b]; x[i] = e.target.value; choose(f.id, x); } }); return h('span', { class: 'uf-range' + (set(f) ? ' on' : ''), role: 'group', 'aria-label': name }, h('span', {}, name), d(a, 'from', 0), '–', d(b, 'to', 1)); }
+    if (f.kind === 'dateRange') { const [a = '', b = ''] = sel, d = (val, label, i) => h('input', { type: 'date', value: val, 'aria-label': `${name} ${label}`, onchange: e => { const [from = '', to = ''] = current()[f.id] ?? [], x = [from, to]; x[i] = e.target.value; choose(f.id, x); } }); return h('span', { class: 'uf-range' + (set(f) ? ' on' : ''), role: 'group', 'aria-label': name }, h('span', {}, name), d(a, 'from', 0), '–', d(b, 'to', 1)); }
     if (!f.multiple) return select([['', `${name}: All`], ...opts.map(o => [o.id, text(o.label)])], sel[0] || '', { 'aria-label': name, class: sel.length ? 'on' : '', onchange: e => choose(f.id, e.target.value ? [e.target.value] : []) });
-    return h('details', { class: 'uf' + (sel.length ? ' on' : '') }, h('summary', {}, sel.length ? `${name} (${sel.length})` : name), h('div', { class: 'uf-pop' }, opts.length ? opts.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: sel.includes(o.id), onchange: e => choose(f.id, e.target.checked ? [...sel, o.id] : sel.filter(x => x !== o.id)) }), text(o.label))) : h('p', { class: 'muted' }, 'No choices'), sel.length > 0 && h('button', { type: 'button', class: 'linkish', onclick: () => choose(f.id, []) }, 'Clear')));
+    return h('details', { class: 'uf' + (sel.length ? ' on' : '') }, h('summary', {}, sel.length ? `${name} (${sel.length})` : name), h('div', { class: 'uf-pop' }, opts.length ? opts.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: sel.includes(o.id), onchange: e => choose(f.id, e.target.checked ? [...(current()[f.id] ?? []), o.id] : (current()[f.id] ?? []).filter(x => x !== o.id)) }), text(o.label))) : h('p', { class: 'muted' }, 'No choices'), sel.length > 0 && h('button', { type: 'button', class: 'linkish', onclick: () => choose(f.id, []) }, 'Clear')));
   }), fl.some(set) && h('button', { type: 'button', class: 'linkish', onclick: () => op({ filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
-  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), v.recordActions && actions({ actions: v.recordActions }, cx), search, refresh, download), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
-    h('div', { class: 'scroll' + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label)); }))),
+  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label)), v.recordActions && actions({ actions: v.recordActions }, cx), search, refresh, download, count), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
+    h('div', { style: { height }, class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label)); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
     total > size && h('div', { class: 'pager' }, `${from}–${Math.min(from + size - 1, total)} of ${total}`, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right'))));
 }
@@ -882,7 +917,7 @@ const C = {
     const p = Object.fromEntries(parts.formatToParts(new Date(plain(v))).map(x => [x.type, x.value]));
     return p.year + '-' + p.month + '-' + p.day + 'T' + p.hour + ':' + p.minute;
   }),
-  paragraphField: (v, cx) => { if (v.readOnly) return readonly(v, cx, h('span', { class: 'pre' }, text(v.value))); const e = h('textarea', { rows: { SHORT: 3, MEDIUM: 5, TALL: 9 }[v.height] || 4, disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, value: text(v.value), ...typing(v, x => change(v, cx, x || null)) }); return wrap(v, cx, e); },
+  paragraphField: (v, cx) => { if (v.readOnly) return readonly(v, cx, h('span', { class: 'pre' }, text(v.value))); const e = h('textarea', { rows: { SHORT: 3, MEDIUM: 5, TALL: 9 }[v.height] || 4, disabled: v.disabled, placeholder: v.placeholder, maxlength: v.characterLimit, value: text(v.value), ...typing(v, x => change(v, cx, x || null)) }); return counted(v, cx, e); },
   dropdownField: dropdown, multipleDropdownField: dropdown, checkboxField: boxes, radioButtonField: radio, toggleField: toggle, booleanCheckboxField: toggle, cardChoiceField: cards, fileUploadField: upload, pickerField: picker,
   buttonLayout: (v, cx) => h('div', { class: 'buttons' }, h('div', {}, kids(v.secondaryButtons, cx)), h('div', {}, kids(v.primaryButtons, cx))), buttonArrayLayout: (v, cx) => h('div', { class: 'btn-row', style: { justifyContent: { END: 'flex-end', CENTER: 'center' }[v.align] } }, kids(v.buttons, cx)), buttonWidget: button, buttonWidgetSubmit: (v, cx) => button({ ...v, submit: true }, cx),
   linkField,
@@ -929,12 +964,13 @@ export function runScreen(el, opened, o) {
     });
     observer.observe(el);
   }
-  const cx = { get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), picks: new Map(), send: (id, body, picking = false) => {
+  const cx = { get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: () => draw(), picks: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false) => {
     if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
     // A queued second click would otherwise inherit the first submit's new revision.
     if (body.submit && submitting) return;
     if (body.submit) submitting = true;
     if (picking) cx.picks.set(id, body.value);
+    if (body.grid?.filters) cx.filters.set(id, body.grid.filters);
     const frames = [...el.querySelectorAll('iframe[data-component]:not([inert])')];
     if (frames.length) body.componentValidations = Object.fromEntries(frames.map(f => [f.dataset.field, f.nextElementSibling.textContent]));
     el.classList.toggle('busy', ++busy > 0);
@@ -944,7 +980,10 @@ export function runScreen(el, opened, o) {
         if (o.performance) body.performance = o.performance();
         let r;
         try { r = await (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...body }); }
-        finally { if (picking && cx.picks.get(id) === body.value) cx.picks.delete(id); }
+        finally {
+          if (picking && cx.picks.get(id) === body.value) cx.picks.delete(id);
+          if (body.grid?.filters && cx.filters.get(id) === body.grid.filters) cx.filters.delete(id);
+        }
         revision = r.revision ?? revision;
         if (r.responsive) watchWidth();
         if (r.refreshMs !== undefined) schedule(r.refreshMs);
@@ -973,6 +1012,7 @@ export function runScreen(el, opened, o) {
       if (body.submit) submitting = false;
       el.classList.toggle('busy', --busy > 0);
     });
+    return queue;
   } };
   // Read-only requests wait for prior edits and never advance the screen.
   const query = (id, args) => {
@@ -995,7 +1035,7 @@ export function runScreen(el, opened, o) {
       if (n.value !== n._v) {
         n.addEventListener('change', () => { n._v = n.value; });
         n.addEventListener('blur', () => { if (n.isConnected && n.value !== n._v) n.dispatchEvent(new Event('change', { bubbles: true })); });
-        if (n.dataset.live) n.dispatchEvent(new Event('input', { bubbles: true }));
+        if (n.dataset.live || n.nextElementSibling?.classList.contains('char-count')) n.dispatchEvent(new Event('input', { bubbles: true }));
       }
     } } n.focus({ preventScroll: true }); try { if (keep.s?.[0] != null) n.setSelectionRange(...keep.s); } catch { /* not a text input */ } } }
     for (const x of el.querySelectorAll('input[data-f],textarea[data-f]')) x._v = x._v ?? x.value;

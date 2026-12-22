@@ -296,6 +296,9 @@ pub const BUILDERS: &[(&str, &[&str])] = &[
 /// Positional parameter order for components usually called without names.
 fn positional(name: &str) -> &'static [&'static str] {
     match name {
+        "recordfilterdaterange" => &["name", "field", "defaultFrom", "defaultTo", "isVisible"],
+        "recordfilterlist" => &["name", "options", "allowMultipleSelections", "isVisible", "defaultOption"],
+        "recordfilterlistoption" => &["id", "name", "filter"],
         "hierarchybrowserfieldtreenode" => &["id", "label", "description", "details", "image", "link", "isDrillable", "nextLevelCount", "showWhen"],
         "hierarchybrowserfieldcolumnsnode" => &["id", "label", "image", "link", "isSelectable", "isDrillable", "nextColumnCount", "showWhen"],
         "hierarchybrowserfieldtree" => &["label", "labelPosition", "instructions", "helpTooltip", "pathValue", "pathSaveInto", "nodeConfigs", "nextLevelValues"],
@@ -1009,6 +1012,7 @@ impl<'h> Ctx<'h> {
             }
         }
         let lazy: &[&str] = if browser { &["showwhen", "nodeconfigs", "nextlevelvalues", "nextcolumnvalues"] } else if c.ends_with("ChartConfig") { &["showwhen", "link"] }
+            else if c == "gridField" { &["showwhen", "disablerowselectionwhen"] }
             else if c == "fileUploadField" { &["showwhen", "validations", "filenames"] } else { &["showwhen"] };
         let v = self.build(c, keys, args, env, lazy)?;
         let mut f = v.fields().unwrap().clone();
@@ -1245,8 +1249,10 @@ impl<'h> Ctx<'h> {
         let saved = |k: &str| self.ui.borrow().vars.get(&scope).and_then(|s| s.get(k)).map(|v| v.0.clone());
         let page_size = f.get("pageSize").and_then(|v| v.int()).unwrap_or(10).clamp(1, 1000);
         let start = saved("start").and_then(|v| v.int()).unwrap_or(1).max(1);
-        let sort = saved("sort").or_else(|| f.get("initialSorts").and_then(|v| v.items().into_iter().next()));
-        let shown = sort.clone();
+        let mut sorts = saved("sort").as_ref().or(f.get("initialSorts")).map(Value::items).unwrap_or_default();
+        sorts.extend(f.get("secondarySorts").map(Value::items).unwrap_or_default());
+        let shown = sorts.first().cloned();
+        let disable = f.shift_remove("disableRowSelectionWhen");
         let is_record = matches!(&data, Value::Obj(o) if o.kind == "recordType") || data.field("#t").is_some_and(|t| t.to_text() == "recordData");
         let refresh = is_record && f.get("showRefreshButton").is_none_or(|v| v.is_null() || v.truthy());
         f.insert("showRefreshButton".into(), Value::Bool(refresh));
@@ -1255,7 +1261,7 @@ impl<'h> Ctx<'h> {
             let mut p = Fields::new();
             p.insert("startIndex".into(), Value::Int(start));
             p.insert("batchSize".into(), Value::Int(page_size));
-            if let Some(s) = sort { p.insert("sort".into(), s); }
+            if !sorts.is_empty() { p.insert("sort".into(), if sorts.len() == 1 { sorts.remove(0) } else { Value::list(sorts) }); }
             q.insert("pagingInfo".into(), Value::map(p));
             if let Some(s) = saved("search") { q.insert("searchText".into(), s); }
             // User filters: the choices people made narrow the query
@@ -1308,6 +1314,9 @@ impl<'h> Ctx<'h> {
             q.insert("fetchTotalCount".into(), Value::Bool(true));
             if !q.contains_key("fields") {
                 let mut want = vec![];
+                if let Some(Value::Func(c)) = &disable {
+                    if let Closure::Lazy(x, _) = &**c { self.record_fields(x, &mut want, &mut Default::default()); }
+                }
                 for c in f.get("columns").map(|v| v.items()).unwrap_or_default() {
                     if let Some(Value::Func(c)) = c.field("value") { if let Closure::Lazy(x, _) = &**c { self.record_fields(x, &mut want, &mut Default::default()); } }
                 }
@@ -1318,12 +1327,36 @@ impl<'h> Ctx<'h> {
             QueryResult { columns: vec![], rows: d.items(), total: t.int().unwrap_or(0), start: data.field("startIndex").and_then(|v| v.int()).unwrap_or(1), batch: page_size, ids: data.field("identifiers").map(|v| v.items()).unwrap_or_default(), sort: Value::Null }
         } else {
             let mut rows = data.items();
-            if let Some(s) = sort { if let Some(k) = s.field("field").map(|v| v.to_text()) { let asc = s.field("ascending").is_none_or(|v| v.truthy()); rows.sort_by(|a, b| { let o = compare(&soft_field(a, &k), &soft_field(b, &k)).unwrap_or(Ordering::Equal); if asc { o } else { o.reverse() } }); } }
+            // Stable sorts, least significant first, before slicing the page.
+            for s in sorts.iter().rev() {
+                let Some(k) = s.field("field").map(Value::to_text) else { continue };
+                let asc = s.field("ascending").is_none_or(Value::truthy);
+                rows.sort_by(|a, b| {
+                    let o = compare(&soft_field(a, &k), &soft_field(b, &k)).unwrap_or(Ordering::Equal);
+                    if asc { o } else { o.reverse() }
+                });
+            }
             let total = rows.len() as i64;
             let rows = rows.into_iter().skip(start as usize - 1).take(page_size as usize).collect();
             QueryResult { columns: vec![], rows, total, start, batch: page_size, ids: vec![], sort: Value::Null }
         };
         let cols = f.get("columns").map(|v| v.items()).unwrap_or_default();
+        let row_env = |en: &Env, i: usize, row: &Value, suffix: usize| {
+            let re = en.child(&format!("r{i}.{suffix}"));
+            re.set("fv", "row", row.clone());
+            re.set("fv", "index", Value::Int(i as i64 + 1));
+            re.set("fv", "identifier", r.ids.get(i).cloned().unwrap_or(Value::Int(i as i64 + 1)));
+            re
+        };
+        if let Some(Value::Func(c)) = disable {
+            if let Closure::Lazy(x, en) = &*c {
+                let mut disabled = vec![];
+                for (i, row) in r.rows.iter().enumerate() {
+                    disabled.push(Value::Bool(self.eval(x, &row_env(en, i, row, 0))?.truthy()));
+                }
+                f.insert("disabledRows".into(), Value::list(disabled));
+            }
+        }
         let mut heads = vec![];
         let mut cells: Vec<Vec<Value>> = vec![vec![]; r.rows.len()];
         for col in &cols {
@@ -1339,10 +1372,7 @@ impl<'h> Ctx<'h> {
                 let v = match &val {
                     Some(Value::Func(c)) => match &**c {
                         Closure::Lazy(x, en) => {
-                            let re = en.child(&format!("r{i}.{}", heads.len()));
-                            re.set("fv", "row", row.clone());
-                            re.set("fv", "index", Value::Int(i as i64 + 1));
-                            re.set("fv", "identifier", r.ids.get(i).cloned().unwrap_or(Value::Int(i as i64 + 1)));
+                            let re = row_env(en, i, row, heads.len());
                             let mut v = self.eval(x, &re)?;
                             if let Some(Value::Func(b)) = &bg { if let Closure::Lazy(b, _) = &**b { let mut m = Fields::new(); m.insert("#t".into(), Value::text("cell")); m.insert("value".into(), v); m.insert("backgroundColor".into(), self.eval(b, &re)?); v = Value::map(m); } }
                             v
@@ -1713,4 +1743,61 @@ fn binary_with_budget(op: &str, a: &Value, b: &Value, used: &Cell<u8>) -> Result
 pub fn any_type(ty: &str) -> bool {
     let t = ty.rsplit(['}', ':', '?']).next().unwrap_or(ty).to_ascii_lowercase();
     matches!(t.as_str(), "anytype" | "variant" | "any")
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+
+    struct Records;
+    impl Host for Records {
+        fn user_filters(&self, _: &str, _: &[String]) -> Result<Vec<Value>> {
+            Ok(Ctx::new(self).run(r#"{
+                a!map(id:"size", default:"2", options:a!map(id:"2", label:"Small", filter:a!queryFilter(field:"size", operator:"=", value:2))),
+                a!map(id:"due", kind:"dateRange", field:"due", dateTime:true, default:{"2026-02-01","2026-02-03"})
+            }"#, &Env::root())?.items())
+        }
+        fn query(&self, _: &str, q: &Fields) -> Result<QueryResult> {
+            // Echo the predicates as rows so the test can inspect what reached the query.
+            let rows = q.get("filters").map(Value::items).unwrap_or_default();
+            Ok(QueryResult { total: rows.len() as i64, rows, columns: vec![], ids: vec![], start: 1, batch: 10, sort: Value::Null })
+        }
+    }
+
+    #[test]
+    fn filter_defaults_and_explicit_clear_survive_download_replay() {
+        let env = Env::root();
+        env.set("ri", "source", Value::obj("recordType", "parts"));
+        let expr = r##"a!gridField(data:ri!source, userFilters:"#all", columns:a!gridColumn(value:fv!row.value))"##;
+        let ctx = Ctx::new(&Records);
+        let grid = ctx.run(expr, &env).unwrap();
+        let cells = grid.field("rows").unwrap().field("cells").unwrap().items();
+        assert_eq!(cells.iter().map(|r| r.field("v").unwrap().field("0").unwrap().to_text()).collect::<Vec<_>>(), ["2", "2026-02-01", "2026-02-03 23:59:59.999999"]);
+        let scope = grid.field("#scope").unwrap().to_text();
+        let clear = ctx.run("a!map(size:{}, due:{})", &env).unwrap();
+        ctx.ui.borrow_mut().vars.entry(scope).or_default().insert("filters".into(), (clear, 1));
+        let mut state = UiState::from_json(&ctx.ui.borrow().to_json());
+        state.recheck_queries = true;
+        let grid = Ctx::with_state(&Records, state).run(expr, &env).unwrap();
+        assert_eq!(grid.field("totalCount").unwrap().int(), Some(0));
+    }
+
+    #[test]
+    fn positional_date_filter_keeps_both_bounds() {
+        let v = Ctx::new(&NullHost).run(r#"a!recordFilterDateRange("Due","due",date(2026,2,1),date(2026,2,3))"#, &Env::root()).unwrap();
+        assert_eq!(v.field("field").unwrap().to_text(), "due");
+        assert!(matches!(v.field("defaultFrom"), Some(Value::Date(_))));
+        assert!(matches!(v.field("defaultTo"), Some(Value::Date(_))));
+    }
+
+    #[test]
+    fn disabled_rows_follow_secondary_sort_before_paging() {
+        let grid = Ctx::new(&NullHost).run(r#"a!gridField(
+            data:{a!map(g:2,n:9),a!map(g:1,n:1),a!map(g:1,n:3)},pageSize:2,
+            initialSorts:a!sortInfo("g",true),secondarySorts:a!sortInfo("n",false),
+            selectable:true,disableRowSelectionWhen:fv!row.n=3,
+            columns:a!gridColumn(value:fv!row.n))"#, &Env::root()).unwrap();
+        assert_eq!(grid.field("disabledRows").unwrap().items(), [Value::Bool(true), Value::Bool(false)]);
+        assert_eq!(grid.field("sort").unwrap().field("key").unwrap().to_text(), "g");
+    }
 }
