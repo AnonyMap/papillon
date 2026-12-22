@@ -6029,6 +6029,47 @@ def main():
     check("then it closes", until(lambda: sql_one(f"select status from appdata.cm_case where id={lc}") == "Closed"))
     eq("a failed check repeats the block once", sql_one(f"select string_agg(name || ':' || status || ':' || coalesce(outcome,''), ' | ' order by position) from appdata.cm_task where caseid={lc}"),
        "Do the fix:Done:Confirmed | Did it pass:Done:Failed | Try again:Done:Went back to Inspect | Do the fix:Done:Confirmed | Did it pass:Done:Passed | Try again:Skipped:Skipped: only when Did it pass = Failed")
+    section("Case Management: going forward to a block")
+    assert sql("insert into appdata.cm_block(name, categoryid) values ('Finish', 1)")
+    finish = sql_one("select id from appdata.cm_block where name='Finish'")
+    p, act = list_action("maria", "case-setup", "blocks", "New task block")
+    f = Screen(U["maria"], kind="start", model=act["target"], recordType=BLOCK, action=act["uuid"])
+    f.send("Category", 1); f.send("Name", "Fast track"); f.send("Add a task")
+    def step_row(): return find(f.ui, lambda v: v.get("#t") == "gridLayout" and "Kind" in json.dumps(v.get("headerCells")))["rows"][0]["contents"]
+    row = step_row()
+    f.event(row[0]["#id"], row[0]["choiceLabels"].index("Go forward") + 1)
+    row = step_row()
+    f.event(row[1]["#id"], "Already inspected")
+    f.event(row[3]["#id"], row[3]["choiceLabels"].index("Finish") + 1)
+    f.event(row[5]["#id"], "Building = North Hall")
+    code, r = f.send("Save"); check("a manager saves a conditional forward step", code == 200 and r.get("done"), r)
+    fast = sql_one("select id from appdata.cm_block where name='Fast track'")
+    edit = actions(Screen(U["maria"], kind="record", type=BLOCK, id=int(fast)))["Edit"]
+    f = Screen(U["maria"], kind="start", model=edit["target"], recordType=BLOCK, action=edit["uuid"], id=int(fast))
+    row = step_row()
+    check("the forward picker excludes its own block", "Finish" in row[3]["choiceLabels"] and "Fast track" not in row[3]["choiceLabels"], row[3])
+    f.event(row[0]["#id"], row[0]["choiceLabels"].index("Go back") + 1)
+    check("Go back still allows repeating the current block", "Fast track" in step_row()[3]["choiceLabels"])
+    fix = sql_one("select id from appdata.cm_block where name='Fix it'")
+    assert sql(f"insert into appdata.cm_placement(casetypeid, position, blockid) values ({lt},0,{fast}),({lt},2,{fix}),({lt},3,{finish})")
+    # Reusable blocks can name a missing, earlier or current block. None can skip the last confirmation.
+    assert sql(f"""insert into appdata.cm_step(blockid, position, kind, name, choices) values
+        ({finish},1,'Go forward','Missing','Absent'),({finish},2,'Go forward','Earlier','Inspect'),
+        ({finish},3,'Go forward','Self','Finish'),({finish},4,'Confirm','Final check',null)""")
+    def fast_case(title, building):
+        x = Screen(U["rita"], kind="page", site="requests", page="new")
+        x.send("Kind of case", find(x.ui, labelled("Kind of case"))["choiceLabels"].index("Buildings: Loop test") + 1)
+        x.send("Title", title); x.send("Building", building); x.send("Open case")
+        return until(lambda: sql_one(f"select id from appdata.cm_case where title='{title}'"))
+    jumped = fast_case("Fast repair", 1)
+    last = task("wendy", "Final check"); check("the destination runs", last)
+    if last: Screen(U["wendy"], kind="task", id=last["id"]).send("Done")
+    check("the case closes after the last task", until(lambda: sql_one(f"select status from appdata.cm_case where id={jumped}") == "Closed"))
+    eq("both intervening blocks were skipped", sql_one(f"select count(*) from appdata.cm_task where caseid={jumped} and block in ('Inspect','Fix it') and status='Skipped' and outcome='Skipped: go forward to Finish' and completedat is not null"), "6")
+    eq("each skip is internal history", sql_one(f"select count(*) from appdata.cm_event where caseid={jumped} and internal and what like '%: Skipped: go forward to Finish'"), "6")
+    eq("invalid jumps fall through", sql_one(f"select string_agg(name, ',' order by position) from appdata.cm_task where caseid={jumped} and status='Done' and outcome like 'No jump:%'"), "Missing,Earlier,Self")
+    normal = fast_case("Normal repair", 2)
+    check("a false condition leaves the workflow in order", until(lambda: sql_one(f"select string_agg(status, ',' order by position) from appdata.cm_task where caseid={normal} and name in ('Already inspected','Do the fix')") == "Skipped,Open"))
     section("Case Management: the managers' dashboard")
     d = Screen(U["maria"], kind="page", site="case-setup", page="dashboard"); check("maria's dashboard opens", d.status == 200, d.r)
     check("it lists her case types with their numbers", "By case type" in d.text() and "Repair" in d.text() and "Average days to close" in d.text(), d.text()[:800])
@@ -6080,7 +6121,7 @@ def main():
     section("Case Management: public requests")
     a.cli("user", "add", "casepublic", "--first-name", "Public", "--last-name", "Requests", "--group", "CM Public Requests", "--password-stdin", stdin=PW + "\n")
     po = objs["portal", "CM Public Requests"]; o = adm("GET", S + "objects/" + po)[1]
-    c, r = adm("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "casepublic", "published": True}}); check("an administrator publishes the request portal", c == 200, r)
+    c, r = adm("PUT", S + "objects/" + po, {"version": o["version"], "portal": {"serviceAccount": "casepublic", "published": True, "uploads": True}}); check("an administrator publishes the request portal", c == 200, r)
     PQ, visitor = "/suite/portal-api/case-requests", Client(a)
     c, scr = visitor("POST", PQ + "/screen", {"page": "ask"}); assert c == 200, scr
     eq("only public, open case types are offered", find(scr["ui"], labelled("What do you need?"))["choiceLabels"], ["Repair"])
@@ -6107,6 +6148,41 @@ def main():
     c, r = adm("POST", f"{S}objects/{objs['processModel', 'CM Case From Portal']}/start", {"inputs": {k: {"expr": v, "type": "Any Type"} for k, v in sneak.items()}}); assert c == 200, r
     until(lambda: sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name='CM Case From Portal' and p.status='completed'") == "2")
     eq("the intake model refuses a type that isn't offered", sql_one("select count(*) from appdata.cm_case where title='Sneaked in'"), "0")
+    section("Case Management: public attachments")
+    c, scr = visitor("POST", PQ + "/screen", {"page": "ask"}); assert c == 200, scr
+    rev, ui = [scr["revision"]], [scr["ui"]]
+    eq("the public form takes up to five files", find(ui[0], labelled("Attachments"))["maxSelections"], 5)
+    fill("Your name", "Pat"); fill("Your email", "pat@example.org"); fill("What do you need?", 1)
+    fill("Subject", "Broken lock"); fill("Building", 2); fill("Fault", "Stuck")
+    files = []
+    for i in range(6):
+        c, out = visitor("POST", PQ + "/upload", f'--up\r\nContent-Disposition: form-data; name="file"; filename="lock{i}.pdf"\r\n\r\n%PDF-1.7\r\n--up--\r\n'.encode(),
+                         content_type="multipart/form-data; boundary=up", x_portal_screen=scr["screen"])
+        if i == 5:
+            check("a sixth upload is refused", c in (400, 429) and "five files" in str(out), out)
+        else:
+            assert c == 200, out
+            files.append(out[0]["id"])
+    fill("Attachments", files)
+    done = fill("Send request", None)
+    check("only a thank you, no document links", "received your request" in str(done) and not any(d in str(done) for d in files), done)
+    pc = until(lambda: sql_one("select id from appdata.cm_case where title='Broken lock'"))
+    eq("each file is a case note", sql_one(f"select string_agg(text, ',' order by text) from appdata.cm_note where caseid={pc} and document is not null"), "lock0,lock1,lock2,lock3,lock4")
+    folder = sql_one(f"select folder from pp_document where id='{files[0]}'")
+    check("all five moved to a private case folder", folder.startswith("f-") and sql_one(f"select count(*) from pp_document where folder='{folder}'") == "5", folder)
+    check("the team sees the attachments", "lock4" in Screen(U["wendy"], kind="record", type=CASE, id=int(pc)).text())
+    path = "/suite/api/documents/" + files[0]
+    eq("the team can download the file", U["wendy"].raw("GET", path)[1], b"%PDF-1.7")
+    check("the visitor cannot download it", visitor("GET", path)[0] in (401, 403, 404))
+    # Even a direct process start with a mix of valid and unrelated IDs must leave other files alone.
+    fresh = adm.upload("hinge.pdf", b"%PDF-1.7")
+    uploads = objs["folder", "CM Public Uploads"]
+    assert sql(f"update pp_document set folder='{uploads}' where id='{fresh}'")
+    mixed = dict(sneak, typeId=rep, title='"Broken hinge"', documents=f'{{todocument("{files[0]}"), todocument("{fresh}")}}')
+    c, r = adm("POST", f"{S}objects/{objs['processModel', 'CM Case From Portal']}/start", {"inputs": {k: {"expr": v, "type": "Any Type"} for k, v in mixed.items()}}); assert c == 200, r
+    eq("only the file from Public Uploads is attached", until(lambda: sql_one("select string_agg(n.text, ',') from appdata.cm_note n join appdata.cm_case c on c.id=n.caseid where c.title='Broken hinge' and n.document is not null")), "hinge")
+    eq("the first case keeps its file", sql_one(f"select folder from pp_document where id='{files[0]}'"), folder)
+    check("each request gets its own folder", sql_one(f"select folder from pp_document where id='{fresh}'") not in ("", uploads, folder))
     eq("no case process stopped on an error", sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name like 'CM %' and p.status not in ('completed', 'active')"), "0")
 
     section("Building Compliance, the advanced example")

@@ -129,7 +129,7 @@ def rule(name, expr, params=(), kind="rule", description="", tests=()):
 
 make("constant", "CM_STATUSES", parent=RULES, type="Text?list", value=["Open", "In progress", "Closed", "Cancelled"], description="Every status a case can have")
 make("constant", "CM_PRIORITIES", parent=RULES, type="Text?list", value=["Low", "Normal", "High", "Urgent"], description="Every priority a case can have, lowest first")
-make("constant", "CM_TASK_KINDS", parent=RULES, type="Text?list", value=["Confirm", "Decision", "Upload", "Open case", "Email", "Go back"],
+make("constant", "CM_TASK_KINDS", parent=RULES, type="Text?list", value=["Confirm", "Decision", "Upload", "Open case", "Email", "Go back", "Go forward"],
      description="The kinds of task a step can be. Each has its own reusable process")
 make("constant", "CM_DATA_TYPES", parent=RULES, type="Text?list", value=["Text", "Long text", "Number", "Date", "Yes or no", "Choice"], description="The kinds of answer a field takes")
 make("constant", "CM_EMAIL_PREFIX", parent=RULES, type="Text", value="REP", description="The case type for email whose subject names none: its prefix. Write [ROOM] in a subject for another type")
@@ -918,7 +918,7 @@ gateway = lambda i, name, x, y, yes, no, cond, labels=("Yes", "No"): node(i, "co
 start = lambda x=60, y=100, to=2: node(0, "core.0", "Start", x, y, [(to, "")])
 end = lambda i, name, x, y: node(i, "core.1", name, x, y, [])
 form = lambda expr: dict(expression=expr, interface=None, inputs=[])
-sub = lambda i, name, x, y, to, model, inputs, asynchronous=False: node(i, "internal.38", name, x, y, to, sub=dict(model=model, asynchronous=asynchronous, inputs=[dict(target=k, expr=v) for k, v in inputs], outputs=[]))
+sub = lambda i, name, x, y, to, model, inputs, asynchronous=False, outputs=(): node(i, "internal.38", name, x, y, to, sub=dict(model=model, asynchronous=asynchronous, inputs=[dict(target=k, expr=v) for k, v in inputs], outputs=[dict(target=k, expr=v) for k, v in outputs]))
 event = lambda i, x, y, to, what, case="pv!case[" + C("id") + "]", internal="false": write(i, "Record it in the history", x, y, to, f"rule!CM_event(caseId: {case}, what: {what}, internal: {internal})")
 def model(name, description, pvs, nodes, process_name=None, start_form=None):
     u = make("processModel", name, parent=RULES, description=description)
@@ -1023,9 +1023,11 @@ EMAIL = model("CM Case From Email", "Opens a case from an email. Point a mailbox
 
 # Anyone with the portal's address can ask for a case of a type offered there. The visitor has no account:
 # the portal's account is the requester, and the team answers by email
+UPLOADS = make("folder", "CM Public Uploads", description="Holds visitor files until the request process moves them to the case")
 PORTAL_PM = model("CM Case From Portal", "Opens a case from the public request portal", [
     pv("name", "Text", True), pv("email", "Text", True), pv("typeId", "Integer", True), pv("title", "Text", True), pv("details", "Text", True),
-    pv("fieldIds", "Integer?list", True), pv("values", "Text?list", True), pv("ok", "Boolean")], [
+    pv("fieldIds", "Integer?list", True), pv("values", "Text?list", True), pv("ok", "Boolean"),
+    pv("documents", "Document?list", True), pv("folder", "Folder")], [
     start(),
     # Check again here: the form's choices are only what the visitor was shown
     script(2, "Check the request", 200, 100, [(3, "")], [("ok", f"""a!localVariables(
@@ -1039,19 +1041,32 @@ PORTAL_PM = model("CM Case From Portal", "Opens a case from the public request p
     regexmatch("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", trim(a!defaultValue(pv!email, "")))
   )
 )""")]),
-    gateway(3, "Can it be opened?", 340, 100, 4, 5, "pv!ok"),
-    sub(4, "Create the case", 480, 60, [(1, "")], CREATE, [("typeId", "pv!typeId"), ("title", "left(trim(pv!title), 200)"), ("priority", '"Normal"'), ("requester", "null"), ("openedBy", "pp!initiator"),
+    gateway(3, "Can it be opened?", 340, 100, 6, 5, "pv!ok"),
+    script(6, "Keep only files in Public Uploads", 480, 60, [(7, "")], [("documents", f"""if(
+  a!isNullOrEmpty(pv!documents),
+  {{}},
+  a!localVariables(
+    local!uploads: getdocumentsfromfolder(tofolder("{UPLOADS}")),
+    a!flatten(a!forEach(items: pv!documents, expression: if(contains(local!uploads, fv!item), fv!item, {{}})))
+  )
+)""")]),
+    gateway(7, "Any files?", 620, 60, 8, 4, "a!isNotNullOrEmpty(pv!documents)"),
+    node(8, "internal.9", "Make a private folder for this case", 760, 180, [(9, "")], runAsDesigner=True,
+         params=[param("FolderName", "Text", '"CM Public Request " & pp!id')], outputs=[dict(target="folder", expr="ac!NewFolder")]),
+    node(9, "internal2.movedocument", "File the attachments", 900, 180, [(4, "")], runAsDesigner=True,
+         params=[param("Content", "Document?list", "pv!documents"), param("Destination", "Folder", "pv!folder")]),
+    sub(4, "Create the case", 1040, 60, [(1, "")], CREATE, [("typeId", "pv!typeId"), ("title", "left(trim(pv!title), 200)"), ("priority", '"Normal"'), ("requester", "null"), ("openedBy", "pp!initiator"),
         # Only the questions of the chosen type, whatever the form sent
         ("fieldIds", "a!localVariables(local!ok: index(rule!CM_fieldsFor(typeId: pv!typeId), \"id\", {}), a!flatten(a!forEach(items: a!defaultValue(pv!fieldIds, {}), expression: if(contains(local!ok, fv!item), fv!item, {}))))"),
         ("values", "a!localVariables(local!ok: index(rule!CM_fieldsFor(typeId: pv!typeId), \"id\", {}), a!flatten(a!forEach(items: a!defaultValue(pv!fieldIds, {}), expression: if(contains(local!ok, fv!item), left(tostring(index(pv!values, fv!index, \"\")), 4000), {}))))"),
-        ("documents", "{}"),
+        ("documents", "pv!documents"),
         ("description", '"From the public request form: " & left(trim(pv!name), 100) & " <" & left(trim(pv!email), 200) & ">" & char(10) & char(10) & left(a!defaultValue(pv!details, ""), 20000)')]),
     end(5, "Not opened", 480, 160),
-    end(1, "Opened", 620, 60)],
+    end(1, "Opened", 1180, 60)],
     process_name='="Public request: " & left(pv!title, 80)')
 PUBLIC_FORM = rule("CM_PublicRequest", f"""a!localVariables(
   local!types: {q("Case Type", [("active", "=", "true"), ("public", "=", "true")], sort="name")}.data,
-  local!name, local!email, local!typeId, local!title, local!details, local!fieldIds: {{}}, local!values: {{}},
+  local!name, local!email, local!typeId, local!title, local!details, local!documents, local!fieldIds: {{}}, local!values: {{}},
   local!fields: rule!CM_fieldsFor(typeId: local!typeId),
   local!sent: false,
   local!emailOk: regexmatch("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", trim(a!defaultValue(local!email, ""))),
@@ -1071,7 +1086,10 @@ PUBLIC_FORM = rule("CM_PublicRequest", f"""a!localVariables(
             saveInto: {{local!typeId, a!save(local!fieldIds, index(rule!CM_fieldsFor(typeId: save!value), "id", {{}})), a!save(local!values, a!forEach(rule!CM_fieldsFor(typeId: save!value), ""))}}, required: true),
           a!textField(label: "Subject", value: local!title, saveInto: local!title, required: true, characterLimit: 200),
           a!forEach(items: local!fields, expression: rule!CM_FieldInput(field: fv!item, value: local!values[fv!index], readOnly: false)),
-          a!paragraphField(label: "Details", value: local!details, saveInto: local!details, characterLimit: 4000)
+          a!paragraphField(label: "Details", value: local!details, saveInto: local!details, characterLimit: 4000),
+          a!fileUploadField(label: "Attachments", instructions: "Optional. Up to 5 files, PDF, PNG or JPEG, up to 10 MB each.",
+            target: tofolder("{UPLOADS}"), maxSelections: 5, value: local!documents, saveInto: local!documents,
+            validations: if(length(local!documents) > 5, "Choose up to 5 files.", null))
         }}
       ),
       buttons: a!buttonLayout(primaryButtons: a!buttonWidget(
@@ -1079,11 +1097,14 @@ PUBLIC_FORM = rule("CM_PublicRequest", f"""a!localVariables(
         style: "SOLID",
         validate: true,
         disabled: or(length(local!types) = 0, a!isNullOrEmpty(trim(a!defaultValue(local!name, ""))), not(local!emailOk), a!isNullOrEmpty(local!typeId), a!isNullOrEmpty(trim(a!defaultValue(local!title, "")))),
-        saveInto: a!startProcess(
-          processModel: "{PORTAL_PM}",
-          processParameters: a!map(name: local!name, email: local!email, typeId: local!typeId, title: local!title, details: local!details, fieldIds: local!fieldIds, values: local!values),
-          onSuccess: a!save(local!sent, true)
-        )
+        saveInto: {{
+          a!submitUploadedFiles(),
+          a!startProcess(
+            processModel: "{PORTAL_PM}",
+            processParameters: a!map(name: local!name, email: local!email, typeId: local!typeId, title: local!title, details: local!details, documents: local!documents, fieldIds: local!fieldIds, values: local!values),
+            onSuccess: a!save(local!sent, true)
+          )
+        }}
       ))
     )
   )
@@ -1196,19 +1217,42 @@ KIND_MODEL["Go back"] = model("CM Task Go Back", "Repeats a block of the case's 
     end(1, "Done", 900, 100)],
     process_name=f'="Go back: " & pv!task[{TK("name")}]')
 
+# Go forward: look up a real destination in this case's plan. Run Case skips up to it, one task at a time.
+KIND_MODEL["Go forward"] = model("CM Task Go Forward", "Skips ahead to a later block in this case", task_pvs + [pv("jump", T(TASK))], [
+    start(),
+    script(2, "Find the first task of the later block", 200, 100, [(3, "")], [("jump", f"""if(
+  or(a!isNullOrEmpty(pv!task[{TK("choices")}]), pv!task[{TK("choices")}] = pv!task[{TK("block")}]),
+  null,
+  index({q("Task", [("caseId", "=", "pv!case[" + C("id") + "]"), ("block", "=", "pv!task[" + TK("choices") + "]"),
+                    ("position", ">", "pv!task[" + TK("position") + "]"), ("status", "=", '"Pending"')], sort="position", size=1)}.data, 1, null)
+)""")]),
+    script(3, "Mark it done", 340, 100, [(4, "")], [("task", done(f'if(a!isNullOrEmpty(pv!jump), "No jump: no later block named " & pv!task[{TK("choices")}], "Went forward to " & pv!jump[{TK("block")}])'))]),
+    write(4, "Save the task", 480, 100, [(5, "")], "pv!task", "task"),
+    event(5, 620, 100, [(1, "")], f'pv!task[{TK("name")}] & ": " & pv!task[{TK("outcome")}]', internal="true"),
+    end(1, "Done", 760, 100)],
+    process_name=f'="Go forward: " & pv!task[{TK("name")}]')
+
 # Run Case: next task, start it, hand it to its kind's process, repeat; close the case when nothing is left
 m = call("GET", f"objects/{RUN}")["model"]
-m["pvs"] = [pv("caseId", "Integer", True), pv("case", T(CASE)), pv("task", T(TASK)), pv("type", T(CTYPE))]
+m["pvs"] = [pv("caseId", "Integer", True), pv("case", T(CASE)), pv("task", T(TASK)), pv("type", T(CTYPE)), pv("jump", T(TASK))]
 m["processName"] = '="Case " & pv!caseId'
 kinds = list(KIND_MODEL)
+jumping = f'pv!task[{TK("position")}] < a!defaultValue(pv!jump[{TK("position")}], 0)'
 m["nodes"] = [
     start(),
     script(2, "Find the next task", 200, 200, [(3, "")], [
         ("case", f"a!queryRecordByIdentifier(recordType: {R('Case')}, identifier: pv!caseId)"),
         ("task", "rule!CM_nextTask(caseId: pv!caseId)")]),
     gateway(3, "Anything left?", 340, 200, 40, 30, f'and(a!isNotNullOrEmpty(pv!task), not(contains({{"Closed", "Cancelled"}}, pv!case[{C("status")}])))'),
-    gateway(40, "Does it apply?", 410, 120, 4, 41, f'and(rule!CM_applies(caseId: pv!caseId, onlyWhen: pv!task[{TK("blockWhen")}]), rule!CM_applies(caseId: pv!caseId, onlyWhen: pv!task[{TK("onlyWhen")}]))'),
-    script(41, "Skip it", 480, 40, [(42, "")], [("task", f'a!update(a!update(a!update(pv!task, {TK("status")}, "Skipped"), {TK("outcome")}, "Skipped: only when " & if(rule!CM_applies(caseId: pv!caseId, onlyWhen: pv!task[{TK("blockWhen")}]), pv!task[{TK("onlyWhen")}], pv!task[{TK("blockWhen")}])), {TK("completedAt")}, now())')]),
+    gateway(40, "Does it apply?", 410, 120, 4, 41, f'and(not({jumping}), rule!CM_applies(caseId: pv!caseId, onlyWhen: pv!task[{TK("blockWhen")}]), rule!CM_applies(caseId: pv!caseId, onlyWhen: pv!task[{TK("onlyWhen")}]))'),
+    script(41, "Skip it", 480, 40, [(42, "")], [("task", f"""a!localVariables(
+  local!reason: if(
+    {jumping},
+    "Skipped: go forward to " & pv!jump[{TK("block")}],
+    "Skipped: only when " & if(rule!CM_applies(caseId: pv!caseId, onlyWhen: pv!task[{TK("blockWhen")}]), pv!task[{TK("onlyWhen")}], pv!task[{TK("blockWhen")}])
+  ),
+  a!update(a!update(a!update(pv!task, {TK("status")}, "Skipped"), {TK("outcome")}, local!reason), {TK("completedAt")}, now())
+)""")]),
     write(42, "Save it skipped", 620, 40, [(43, "")], "pv!task", "task"),
     event(43, 760, 40, [(2, "")], f'pv!task[{TK("name")}] & ": " & pv!task[{TK("outcome")}]', case="pv!caseId", internal="true"),
     script(4, "Start the task", 480, 200, [(5, "")], [
@@ -1218,7 +1262,8 @@ m["nodes"] = [
     script(6, "Show when it's due", 760, 200, [(7, "")], [("case", f'a!update(pv!case, {C("nextDue")}, pv!task[{TK("dueOn")}])')]),
     write(7, "Save the case", 900, 200, [(8, "")], "pv!case", "case"),
     node(8, "core.4", "What kind?", 1040, 200, [(10 + i, k) for i, k in enumerate(kinds)], rules=[dict(expr=f'pv!task[{TK("kind")}] = "{k}"', to=10 + i) for k_i, k in enumerate(kinds) for i in [k_i]], defaultTo=10),
-    *[sub(10 + i, k, 1200, 60 + 70 * i, [(2, "")], KIND_MODEL[k], [("case", "pv!case"), ("task", "pv!task")]) for i, k in enumerate(kinds)],
+    *[sub(10 + i, k, 1200, 60 + 70 * i, [(2, "")], KIND_MODEL[k], [("case", "pv!case"), ("task", "pv!task")],
+          outputs=[("jump", "jump")] if k == "Go forward" else []) for i, k in enumerate(kinds)],
     gateway(30, "Still open?", 340, 360, 31, 1, f'not(contains({{"Closed", "Cancelled"}}, a!queryRecordByIdentifier(recordType: {R("Case")}, identifier: pv!caseId)[{C("status")}]))'),
     script(31, "Close the case", 480, 360, [(32, "")], [("case", f'a!update(a!update(a!update(a!queryRecordByIdentifier(recordType: {R("Case")}, identifier: pv!caseId), {C("status")}, "Closed"), {C("closedAt")}, now()), {C("nextDue")}, null)')]),
     write(32, "Save it closed", 620, 360, [(33, "")], "pv!case", "case"),
@@ -1560,6 +1605,7 @@ rule("CM_BlockForm", f"""a!localVariables(
   local!categories: rule!CM_myCategories(),
   local!types: if(length(local!categories) = 0, {{}}, {q("Case Type", [("categoryId", "in", 'index(local!categories, "id", {})'), ("active", "=", "true")], sort="name")}.data),
   local!blockNames: if(length(local!categories) = 0, {{}}, index({q("Block", [("categoryId", "in", 'index(local!categories, "id", {})')], sort="name")}.data, "name", {{}})),
+  local!later: index(local!blockNames, where(a!forEach(local!blockNames, fv!item <> ri!block.name), {{}}), {{}}),
   a!formLayout(
     label: if(a!isNullOrEmpty(ri!block.id), "New task block", "Edit " & ri!block.name),
     instructions: "A chain of tasks that case types can reuse in their workflows. Changes apply to cases opened afterwards. Only when names an earlier decision or a question asked when the case was opened, then = or <> and a value, like Building <> North Hall.",
@@ -1583,12 +1629,12 @@ rule("CM_BlockForm", f"""a!localVariables(
               a!dropdownField(choiceLabels: cons!CM_TASK_KINDS, choiceValues: cons!CM_TASK_KINDS, value: fv!item.kind, saveInto: fv!item.kind, required: true),
               a!textField(value: fv!item.name, saveInto: fv!item.name, required: true),
               a!textField(value: fv!item.instructions, saveInto: fv!item.instructions),
-              if(
-                fv!item.kind = "Open case",
-                a!dropdownField(placeholder: "Choose", choiceLabels: index(local!types, "name", {{}}), choiceValues: index(local!types, "id", {{}}), value: fv!item.childTypeId, saveInto: fv!item.childTypeId, required: true),
-                fv!item.kind = "Go back",
-                a!dropdownField(placeholder: "Block to repeat", choiceLabels: local!blockNames, choiceValues: local!blockNames, value: if(contains(local!blockNames, fv!item.choices), fv!item.choices, null), saveInto: fv!item.choices, required: true),
-                a!textField(value: fv!item.choices, saveInto: fv!item.choices, readOnly: fv!item.kind <> "Decision", placeholder: if(fv!item.kind = "Decision", "Approve|Reject", ""))
+              a!match(
+                value: fv!item.kind,
+                equals: "Open case", then: a!dropdownField(placeholder: "Choose", choiceLabels: index(local!types, "name", {{}}), choiceValues: index(local!types, "id", {{}}), value: fv!item.childTypeId, saveInto: fv!item.childTypeId, required: true),
+                equals: "Go forward", then: a!dropdownField(placeholder: "Block to jump to", choiceLabels: local!later, choiceValues: local!later, value: if(contains(local!later, fv!item.choices), fv!item.choices, null), saveInto: fv!item.choices, required: true),
+                equals: "Go back", then: a!dropdownField(placeholder: "Block to repeat", choiceLabels: local!blockNames, choiceValues: local!blockNames, value: if(contains(local!blockNames, fv!item.choices), fv!item.choices, null), saveInto: fv!item.choices, required: true),
+                default: a!textField(value: fv!item.choices, saveInto: fv!item.choices, readOnly: fv!item.kind <> "Decision", placeholder: if(fv!item.kind = "Decision", "Approve|Reject", ""))
               ),
               a!integerField(value: fv!item.daysAllowed, saveInto: fv!item.daysAllowed),
               a!textField(value: fv!item.onlyWhen, saveInto: fv!item.onlyWhen, placeholder: "Always", validations: if(rule!CM_conditionOk(onlyWhen: fv!item.onlyWhen), null, "Write a decision or a question, = or <>, and a value, like Choose who fixes it = A contractor. Join several with and, or alternatives with or")),
@@ -1750,6 +1796,7 @@ for u in (NEW, NOTE_PM): update(u, roles={"INITIATOR": everyone, "ADMIN_OWNER": 
 for u in (CREATE, RUN, *KIND_MODEL.values()): update(u, roles={"INITIATOR": dict(groups=[ADMINS]), "ADMIN_OWNER": edit})
 update(RATE, roles={"INITIATOR": everyone, "ADMIN_OWNER": edit})
 update(EMAIL, roles={"INITIATOR": dict(groups=[MAIL]), "ADMIN_OWNER": edit})
+update(UPLOADS, roles={"authors": dict(groups=[PUBLIC]), "administrators": edit})
 update(PORTAL_PM, roles={"INITIATOR": dict(groups=[PUBLIC]), "ADMIN_OWNER": edit})
 for u in (CLAIM, CANCEL, CHANGE): update(u, roles={"INITIATOR": dict(groups=[WORKERS, ADMINS]), "ADMIN_OWNER": edit})
 for u in (SAVE_CATEGORY, SAVE_TYPE, SAVE_FIELD, SAVE_BLOCK): update(u, roles={"INITIATOR": dict(groups=[MANAGERS, ADMINS]), "ADMIN_OWNER": edit})
