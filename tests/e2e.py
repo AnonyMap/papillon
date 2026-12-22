@@ -4004,7 +4004,20 @@ def main():
     eq("nothing is offered", (shown["reassign"], shown["return"]), (False, False))
     eq("neither works", [who("POST", path+x, {"username":"zed"})[0] for who in (ben, adm) for x in ("reassign", "return")], [403]*4)
     assert Screen(ben, kind="task", id=tid).send("Done")[0] == 200
+    set_reassignment(True, "none")
+    assert Screen(adm, kind="start", model=mid).send("Start")[0] == 200
+    tid = next(t["id"] for t in ben("GET", "/suite/api/tasks")[1] if t["name"] == "Group mail"); path = f"/suite/api/tasks/{tid}/"
+    eq("an administrator outside the group can't take it", adm("POST", path+"accept")[0], 403)
+    assert ben("POST", path+"accept")[0] == 200
     set_reassignment(False)
+    assert Screen(ben, kind="task", id=tid).send("Done")[0] == 200
+    assert Screen(adm, kind="start", model=mid).send("Start")[0] == 200
+    tid = next(t["id"] for t in ben("GET", "/suite/api/tasks")[1] if t["name"] == "Group mail"); path = f"/suite/api/tasks/{tid}/"
+    assert ben("POST", path+"accept")[0] == 200
+    assert sql(f"update pp_task set pool=null where id={tid}")
+    eq("a task accepted on an older node goes on", ben("POST", path+"reassign", {"username":"ana"})[0], 200)
+    eq("and still goes back to its group", (ana("POST", path+"return")[0], sql_one(f"select string_agg(kind||':'||id,',') from pp_task_assignee where task={tid}")), (200, "group:"+groups["EQ Approvers"]))
+    assert Screen(zed, kind="task", id=tid).send("Done")[0] == 200
     obj = adm("GET", S+"objects/"+mid)[1]
     next(n for n in obj["model"]["nodes"] if n["kind"] == "internal.17")["assignees"] = [dict(kind="user", value=u) for u in ("Ben", "zed")]
     assert adm("PUT", S+"objects/"+mid, {"version":obj["version"], "model":obj["model"]})[0] == 200
@@ -4018,6 +4031,14 @@ def main():
     eq("returned", ben("POST", path+"return", node=b)[0], 200)
     eq("both see it again", [any(t["id"] == tid for t in who("GET", "/suite/api/tasks")[1]) for who in (ben, zed)], [True, True])
     assert Screen(zed, kind="task", id=tid).send("Done")[0] == 200
+    obj = adm("GET", S+"objects/"+mid)[1]
+    next(n for n in obj["model"]["nodes"] if n["kind"] == "internal.17")["assignees"] = [dict(kind="user", value="ben")]
+    assert adm("PUT", S+"objects/"+mid, {"version":obj["version"], "model":obj["model"]})[0] == 200
+    assert Screen(adm, kind="start", model=mid).send("Start")[0] == 200
+    tid = next(t["id"] for t in ben("GET", "/suite/api/tasks")[1] if t["name"] == "Group mail")
+    shown = Screen(ben, kind="task", id=tid)
+    eq("a task for one person opens and has nobody to go back to", (shown.status, shown.r["task"]["return"]), (200, False))
+    assert shown.send("Done")[0] == 200
 
     section("Task time limits")
     c, r = adm("POST", "/suite/api/studio/objects", {"kind": "processModel", "name": "EQ Approval With Limits", "app": app}); assert c == 200, r

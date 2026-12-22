@@ -472,7 +472,14 @@ def studio(g, url, tag, shot, done, network=True):
     expect(g.locator(".stage textarea")).to_have_value(original)
     done("reopen a query, group, preview totals, cancel and undo")
     g.locator(".stage textarea").fill("ri!n * 3"); keep(); expect(g.locator(".ed-head .saved")).to_have_text("Version 3")
-    menu = lambda n: (g.get_by_role("button", name="Object settings").click(), g.get_by_role("menuitem", name=re.compile("^" + n)).click())
+    def menu(n):
+        item = g.get_by_role("menuitem", name=re.compile("^" + n))
+        for last in (False, True):  # an editor that is still loading closes the menu
+            g.get_by_role("button", name="Object settings").click()
+            try: return item.click(timeout=None if last else 3000)
+            except Exception:
+                if last: raise
+                g.keyboard.press("Escape")
     menu("Versions"); button("Compare", dlg()).click(); expect(dlg().locator(".diff .add")).to_have_text("+ ri!n * 3"); expect(dlg().locator(".diff .del")).to_have_text("- ri!n * 2"); shot(g, "designer-versions"); dlg().get_by_role("row", name=re.compile("^2 ")).get_by_role("button", name="Restore").click(); press("Restore"); expect(g.locator(".stage textarea")).to_have_value("ri!n * 2"); done("versions are compared and restored")
     menu("Properties"); dlg().get_by_label("Name", exact=True).fill(f"{tag}_Twice"); press("Save"); expect(g.locator(".ed-head h1")).to_have_text(f"{tag}_Twice"); menu("Duplicate"); press("Duplicate"); g.wait_for_timeout(300); expect(g.locator(".ed-head h1")).to_have_text(f"{tag}_Twice_copy"); menu("Delete"); press("Delete"); expect(g.locator(".objects")).to_be_visible(); expect(g.get_by_role("link", name=f"{tag}_Twice_copy")).to_have_count(0)
     g.goto(url + "/suite/design/deleted"); g.get_by_role("row", name=re.compile(f"{tag}_Twice_copy")).get_by_role("button", name="Restore").click(); dlg().get_by_label("Add it to").select_option(label=f"App {tag}"); press("Restore"); expect(g.get_by_role("row", name=re.compile(f"{tag}_Twice_copy"))).to_have_count(0); done("objects are renamed, duplicated, deleted and brought back")
