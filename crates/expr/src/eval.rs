@@ -440,7 +440,7 @@ impl<'h> Ctx<'h> {
             }
             ExprKind::Ref(id) => self.resolve_ref(id)?,
             ExprKind::Name(d, n) => self.resolve_name(d, n, env)?,
-            ExprKind::Neg(a) => map1(&self.eval(a, env)?, &|v| Ok(match v { Value::Null => Value::Null, Value::Int(i) => Value::Int(-i), v => Value::Dec(-num(v)?) }))?,
+            ExprKind::Neg(a) => map1(&self.eval(a, env)?, &|v| Ok(match v { Value::Null => Value::Null, Value::Int(i) => Value::Int(-i), Value::Interval(ms) => ms.checked_neg().map_or(Value::Null, Value::Interval), v => Value::Dec(-num(v)?) }))?,
             ExprKind::Percent(a) => map1(&self.eval(a, env)?, &|v| Ok(if v.is_null() { Value::Null } else { Value::Dec(num(v)? / 100.0) }))?,
             ExprKind::Bin("<<", ..) => Value::Null, // a save; it runs from saveInto
             ExprKind::Bin(op, a, b) => self.binary(op, &self.eval(a, env)?, &self.eval(b, env)?)?,
@@ -1692,12 +1692,15 @@ fn binary_with_budget(op: &str, a: &Value, b: &Value, used: &Cell<u8>) -> Result
             match (a, b) {
                 (Value::Int(x), Value::Int(y)) => (if op == "+" { x.checked_add(*y) } else { x.checked_sub(*y) }).map_or(Value::Null, Value::Int),
                 (Value::Date(x), Value::Date(y)) if op == "-" => Value::Int((*x - *y).num_days()),
-                (Value::DateTime(_), Value::DateTime(_) | Value::Date(_)) | (Value::Date(_), Value::DateTime(_)) if op == "-" => Value::Dec(num(a)? - num(b)?),
+                (Value::DateTime(_), Value::DateTime(_) | Value::Date(_)) | (Value::Date(_), Value::DateTime(_)) if op == "-" => Value::Interval((a.datetime().unwrap() - b.datetime().unwrap()).num_milliseconds()),
                 (Value::Date(x), _) => Value::Date(crate::functions::days_after(*x, (sg * num(b)?) as i64)?),
                 (_, Value::Date(y)) if op == "+" => Value::Date(crate::functions::days_after(*y, num(a)? as i64)?),
                 (Value::DateTime(x), _) => Value::DateTime(crate::functions::ms_after(*x, sg * num(b)? * 86_400_000.0)?),
                 (_, Value::DateTime(y)) if op == "+" => Value::DateTime(crate::functions::ms_after(*y, num(a)? * 86_400_000.0)?),
-                (Value::Time(_), Value::Time(_)) if op == "-" => Value::Int((num(a)? - num(b)?) as i64),
+                (Value::Time(_), Value::Time(_)) if op == "-" => Value::Interval((num(a)? - num(b)?) as i64),
+                (Value::Time(_), Value::Interval(ms)) => crate::value::ms_time(num(a)? as i64 + sg as i64 * (ms % crate::interval::DAY)),
+                (Value::Interval(ms), Value::Time(_)) if op == "+" => crate::value::ms_time(num(b)? as i64 + ms % crate::interval::DAY),
+                (Value::Interval(x), Value::Interval(y)) => (if op == "+" { x.checked_add(*y) } else { x.checked_sub(*y) }).map_or(Value::Null, Value::Interval),
                 (Value::Time(_), _) => crate::value::ms_time((num(a)? + sg * num(b)?) as i64),
                 _ => Value::Dec(num(a)? + sg * num(b)?),
             }

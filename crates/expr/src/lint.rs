@@ -51,14 +51,14 @@ pub fn check(src: &str, slow: &dyn Fn(&str) -> bool) -> Vec<Finding> {
 /// Inspect calls, ignoring quoted text, comments and unrelated rule names.
 pub fn uses_clock(e: &Expr) -> bool {
     if let ExprKind::Call(f, _) = &e.kind {
-        if matches!(called(f).as_deref(), Some("today" | "now")) { return true }
+        if matches!(called(f).as_deref(), Some("today" | "now" | "fn!today" | "fn!now")) { return true }
     }
     kids(e).into_iter().any(|k| uses_clock(k))
 }
 
 #[test]
 fn clock_calls() {
-    for (src, want) in [("year(TODAY())", true), ("now ()", true), ("/* today() */ 1", false), ("\"now()\"", false), ("rule!today()", false)] {
+    for (src, want) in [("year(TODAY())", true), ("now ()", true), ("fn!today()", true), ("/* today() */ 1", false), ("\"now()\"", false), ("rule!today()", false)] {
         assert_eq!(uses_clock(&parse(src).unwrap()), want, "{src}");
     }
 }

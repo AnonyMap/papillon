@@ -2,6 +2,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod preview;
 
+mod clock;
+
 use crate::db::ident;
 use crate::store::{list, Obj, Registry};
 use papillon_expr::value::Fields;
@@ -16,7 +18,7 @@ fn err<T>(m: impl Into<String>) -> R<T> { Err(ExprError::new(m)) }
 
 #[derive(Clone, Debug)]
 /// `calc` is a custom record field's expression: its column is worked out from the rest of the record whenever it is written.
-pub struct Col { pub name: String, pub column: String, pub ty: String, pub key: bool, pub uuid: String, pub calc: Option<String>, live: Option<Arc<papillon_expr::Expr>>, measure: Option<Arc<papillon_expr::Expr>> }
+pub struct Col { pub name: String, pub column: String, pub ty: String, pub key: bool, pub uuid: String, pub calc: Option<String>, live: Option<(usize, Arc<papillon_expr::Expr>)>, measure: Option<Arc<papillon_expr::Expr>> }
 #[derive(Clone)]
 pub struct Table { pub id: String, pub name: String, pub cols: Vec<Col>, pub rt: Option<Obj> }
 
@@ -101,9 +103,11 @@ impl Col {
 impl Table {
     // After row security and paging, before attaching related rows. No writes on reads.
     fn refresh(&self, ctx: &papillon_expr::Ctx, rows: &mut [Fields]) -> R<()> {
-        for col in &self.cols {
-            let Some(expr) = &col.live else { continue };
+        let mut live: Vec<_> = self.cols.iter().filter_map(|c| c.live.as_ref().map(|(order, e)| (*order, c, e))).collect();
+        live.sort_by_key(|x| x.0);
+        for (order, col, expr) in live {
             for row in rows.iter_mut() {
+                if order == clock::UNRESOLVED { row.insert(col.name.clone(), Value::Null); continue }
                 let env = papillon_expr::Env::root();
                 env.set("rv", "record", Value::Typed(Arc::from(self.id.as_str()), Arc::new(row.clone())));
                 // One row the expression can't handle mustn't hide the others: it reads as empty
@@ -132,7 +136,7 @@ impl Table {
         o.data["source"].as_str()?.strip_prefix(papillon_package::lists::RULE_SOURCE)
     }
     pub fn shape(reg: &Registry, o: &Obj) -> R<Table> {
-        let cols: Vec<Col> = o.data["fields"].as_array().into_iter().flatten().map(|f| { let s = |k: &str| f[k].as_str().unwrap_or("").to_string(); let custom = f["custom"] == true; Col { name: s("name"), column: if custom { format!("cf_{}", s("name").to_lowercase()) } else { s("column").to_lowercase() }, ty: s("type"), key: f["key"] == true && !custom, uuid: s("uuid"), live: custom.then(|| papillon_expr::parse(&s("expr")).ok()).flatten().filter(|e| papillon_expr::lint::uses_clock(e)), measure: custom.then(|| papillon_expr::parse(&s("expr")).ok()).flatten().filter(papillon_expr::eval::is_measure), calc: custom.then(|| s("expr")) } }).map(|mut c: Col| { if c.measure.is_some() { c.live = None } c }).collect();
+        let cols = clock::columns(reg, o);
         if Self::source_rule(o).is_some() && cols.is_empty() { return err("Define fields for the expression source") }
         if !cols.is_empty() {
             let src = o.data["source"].as_str().unwrap_or("");
@@ -1541,6 +1545,55 @@ pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn refresh_clock_dependencies() {
+        use super::*;
+        use crate::store::ObjInner;
+        use serde_json::json;
+        let field = |name: &str, expr: &str| json!({"uuid":name,"name":name,"type":"Integer","custom":true,"expr":expr});
+        let record = ObjInner::test("Box", "recordType", None, json!({"fields":[
+            field("last", "rv!record.middle + 1"),
+            field("middle", r#"rv!record["first"] + 1"#),
+            field("first", "year(today())"),
+            field("byRule", "rule!Outer()"),
+            field("byName", "rv!record['recordType!Box.fields.first']"),
+            field("stored", r##"rv!record[#"urn:appian:record-field:v1:Box/first"]"##),
+            field("indexed", r#"index(rv!record, "last", 0)"#),
+            field("cycle", "rv!record.cycle + year(today())"),
+            field("plain", "1"), field("loopA", "rv!record.loopB"), field("loopB", "rv!record.loopA"),
+            field("recursive", "rule!Cycle()")
+        ]}));
+        let rule = |id, src| ObjInner::test(id, "rule", None, json!({"definition":src}));
+        let reg = Registry::test(vec![record.clone(), rule("Outer", r##"#"Inner"()"##), rule("Inner", "year(now())"), rule("Cycle", "rule!Cycle()")]);
+        let t = Table::record(&reg, &record).unwrap();
+        let live: Vec<_> = t.cols.iter().filter(|c| c.live.is_some()).map(|c| c.name.as_str()).collect();
+        assert_eq!(live, ["last","middle","first","byRule","byName","stored","indexed","cycle"]);
+        let mut rows = [Fields::from_iter([("first".into(), Value::Int(1)), ("plain".into(), Value::Int(12))])];
+        struct Reader(Registry);
+        impl papillon_expr::Host for Reader {
+            fn rule_by_id(&self, id: &str) -> Option<Arc<papillon_expr::RuleDef>> { self.0.get(id)?.rule() }
+            fn rule_by_name(&self, name: &str) -> Option<Arc<papillon_expr::RuleDef>> { self.0.named("rule", name)?.rule() }
+            fn name_ref(&self, domain: &str, name: &str) -> Option<Value> {
+                if domain == "recordtype" { self.0.record_name(name) } else { None }
+            }
+            fn stored_ref(&self, id: &str) -> Option<Value> { self.0.stored(id) }
+            fn field_path(&self, id: &str) -> Option<Vec<String>> {
+                Some(vec![self.0.field(id)?.2?["name"].as_str()?.into()])
+            }
+            fn now(&self) -> chrono::NaiveDateTime { "2026-05-03T00:00:00".parse().unwrap() }
+        }
+        let reader = Reader(reg);
+        let ctx = papillon_expr::Ctx::new(&reader);
+        t.refresh(&ctx, &mut rows).unwrap();
+        let year = rows[0]["first"].int().unwrap();
+        assert_eq!(year, 2026);
+        for key in ["byRule", "byName", "stored"] { assert_eq!(rows[0][key], Value::Int(2026), "{key}") }
+        assert_eq!(rows[0]["indexed"], Value::Int(2028));
+        assert!(rows[0]["cycle"].is_null());
+        assert_eq!(rows[0]["last"], Value::Int(year + 2));
+        assert_eq!(rows[0]["plain"], Value::Int(12));
+    }
+
     #[test]
     fn entity_lists_under_one_object_can_be_independent() {
         use super::*;
