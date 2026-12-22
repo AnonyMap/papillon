@@ -14,7 +14,7 @@ use base64::{
 };
 use serde_json::{json, Value as J};
 use sha2::{Digest, Sha256};
-use std::{io::Read, time::Duration};
+use std::{io::Read, sync::{Condvar, Mutex}, time::Duration};
 use url::Url;
 
 struct Client {
@@ -179,6 +179,41 @@ impl Client {
     }
 }
 
+/// One request per account fetches a token, and at most four per system at once. The rest wait their turn.
+struct Turn(String, String);
+static TURNS: Mutex<Vec<(String, String)>> = Mutex::new(vec![]);
+static DONE: Condvar = Condvar::new();
+impl Turn {
+    fn take(system: &str, user: &str, longest: Duration) -> Result<Self> {
+        let busy = |l: &mut Vec<(String, String)>| {
+            l.iter().any(|(s, u)| s == system && u == user) || l.iter().filter(|(s, _)| s == system).count() >= 4
+        };
+        let (mut turns, late) = DONE.wait_timeout_while(TURNS.lock().unwrap(), longest, busy).unwrap();
+        ensure!(!late.timed_out(), "The OAuth server is slow to answer. Retry shortly");
+        turns.push((system.into(), user.into()));
+        Ok(Self(system.into(), user.into()))
+    }
+}
+impl Drop for Turn {
+    fn drop(&mut self) {
+        TURNS.lock().unwrap().retain(|(s, u)| *s != self.0 || *u != self.1);
+        DONE.notify_all();
+    }
+}
+#[test]
+fn a_slow_system_only_holds_up_itself() {
+    let brief = Duration::from_millis(20);
+    let mut held: Vec<_> = ["ana", "ben", "cy", "dee"].iter().map(|u| Turn::take("slow", u, brief).unwrap()).collect();
+    assert!(Turn::take("slow", "eve", brief).is_err());
+    let _other = Turn::take("other", "ana", brief).unwrap();
+    assert!(Turn::take("other", "ana", brief).is_err());
+    let first = held.remove(0);
+    let waiting = std::thread::spawn(|| Turn::take("slow", "eve", Duration::from_secs(5)).is_ok());
+    std::thread::sleep(brief);
+    drop(first);
+    assert!(waiting.join().unwrap());
+}
+
 pub fn bearer(h: &PHost, system: &Obj, base: &str, url: &str) -> Result<String> {
     let client = Client::load(h, system, base)?;
     ensure!(
@@ -196,14 +231,18 @@ pub fn bearer(h: &PHost, system: &Obj, base: &str, url: &str) -> Result<String> 
     let access = |saved: &J| -> Result<String> {
         Ok(saved[0].as_str().context("Invalid saved token")?.into())
     };
-    let mut c = h
-        .app
-        .oauth_pool
-        .get_timeout(Duration::from_secs(2))
-        .context("No free connection for OAuth. Retry shortly")?;
-    if let Some(row) = c.query_opt(lookup, keys)? {
+    let connection = || {
+        h.app
+            .oauth_pool
+            .get_timeout(Duration::from_secs(2))
+            .context("No free connection for OAuth. Retry shortly")
+    };
+    if let Some(row) = connection()?.query_opt(lookup, keys)? {
         if row.get::<_, bool>(1) { return access(&decode(&row)?) }
     }
+    // Wait for a slow token endpoint here, without a connection, so it can't use up those other systems need
+    let _turn = Turn::take(&system.uuid, &client.user, Duration::from_secs(25))?;
+    let mut c = connection()?;
     let mut tx = c.transaction()?;
     // Serialize rotations across nodes, without locking the grant row.
     // Disconnect and replacement grants must remain possible during exchange.
