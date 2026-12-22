@@ -142,6 +142,7 @@ function draw(out, p, names, filters, explain) {
   ];
   fill(out, h('div', { class: 'row tight-wrap report-actions' }, btn('Download CSV', () => download(csv)),
     p.ai && (p.startedCount || p.completedCount) > 0 && [btn('What’s slowing this down?', explain), hint('Refresh and send aggregate numbers only to the AI service.')]),
+    p.detailsLimited && h('p', { class: 'notice' }, 'Totals include all matching processes. Details cover the 5,000 most recently started processes you can open across this report. Narrow the date range for more detail.'),
     p.summary && h('section', { class: 'block' }, h('h2', {}, 'AI assessment'), h('p', { style: { whiteSpace: 'pre-wrap' } }, p.summary)),
     h('div', { class: 'mon' }, card('Started', p.started, p.startedCount), card('Completed', p.completed, p.completedCount),
       card('Median cycle', p.measured, seconds(p.cycle?.median)), card('P90 cycle', p.measured, seconds(p.cycle?.p90))),

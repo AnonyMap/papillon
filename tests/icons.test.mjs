@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
+// Exercise the two lookup tables together without starting the browser router.
+const source = name => readFileSync(new URL('../web/' + name + '.js', import.meta.url), 'utf8');
+const core = source('core').split('// Line icons drawn')[1].split('export const PAGE_ICONS')[0];
+const rich = source('render').split('// Additional rich text symbols')[1].split('function rich(v, cx)')[0];
+const draw = runInNewContext('//' + core.replace('export function icon', 'function icon') + '\n//' + rich + '\nrichIcon', {
+  h: (tag, attrs, child) => ({ ...attrs, querySelector: () => child, setAttribute(k, v) { this[k] = v; } }),
+});
+const path = key => draw(key).querySelector('path').d;
+const fallback = path('missing-symbol');
+
+// Optional inventory, without storing vendor documentation or images in the repo.
+// curl -fsSL https://docs.appian.com/suite/help/26.12/Appian_Icons.html | node tests/icons.test.mjs --list
+if (process.argv.includes('--list')) {
+  const html = readFileSync(0, 'utf8').split('id="standard-icons"')[1].split('<h2')[0];
+  const keys = new Set(Array.from(html.matchAll(/<li>([a-z0-9-]+)<\/li>/g), m => m[1]));
+  assert(keys.has('user') && keys.has('clipboard'), 'Expected the standard icons list');
+  const missing = [...keys].filter(k => path(k) === fallback);
+  console.error(missing.length + ' of ' + keys.size + ' standard icons use the fallback');
+  console.log(missing.join('\n'));
+} else {
+  test('rich text business symbols have distinct paths and preserve accessible labels', () => {
+    const keys = ['clipboard-check', 'file-contract', 'file-import', 'file-export', 'user-shield', 'balance-scale', 'warehouse', 'calculator', 'inbox', 'barcode'];
+    assert.equal(new Set([fallback, ...keys.map(path)]).size, keys.length + 1);
+    assert.equal(draw('inbox', 'Incoming')['aria-label'], 'Incoming');
+    assert.equal(draw('inbox')['aria-hidden'], 'true');
+  });
+
+  test('rich text recognizes variants and keeps shared icons and unknown names safe', () => {
+    for (const [name, base] of [['FA-CLIPBOARD-O', 'clipboard'], ['list-ul', 'list'], ['mobile-alt-solid', 'mobile'], ['eye-o', 'eye']]) {
+      assert.notEqual(path(base), fallback);
+      assert.equal(path(name), path(base));
+    }
+    assert.equal(path('constructor'), fallback);
+    assert.equal(path('__proto__'), fallback);
+  });
+}

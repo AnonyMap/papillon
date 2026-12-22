@@ -37,16 +37,17 @@ pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<
     /// Serving a portal visitor, including while their page first opens, before it has a screen
     pub in_portal: Cell<bool>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, render_users: RefCell<Option<RenderUsers>>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>>, /// Set when this request changed data through a smart service or a record write
     pub wrote: Cell<bool>,
+    completing: Rc<RefCell<Vec<i64>>>,
     /// The upload fields on the screen whose saves are running, by target, for a!submitUploadedFiles()
     pub uploads: RefCell<Option<Vec<(Value, Vec<Value>)>>> }
 impl<'a> PHost<'a> {
     pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self::connected(app, c, user, reg, false)) }
-    pub fn connected(app: &'a App, c: Conn, user: User, reg: Arc<Registry>, in_transaction: bool) -> Self { Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, pid: Cell::new(0), portal_screen: RefCell::new(None), in_portal: Cell::new(false), tx: Cell::new(in_transaction), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false), uploads: Default::default() } }
+    pub fn connected(app: &'a App, c: Conn, user: User, reg: Arc<Registry>, in_transaction: bool) -> Self { Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, completing: Default::default(), pid: Cell::new(0), portal_screen: RefCell::new(None), in_portal: Cell::new(false), tx: Cell::new(in_transaction), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false), uploads: Default::default() } }
     // Share the transaction, never cached permissions. A nested process starts
     // against the current registry even when its caller uses old data types.
     pub fn scoped(&self, reg: Arc<Registry>, user: User) -> Self {
         Self { app: self.app, c: self.c.clone(), reg, current: self.current.clone(), user,
-            pid: self.pid.clone(), portal_screen: self.portal_screen.clone(), in_portal: self.in_portal.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
+            pid: self.pid.clone(), completing: self.completing.clone(), portal_screen: self.portal_screen.clone(), in_portal: self.in_portal.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
             guards: Default::default(), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false), uploads: Default::default() }
     }
     /// What record-level security lets this person see. Administrators see every record.
@@ -997,6 +998,50 @@ impl<'a> PHost<'a> {
         crate::store::save_xml(&mut **c, row.get(0), &xml, &self.user.username, Some(row.get(2)))?;
         Ok(())
     }
+    // Resuming or cancelling a synchronous relative can overwrite the running
+    // engine's unsaved tokens. Also protect callers suspended in Complete Task.
+    fn other_process(&self, target: i64) -> R<()> {
+        let mut running = self.completing.borrow().clone();
+        if self.pid.get() != 0 { running.push(self.pid.get()) }
+        if running.is_empty() { return Ok(()) }
+        if running.contains(&target) { return err("Choose a different process") }
+        if self.c.borrow_mut().query_opt("with recursive ancestors as (
+            select id,parent,id=$1 as destination from pp_process where id=$1 or id=any($2)
+            union select p.id,p.parent,a.destination from pp_process p join ancestors a on p.id=a.parent
+        ) select 1 from ancestors where parent is null
+            group by id having count(*)>1 limit 1", &[&target,&running]).map_err(records::db)?.is_some() {
+            return err("Choose a different process outside the running process tree")
+        }
+        Ok(())
+    }
+    fn update_constant(&self, a: &Fields) -> R<()> {
+        self.admin_only("update constants")?;
+        check_inputs("updateConstant", a, &["constant", "newValue"])?;
+        let id = oid(arg(a, "constant"));
+        let mut c = self.c.borrow_mut();
+        c.execute("select pg_advisory_xact_lock(7271002)", &[]).map_err(records::db)?;
+        let row = c.query_opt("select path,xml,version from pp_object where uuid=$1 and kind='constant' and not deleted", &[&id])
+            .map_err(records::db)?.ok_or_else(|| x("Choose an existing constant by UUID"))?;
+        let o = papillon_package::parse_object(row.get(0), row.get(1)).map_err(x)?;
+        if o.data["environmentSpecific"] != true { return err("Choose an environment-specific constant") }
+        let ty = papillon_package::object::split_type(o.data["type"].as_str().unwrap_or(""));
+        let value = arg(a, "newValue");
+        let stored = match (ty.1.as_str(), value) {
+            ("string", Value::Text(t)) if !t.is_empty() => t.to_string(),
+            ("int", Value::Int(n)) => n.to_string(),
+            ("boolean", Value::Bool(b)) => b.to_string(),
+            _ => return err("Use one matching nonempty Text, Integer or Boolean value"),
+        };
+        if ty.0 != "http://www.w3.org/2001/XMLSchema" { return err("Choose a simple constant type") }
+        let change = papillon_package::object::Change { value: Some(vec![stored]), ..Default::default() };
+        let xml = papillon_package::object::apply(&o, &change).map_err(x)?;
+        if xml != o.xml {
+            let (saved, _) = crate::store::save_xml(&mut **c, row.get(0), &xml, &self.user.username, Some(row.get(2))).map_err(x)?;
+            if saved.data["value"] != value.to_json() { return err("The constant couldn't store that value") }
+            crate::store::audit(&mut **c, &self.user.username, "constant-update", &id, "Process step").map_err(x)?;
+        }
+        Ok(())
+    }
     fn change_group(&self, name: &str, a: &Fields) -> R<Value> {
         self.admin_only("change groups")?;
         let allowed: &[&str] = match name {
@@ -1673,6 +1718,7 @@ impl Host for PHost<'_> {
                 // Same answer whether the process is missing or out of reach, so its number gives nothing away
                 let model: Option<String> = self.c.borrow_mut().query_opt("select model from pp_process where id=$1", &[&id]).map_err(records::db)?.map(|r| r.get(0));
                 if !model.is_some_and(|m| crate::proc::can_repair(self, &m)) { return err("You don't have permission to cancel this process") }
+                self.other_process(id)?;
                 // Subprocesses it waits for are cancelled with it. Lock the tree first so none starts after the check
                 crate::proc::lock_tree(self, id).map_err(x)?;
                 let inner = self.c.borrow_mut().query("with recursive inner_(id,model) as (select id,model from pp_process where parent=$1 and status in ('active','paused')
@@ -1706,7 +1752,12 @@ impl Host for PHost<'_> {
                     let Some((_, slot)) = inputs.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(k)) else { return err(format!("{} has no input named {k}", task.name)) };
                     *slot = v.clone();
                 }
-                crate::proc::complete(self, &task, inputs).map_err(x)?;
+                self.other_process(task.process)?;
+                if self.completing.borrow().len() >= 16 { return err("Too many nested task completions") }
+                self.completing.borrow_mut().push(self.pid.get());
+                let result = crate::proc::complete(self, &task, inputs);
+                self.completing.borrow_mut().pop();
+                result.map_err(x)?;
                 Value::Null
             }
             _ => return err(format!("a!{name}() isn't supported yet")),
@@ -2291,7 +2342,7 @@ impl PHost<'_> {
         self.pid.set(outer);
         match r?.finished { Some(f) => Ok(f), None => err(format!("{}, the stand-in for the {kind} step, has to finish without waiting for a person or a timer", o.name)) }
     }
-    /// Steps that change accounts and groups. They run with the rights of whoever moves the process on, an
+    /// Steps that change accounts, groups or constants. They run with the rights of whoever moves the process on, an
     /// administrator retrying it, say, so the model must also be one an administrator saved. Otherwise a designer
     /// could build a model that does admin things and wait for an admin to run it.
     fn admin_only(&self, what: &str) -> R<()> {
@@ -2431,6 +2482,13 @@ impl ProcHost for PHost<'_> {
                 let c: i64 = self.c.borrow_mut().query_one("insert into pp_feed_comment(entry,author,message) values ($1,$2,$3) returning id", &[&id, &self.user.username, &msg.chars().take(10000).collect::<String>()]).map_err(records::db)?.get(0);
                 crate::news::notify(self, id, &msg.chars().take(10000).collect::<String>())?;
                 f(vec![("CommentId", Value::text(c.to_string()))])
+            }
+            "constant-update" => { self.update_constant(a)?; Fields::new() }
+            "complete-task-2" | "a!cancelProcess" | "a!moveFolder" | "a!editFolderProperties"
+            | "a!exportProcessReportToExcel" | "a!exportProcessReportToCSV"
+            | "a!writeToMultipleDataStoreEntities" | "a!syncRecords" => {
+                let name = if k == "complete-task-2" { "completetask".into() } else { k[2..].to_ascii_lowercase() };
+                self.service(&name, a)?.fields().cloned().unwrap_or_default()
             }
             "a!editGroup" | "a!deleteGroup" | "a!addAdminsToGroup" | "a!removeGroupAdmins" => {
                 self.change_group(&k[2..].to_ascii_lowercase(), a)?;

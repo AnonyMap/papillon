@@ -496,6 +496,106 @@ function linkField(v, cx) {
   }
   return v.label ? wrap(v, cx, box) : box;
 }
+// Additional rich text symbols, on the same 24-unit grid as icon().
+const clipboard = 'M8 5H4v17h16V5h-4M8 3h8v4H8z';
+const sheet = 'M4 2h10l5 5v3M4 2v20h15v-3M14 2v5h5';
+const portrait = 'M12 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 21v-2q0-7 10-5';
+const magnifier = 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6M7 10h6';
+const richPaths = {
+  clipboard: clipboard + 'M8 12h8M8 16h5',
+  'clipboard-check': clipboard + 'M8 14l3 3 5-6',
+  'clipboard-list': clipboard + 'M8 11h.2M8 15h.2M8 19h.2M12 11h4M12 15h4M12 19h3',
+  'file-contract': sheet + 'M19 10v9M7 10h8M7 13h5M7 19q5-8 4-3t5 1',
+  'file-export': sheet + 'M11 14h11l-4-4M22 14l-4 4',
+  'file-import': sheet + 'M22 14H11l4-4M11 14l4 4',
+  signature: 'M2 17Q13-6 10 8T7 15q6-9 6-3t4 1l2 2h3M3 21h18',
+  'sticky-note': 'M3 3h18v12l-6 6H3zM15 21v-6h6M7 8h10M7 12h5',
+  bookmark: 'M5 3h14v19l-7-5-7 5z',
+  'book-open': 'M12 6Q7 3 2 4v15q5-1 10 2 5-3 10-2V4q-5-1-10 2v15',
+  'folder-minus': 'M2 5h7l3 3h10v12H2zM9 14h6',
+  'envelope-open': 'M2 9l10-7 10 7v12H2zM2 9l10 7 10-7M2 21l7-7M22 21l-7-7',
+  inbox: 'M2 14l4-10h12l4 10v6H2zM2 14h6l2 3h4l2-3h6',
+  'user-clock': portrait + 'M22 16a5 5 0 1 1-10 0 5 5 0 1 1 10 0M17 13v3l2 1',
+  'user-shield': portrait + 'M17 11l5 2q0 7-5 9-5-2-5-9z',
+  'user-tag': portrait + 'M13 12h5l4 5-5 5-5-5zM16 15h.1',
+  'user-slash': portrait + 'M2 2l20 20',
+  'eye-slash': 'M3 3l18 18M9 6q7-2 13 6l-3 4M15 18q-7 2-13-6l3-4M9 10a3 3 0 0 0 5 5',
+  headset: 'M3 14v-3a9 9 0 0 1 18 0v7q0 3-5 3h-4M3 11h4v7H3zM21 11h-4v7h4',
+  handshake: 'M2 7l5-2 5 2 5-2 5 2M2 16l6 4 3-1 3 2 6-6-6-5-4 3q-4 0-2-3l4-3M5 6l-3 9M19 6l3 9',
+  'balance-scale': 'M12 2v19M7 21h10M3 6h18M5 6l-4 9h8zM19 6l-4 9h8z',
+  gavel: 'M8 7l5-5 9 9-5 5zM12 12L3 21M13 21h9',
+  award: 'M19 9a7 7 0 1 1-14 0 7 7 0 1 1 14 0M8 15l-2 7 6-3 6 3-2-7M10 9l2 2 3-4',
+  'business-time': 'M10 19H2V7h20v4M8 7V3h8v4M2 11l9 2M22 17a5 5 0 1 1-10 0 5 5 0 1 1 10 0M17 14v3l2 1',
+  calculator: 'M5 2h14v20H5zM8 5h8v4H8zM9 12h.1M12 12h.1M15 12h.1M9 15h.1M12 15h.1M15 15v3M9 18h3',
+  barcode: 'M2 5v14M5 5v11M7 5v11M10 5v14M14 5v11M16 5v11M19 5v14M22 5v14',
+  qrcode: 'M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM14 14h3v3h4M14 21h3M21 21h.1M21 13h.1',
+  box: 'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M8 5l9 5v4',
+  boxes: 'M8 3h8v8H8zM3 13h8v8H3zM13 13h8v8h-8zM12 3v3M7 13v3M17 13v3',
+  warehouse: 'M2 21V8l10-5 10 5v13M6 21V10h12v11M6 14h12M6 18h12',
+  industry: 'M2 21V4h4l1 8 7-5v5l8-5v14zM6 17h2M12 17h2M18 17h1',
+  store: 'M3 12v9h18v-9M2 10l3-7h14l3 7q-2 4-5 0-2 4-5 0-2 4-5 0-2 4-5 0M7 21v-6h5v6',
+  'shopping-bag': 'M4 8h16l1 13H3zM8 11V6a4 4 0 0 1 8 0v5',
+  'cart-plus': 'M2 4h3l3 13h12l2-8M9 21h.2M18 21h.2M14 3v10M9 8h10',
+  tags: 'M2 4h9l10 10-8 8L2 11zM6 8h.2M15 3l7 7',
+  'layer-group': 'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
+  'project-diagram': 'M2 3h7v6H2zM15 3h7v6h-7zM10 15h7v6h-7zM9 6h6M6 9l6 6',
+  'list-ol': 'M3 4h1v5M3 15q3-3 3 0l-3 5h4M10 6h11M10 12h11M10 18h11',
+  'sort-amount-asc': 'M5 21V3L2 6M5 3l3 3M11 5h3M11 12h6M11 19h10',
+  'sort-amount-desc': 'M5 3v18l-3-3M5 21l3-3M11 5h10M11 12h6M11 19h3',
+  sliders: 'M2 6h4m4 0h12M6 4h4v4H6zM2 12h12m4 0h4M14 10h4v4h-4zM2 18h6m4 0h10M8 16h4v4H8z',
+  'search-minus': magnifier, 'search-plus': magnifier + 'M10 7v6',
+  'toggle-off': 'M8 6h8a6 6 0 1 1 0 12H8A6 6 0 1 1 8 6M11 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  'toggle-on': 'M8 6h8a6 6 0 1 1 0 12H8A6 6 0 1 1 8 6M19 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  laptop: 'M5 17V4h14v13M2 17h20l-2 3H4z',
+  mobile: 'M6 2h12v20H6zM6 17h12M11 20h2',
+  tablet: 'M4 2h16v20H4zM11 19h2',
+  wifi: 'M2 8q10-9 20 0M5 12q7-6 14 0M9 16q3-3 6 0M12 20h.1',
+  'cloud-upload': 'M7 18a5 5 0 1 1-1-10 7 7 0 0 1 13 2 4 4 0 0 1-2 8M12 21V10l-4 4M12 10l4 4',
+  'cloud-download': 'M6 18a5 5 0 1 1 0-10 7 7 0 0 1 13 2 4 4 0 0 1-1 8M12 10v11l-4-4M12 21l4-4',
+  stopwatch: 'M20 14a8 8 0 1 1-16 0 8 8 0 1 1 16 0M10 2h4M12 2v4M18 8l3-3M12 14l3-4',
+  lightbulb: 'M9 17q0-2-2-4a7 7 0 1 1 10 0q-2 2-2 4zM10 21h4',
+  bullhorn: 'M3 8h6l11-5v16L9 14H3zM9 8v6M5 14l2 7h4l-2-7',
+  bullseye: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M18 12a6 6 0 1 1-12 0 6 6 0 1 1 12 0M12 12h.1',
+  'video-camera': 'M2 6h13v12H2zM15 10l7-4v12l-7-4',
+  picture: 'M2 4h20v16H2zM2 18l6-7 5 5 3-3 6 6M16 8h.2',
+  'power-off': 'M12 2v10M7 5a9 9 0 1 0 10 0',
+  'map-pin': 'M17 7a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 12v10',
+  'thumb-tack': 'M7 3h10M9 3l-1 8-4 4h16l-4-4-1-8M12 15v7',
+  'trash-restore': 'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M12 18v-8l-3 3M12 10l3 3',
+  'window-close': 'M3 3h18v18H3zM8 8l8 8M16 8l-8 8',
+  reply: 'M10 5l-8 7 8 7v-4q8 0 12 5-1-11-12-11z',
+  'reply-all': 'M8 5l-6 7 6 7M14 5l-6 7 6 7v-4q5 0 8 5-1-11-8-11z',
+  'share-square': 'M8 6H3v15h17v-6M8 15q0-8 9-8V3l5 5-5 5V9q-6 0-9 6',
+  'chain-broken': 'M8 12l-4 4a3 3 0 0 0 4 4l4-4M12 8l4-4a3 3 0 0 1 4 4l-4 4M4 4l4 4M16 16l4 4',
+  'star-half': 'M12 3l3 6 7 1-5 5 1 6-6-3-6 3 1-6-5-5 7-1zM12 3v15M9 10v7M6 11v2',
+  'at': 'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v7q6 2 6-4a10 10 0 1 0-5 10',
+  hashtag: 'M10 3L6 21M18 3l-4 18M4 9h17M3 15h17',
+};
+const richAliases = {
+  'list-ul': 'list', 'list-alt-solid': 'list', 'table-bold': 'table', 'border-all': 'table', 'th-list': 'list',
+  'paperclip-bold': 'paperclip', 'unlock-keyhole': 'unlock', 'credit-card-solid': 'credit-card',
+  'network-wired': 'sitemap', 'files-solid': 'copy', clone: 'copy', 'clone-solid': 'copy',
+  'trash-solid': 'trash', 'shipping-fast': 'truck', 'truck-moving': 'truck', suitcase: 'briefcase',
+  'mobile-alt-solid': 'mobile', 'tablet-alt-solid': 'tablet', 'envelope-open-text': 'envelope-open',
+  'id-badge-solid': 'id-badge', 'id-tag': 'tag', 'user-alt-slash': 'user-slash',
+  'pencil-square': 'pencil', pen: 'pencil', marker: 'pencil', question: 'help',
+  'map-marker-solid': 'map-marker', 'compass-solid': 'compass', 'external-link-square': 'external',
+  'share-alt-square': 'share', 'envelope-square': 'envelope', 'phone-square': 'phone',
+  'thumbs-o-down': 'thumbs-down', 'thumbs-o-up': 'thumbs-up', 'sort-asc': 'chevron-up', 'sort-desc': 'chevron-down',
+  'money-wave': 'money', 'money-solid': 'money', 'circle-thin': 'circle', 'circle-o-notch': 'spinner',
+  'square-full': 'square', landmark: 'university', poll: 'bar-chart', repeat: 'refresh', sms: 'comment',
+  commenting: 'comment', pictures: 'picture', cube: 'box', cubes: 'boxes', certificate: 'award', medal: 'award',
+};
+function richIcon(name, label) {
+  const key = name.toLowerCase().replace(/^fa-/, '');
+  const base = key.replace(/-(o|alt|large|bold)$/, '');
+  const alias = Object.hasOwn(richAliases, key) ? richAliases[key] : Object.hasOwn(richAliases, base) ? richAliases[base] : null;
+  const path = [alias, key, base].find(k => k && Object.hasOwn(richPaths, k));
+  const svg = icon(alias || (key.endsWith('-bold') ? base : key), label);
+  if (path) svg.querySelector('path').setAttribute('d', richPaths[path]);
+  return svg;
+}
+
 function rich(v, cx) {
   return list(v).flatMap(x => {
     if (x == null || x.showWhen === false) return [];
@@ -506,7 +606,7 @@ function rich(v, cx) {
     const size = x.size || styles.find(s => ['SMALL', 'MEDIUM', 'LARGE'].includes(s)) || 'STANDARD';
     switch (x['#t']) {
       case 'richTextItem': { let e = h('span', { class: ['t-' + size.toLowerCase(), ...styles.map(s => 's-' + String(s).toLowerCase())].join(' '), style: sty }, rich(x.text, cx)); return [x.link ? anchor(x.link, cx, e) : e]; }
-      case 'richTextIcon': { const e = h('span', { class: 't-' + (x.size || 'STANDARD').toLowerCase(), style: { ...sty, display: 'inline-flex', verticalAlign: 'middle', marginInline: x.linkStyle === 'STANDALONE' ? '.3em' : null }, title: x.caption }, icon(text(x.icon), text(x.altText) || null)); return [x.link ? anchor(x.link, cx, e) : e]; }
+      case 'richTextIcon': { const e = h('span', { class: 't-' + (x.size || 'STANDARD').toLowerCase(), style: { ...sty, display: 'inline-flex', verticalAlign: 'middle', marginInline: x.linkStyle === 'STANDALONE' ? '.3em' : null }, title: x.caption }, richIcon(text(x.icon), text(x.altText) || null)); return [x.link ? anchor(x.link, cx, e) : e]; }
       case 'richTextHeader': return [h('strong', { class: 't-' + (x.size || 'MEDIUM').toLowerCase(), style: { ...sty, display: 'block' } }, rich(x.text, cx))];
       case 'richTextBulletedList': return [h('ul', {}, visibleItems(x.items).map(i => h('li', {}, rich(i, cx))))];
       case 'richTextNumberedList': return [h('ol', {}, visibleItems(x.items).map(i => h('li', {}, rich(i, cx))))];

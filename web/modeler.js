@@ -11,7 +11,23 @@ const ICON = k => ({ [TASK]: 'user', [SCRIPT]: 'code', [SUB]: 'sitemap' })[k] ||
 const ABOUT = { 'core.1': 'A path ends here', 'core.2': 'Starts every path at once, or waits for all of them', 'core.3': 'Takes every path whose condition is true', 'core.4': 'Takes the first path whose condition is true', 'core.7': 'Waits for a time or a condition', [TASK]: 'A form someone fills in', [SCRIPT]: 'Calculates and saves values', [SUB]: 'Runs another process model' };
 /** Inputs offered for common smart services. */
 const documentInputs = [['Name', 'Text', 'File name without the extension'], ['Folder', 'Folder', 'Optional destination'], ['Template', 'Document', 'Word template with {{field}} markers. PDF also accepts plain text.'], ['Data', 'Any Type', 'Values for the markers, such as a!map(field: pv!title)']];
+const groupInput = ['Group', 'Group', 'Application group. Requires an administrator.'];
+const reportInputs = [['Report', 'Any Type', 'Process report constant or report ID'], ['Context', 'Any Type', 'Process IDs, models, users or groups'], ['Filters', 'Any Type', 'Optional query filters'], ['DocumentName', 'Text', 'File name without extension'], ['SaveInFolder', 'Folder', 'Destination folder'], ['IncludeHeader', 'Boolean', 'Defaults to true']];
 const PARAMS = {
+  'appian.system.smart-services.complete-task-2': [['TaskId', 'Integer', 'Open task in another process'], ['TaskInputs', 'Any Type', 'Optional map of input names to values']],
+  'a!cancelProcess': [['ProcessId', 'Integer', 'Process to cancel, including its synchronous children']],
+  'appian.system.smart-services.constant-update': [['Constant', 'Text', 'Quoted UUID of an environment-specific constant. Both publisher and runner must be administrators.'], ['NewValue', 'Any Type', 'One text, integer or boolean value matching the constant type']],
+  'a!moveFolder': [['Folder', 'Folder', 'Folder to move'], ['DestinationFolder', 'Folder', 'New parent folder'], ['DestinationKC', 'Folder', 'Alternatively, a knowledge center']],
+  'a!editFolderProperties': [['Folder', 'Folder', 'Folder to rename'], ['Name', 'Text', 'New folder name']],
+  'internal2.movedocument': [['Content', 'Document', 'Document to move'], ['Destination', 'Folder', 'Destination folder']],
+  'a!exportProcessReportToExcel': reportInputs,
+  'a!exportProcessReportToCSV': reportInputs,
+  'a!writeToMultipleDataStoreEntities': [['ValuesToStore', 'Any Type', 'List of a!entityData() values from the same data store']],
+  'a!syncRecords': [['RecordType', 'Any Type', 'Record type reference'], ['Identifiers', 'Any Type', 'One to 1,000 record keys']],
+  'a!editGroup': [groupInput, ['Name', 'Text', 'New group name. Leave empty to keep the name.'], ['Description', 'Text', 'New group description']],
+  'a!deleteGroup': [groupInput],
+  'a!addAdminsToGroup': [groupInput, ['NewAdministrators', 'UserOrGroup?list', 'Users or groups to make administrators']],
+  'a!removeGroupAdmins': [groupInput, ['AdministratorsToRemove', 'UserOrGroup?list', 'Users or groups to remove as administrators']],
   'internal.9': [['FolderName', 'Text', 'Name of the new folder'], ['ParentFolder', 'Folder', 'Optional parent folder'], ['KnowledgeCenter', 'Folder', 'Optional top-level folder']],
   'internal.19': [['UsersAndGroups', 'UserOrGroup?list', 'Direct members to add'], ['Group', 'Group', 'Requires an administrator']],
   'appian.system.smart-services.write-to-data-store': [['DataStoreEntity', 'Any Type', 'Data store entity constant'], ['ValueToStore', 'Any Type', 'One row or a list of rows'], ['PauseOnError', 'Boolean', 'false returns ac!ErrorOccurred on failure']],
@@ -31,12 +47,31 @@ const PARAMS = {
   'appian.system.smart-services.post-custom-event-to-feed-5': [['FeedId', 'Any Type', 'The feed, such as cons!EQ_NEWS_FEED'], ['Message', 'Text', 'What the entry says'], ['Viewers', 'Any Type', 'People or groups who see it. Leave empty for everyone who can see the feed'], ['RecordTags', 'Any Type', 'Use a!toRecordIdentifier(recordType, identifier) for the records this post is about']], 'appian.system.smart-services.post-comment-to-feed-2': [['EntryId', 'Text', 'The entry, from Post event to feed'], ['Message', 'Text', 'The comment']], 'internal3.write_records_to_source_23r3': [['Records', 'Any Type', 'Records to write, such as pv!request']], 'internal3.delete_records_from_source_23r4': [['Records', 'Any Type', 'Records to delete']], 'internal3.sendemail3': [['To', 'Any Type', 'People, groups or addresses'], ['Cc', 'Any Type', 'Send visible copies'], ['Bcc', 'Any Type', 'Send blind copies'], ['ReplyTo', 'Any Type', 'Where replies go'], ['Attachments', 'Any Type', 'One or more documents, up to 16 MiB in all'], ['IsHTML', 'Boolean', 'Defaults to true'], ['Subject', 'Text', 'Text in quotes, or an expression'], ['BodyHTML', 'Text', 'The message'], ['PauseOnError', 'Boolean', 'false carries on if sending fails']], [CALL]: [['Integration', 'Any Type', 'Chosen above']] };
 let seq = 0, clip = null;
 
+// Keep the shared expression catalog unchanged when opening several models.
+function offeredSteps(steps) {
+  const extra = [
+    ['a!editGroup', 'Edit group'], ['a!deleteGroup', 'Delete group'],
+    ['a!addAdminsToGroup', 'Add admins to group'], ['a!removeGroupAdmins', 'Remove group admins'],
+    ['appian.system.smart-services.complete-task-2', 'Complete task'], ['a!cancelProcess', 'Cancel process'],
+    ['appian.system.smart-services.constant-update', 'Update constant'],
+    ['a!moveFolder', 'Move folder'], ['a!editFolderProperties', 'Edit folder properties (rename)'],
+    ['internal2.movedocument', 'Move document'],
+    ['a!exportProcessReportToExcel', 'Export process report to Excel'], ['a!exportProcessReportToCSV', 'Export process report to CSV'],
+    ['a!writeToMultipleDataStoreEntities', 'Write to multiple data store entities'], ['a!syncRecords', 'Sync records'],
+  ];
+  const out = steps.slice();
+  out.splice(1 + out.findIndex(s => s.kind === 'papillon.remove-group-members'), 0,
+    ...extra.filter(([kind]) => !steps.some(s => s.kind === kind)).map(([kind, label]) => ({ kind, label })));
+  return out;
+}
+
 export async function modeler(st, body) {
   // An unpublished draft opens in place of the published model, as in Appian
   const draft = st.o.draft && await api('GET', `studio/objects/${enc(st.o.uuid)}/draft`).catch(() => null);
   if (draft) st.o.model = draft.model;
-  const m = st.o.model, ro = !st.can, [cat, all] = await Promise.all([catalog(), objects()]), known = new Set(cat.steps.map(s => s.kind));
-  const label = k => cat.steps.find(s => s.kind === k)?.label || ({ 'internal3.write_records_to_source': 'Write records', 'appian.system.smart-services.write-to-data-store': 'Write to data store entity', 'core.5': 'Complex gateway' })[k] || k.split('.').at(-1).replace(/[-_]/g, ' ');
+  const m = st.o.model, ro = !st.can, [cat, all] = await Promise.all([catalog(), objects()]);
+  const stepsOffered = offeredSteps(cat.steps), known = new Set(stepsOffered.map(s => s.kind));
+  const label = k => stepsOffered.find(s => s.kind === k)?.label || ({ 'internal3.write_records_to_source': 'Write records', 'appian.system.smart-services.write-to-data-store': 'Write to data store entity', 'core.5': 'Complex gateway' })[k] || k.split('.').at(-1).replace(/[-_]/g, ' ');
   let sel = new Set(), flow = null, view = null, live = null, issues = null;
   const svg = h('svg', { class: 'modeler', tabindex: 0, role: 'application', 'aria-label': 'Process steps. Tab moves between steps, arrow keys move the selected ones, Enter opens settings.' }), side = h('div', { class: 'pane flush' }), bottom = h('div', { class: 'issues', hidden: true });
   m.lanes ??= [];
@@ -124,7 +159,7 @@ export async function modeler(st, body) {
       line.remove(); const p = at(v), t = under(p, n); if (Math.hypot(p[0] - n.x, p[1] - n.y) < half(n)[0] + 12) return draw();
       if (t) { if (t.kind === 'core.0') toast('Flows can’t go back to the start', true); else if (!n.to.some(c => c.to === t.id)) { n.to.push({ to: t.id, label: '', chained: false }); touch(); } return draw(), panel(); }
       // Letting go over empty space offers a new step there
-      popMenu({ x: v.clientX, y: v.clientY }, ['Add and join', ...cat.steps.filter(s => s.kind !== 'core.0').map(s => [GLYPH[s.kind] ? null : ICON(s.kind), s.label, () => { const id = add(s.kind, p); if (id) { n.to.push({ to: id, label: '', chained: false }); touch(); draw(); panel(); } }])]);
+      popMenu({ x: v.clientX, y: v.clientY }, ['Add and join', ...stepsOffered.filter(s => s.kind !== 'core.0').map(s => [GLYPH[s.kind] ? null : ICON(s.kind), s.label, () => { const id = add(s.kind, p); if (id) { n.to.push({ to: id, label: '', chained: false }); touch(); draw(); panel(); } }])]);
     });
   }
   function keys(e, n) {
@@ -309,6 +344,9 @@ export async function modeler(st, body) {
       const again = () => page(b), std = w.params.filter(p => !p.custom && p !== integ).concat(mailExtras), cust = w.params.filter(p => p.custom), hint = p => PARAMS[k]?.find(x => x[0] === p.name)?.[2] || (p.value != null && !p.expr ? 'Set to a fixed value: ' + JSON.stringify(p.value) : null), id = integ && /"([^"]+)"/.exec(integ.expr)?.[1];
       fill(b, integ && h('div', { class: 'f' }, h('div', { class: 'lbl' }, 'Integration'), h('div', { class: 'row' }, h('span', { class: 'grow' }, all.find(o => o.uuid === id)?.name || (integ.expr ? h('code', {}, integ.expr) : 'Nothing chosen')), !ro && btn('Choose…', async () => { const p = await pick('Choose an integration', x => x.kind === 'integration'); if (!p) return; const d = await api('GET', 'studio/objects/' + enc(p.uuid)); integ.expr = `"${p.uuid}"`; w.params = [integ, ...(d.data.params || []).map(q => cust.find(c => c.name === q.name) || { name: q.name, type: q.type, expr: m.pvs.some(v => v.name === q.name) ? 'pv!' + q.name : '', value: null, saveTo: '', custom: true })]; again(); }, 'small'))),
         h('h3', {}, 'Inputs'), std.map(p => E(p, 'expr', p.name, hint(p))), cust.map(p => E(p, 'expr', p.name, typeName(p.type))), !std.length && !cust.length && h('p', { class: 'muted' }, 'It takes no values.'), h('h3', {}, 'Outputs'),
+        k.startsWith('a!exportProcessReport') && h('p', { class: 'muted sub' }, 'Save ac!NewDocument into a Document variable.'),
+        k === 'a!syncRecords' && h('p', { class: 'muted sub' }, 'ac!RecordsUpdated returns the refreshed records.'),
+        k === 'a!writeToMultipleDataStoreEntities' && h('p', { class: 'muted sub' }, 'ac!StoredValues returns the saved entity data.'),
         k === 'papillon.receive-message' && h('p', {}, 'Save ac!Body and ac!Correlation into process variables. Earlier messages are ignored.'),
         k === 'papillon.send-message' && h('p', {}, 'ac!Matched counts new processes and listeners queued for delivery.'),
         k.startsWith('papillon.generate-') && h('p', { class: 'muted sub' }, 'Save ac!NewDocument into a Document variable.'),
@@ -404,7 +442,7 @@ export async function modeler(st, body) {
   let tab = 'Nodes'; const q = input('', { type: 'search', class: 'slim', placeholder: 'Search', 'aria-label': 'Find a node or object', oninput: () => palette() }), pal = h('div', {});
   const tile = (i, n, d, payload, f) => h('button', { type: 'button', draggable: !ro && 'true', disabled: ro, title: d || null, onclick: act(f), ondragstart: e => { e.dataTransfer.setData('text/papillon', JSON.stringify(payload)); } }, i, h('span', {}, n));
   function palette() {
-    const t = q.value.toLowerCase(), hit = n => n.toLowerCase().includes(t), steps = cat.steps.filter(s => s.kind !== 'core.0' && hit(s.label)), objs = { processModel: 'Process models', interface: 'Interfaces', rule: 'Rules', integration: 'Integrations' };
+    const t = q.value.toLowerCase(), hit = n => n.toLowerCase().includes(t), steps = stepsOffered.filter(s => s.kind !== 'core.0' && hit(s.label)), objs = { processModel: 'Process models', interface: 'Interfaces', rule: 'Rules', integration: 'Integrations' };
     fill(pal, (tab === 'Nodes' || t) && ['Human Tasks', 'Activities', 'Events', 'Gateways', 'smartServices'].map(g => { const l = steps.filter(s => GROUP(s.kind) === g); return l.length > 0 && h('details', { class: 'group', open: true }, h('summary', {}, g === 'smartServices' ? term(g) : g), h('div', { class: 'pal' }, l.map(s => tile(GLYPH[s.kind] ? h('span', { class: 'icon glyph' }, GLYPH[s.kind]) : icon(ICON(s.kind)), s.label, ABOUT[s.kind], { kind: s.kind }, () => add(s.kind))))); }),
       (tab === 'Objects' || t) && Object.entries(objs).map(([k, g]) => { const l = all.filter(o => o.kind === k && o.uuid !== st.o.uuid && hit(o.name)).slice(0, 60); return l.length > 0 && h('details', { class: 'group', open: !!t || k === 'processModel' }, h('summary', {}, g), h('div', { class: 'pal' }, l.map(o => tile(icon({ processModel: 'sitemap', interface: 'desktop', rule: 'code', integration: 'bolt' }[k]), o.name, o.description || KIND[k], { object: o }, () => addObject(o))))); }), tab === 'Nodes' && !t && h('p', { class: 'muted hint' }, 'With a step selected, a new one goes after it. Drag from the round handle on a step to draw a flow.'), tab === 'Objects' && !t && h('p', { class: 'muted hint' }, 'Drag a process model to run it, an interface to make a task, a rule to save its result, or an integration to call it.'));
   }
