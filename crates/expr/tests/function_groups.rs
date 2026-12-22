@@ -260,7 +260,7 @@ fn lists_and_short_circuits() {
         (r#"joinarray({"",""},",")"#, "null"),
         ("tostring(null)", "null"),
         ("displayvalue(8,{5,6,7,8},{11,12},0)", "12"),
-        ("if({true},{11,13},0)", "{11}"),
+        ("if({true},{11,13},0)", "{11,13}"),
         ("if({true,false,true},{3,4,5},{7,8,9})", "{3,8,5}"),
         ("if({},1/0,9)", "{}"),
         ("not(false,{true,false})", "{true,false,true}"),

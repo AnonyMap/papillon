@@ -7,6 +7,10 @@ use std::sync::Arc;
 // Fields blocked by a live cycle retain this rank. They keep the value from the last save.
 pub(super) const UNRESOLVED: usize = usize::MAX;
 
+/// What a live field is worked out from: other live fields, by name, and whether a measure is among its inputs.
+#[derive(Debug, Default)]
+pub(super) struct Uses { pub live: Vec<String>, pub measured: bool }
+
 pub(super) fn columns(reg: &Registry, record: &Obj) -> Vec<Col> {
     let mut cols: Vec<_> = record.data["fields"].as_array().into_iter().flatten().map(|f| {
         let s = |k: &str| f[k].as_str().unwrap_or("").to_string();
@@ -20,6 +24,7 @@ pub(super) fn columns(reg: &Registry, record: &Obj) -> Vec<Col> {
     let names: HashMap<_, _> = cols.iter().enumerate().filter(|(_, c)| c.calc.is_some())
         .map(|(i, c)| (c.name.to_lowercase(), i)).collect();
     let mut users = vec![vec![]; cols.len()];
+    let mut needs = vec![vec![]; cols.len()];
     let mut queue = VecDeque::new();
     for (i, col) in cols.iter_mut().enumerate() {
         let Some(expr) = col.calc.as_ref().and_then(|s| papillon_expr::parse(s).ok()) else { continue };
@@ -27,9 +32,9 @@ pub(super) fn columns(reg: &Registry, record: &Obj) -> Vec<Col> {
         let mut deps = HashSet::new();
         if dependencies(reg, record, &expr, &mut deps) { queue.push_back(i) }
         for name in deps {
-            if let Some(&j) = names.get(&name) { users[j].push(i) }
+            if let Some(&j) = names.get(&name) { users[j].push(i); needs[i].push(j) }
         }
-        col.live = Some((UNRESOLVED, expr));
+        col.live = Some((UNRESOLVED, expr, Default::default()));
     }
 
     // Propagate first. A cycle with no path to the clock keeps its saved values.
@@ -48,7 +53,10 @@ pub(super) fn columns(reg: &Registry, record: &Obj) -> Vec<Col> {
     queue.extend((0..cols.len()).filter(|&i| live[i] && inputs[i] == 0));
     let mut rank = 0;
     while let Some(i) = queue.pop_front() {
-        if let Some((order, _)) = &mut cols[i].live { *order = rank; rank += 1 }
+        // Its inputs came first, so theirs are known
+        let live_inputs: Vec<_> = needs[i].iter().filter_map(|&j| Some((cols[j].name.clone(), cols[j].live.as_ref()?.2.measured))).collect();
+        let measured = needs[i].iter().any(|&j| cols[j].measure.is_some()) || live_inputs.iter().any(|x| x.1);
+        if let Some((order, _, uses)) = &mut cols[i].live { *order = rank; rank += 1; *uses = Arc::new(Uses { live: live_inputs.into_iter().map(|x| x.0).collect(), measured }) }
         for &j in &users[i] {
             inputs[j] -= 1;
             if inputs[j] == 0 { queue.push_back(j) }

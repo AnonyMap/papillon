@@ -361,6 +361,12 @@ begin
 end $$;
 drop trigger if exists pp_chain_insert on pp_audit;
 create constraint trigger pp_chain_insert after insert on pp_audit deferrable initially deferred for each row execute function pp_chain();
+-- A row rule's value for a related record: the one worked out for this very row, or an error
+create or replace function pp_current(live jsonb, row_key text, slot int) returns text language plpgsql stable as $$
+begin
+  if live ? row_key then return live->row_key->>slot; end if;
+  raise exception 'A field in a row rule couldn''t be worked out for a related record, or that record just changed. Try again';
+end $$;
 create or replace function pp_broken_link() returns bigint language sql stable as $$
   with links as (
     select id,chain_pos,digest,pp_digest(a) as expected,previous,

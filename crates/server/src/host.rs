@@ -414,13 +414,13 @@ impl<'a> PHost<'a> {
     }
     fn write(&self, records: &Value, rt: Option<&Value>) -> R<Value> { self.wrote.set(true);
         let mut out = vec![];
-        for r in records.items() {
+        for r in records.flattened()? {
             let t = match (&r, rt) { (_, Some(t)) if !t.is_null() => self.record_table(t)?, (Value::Typed(id, _), _) => self.record_table(&Value::obj("recordType", &**id))?, _ => return err("Papillon can't tell which record type to write to. Build records with recordType!Name(...)") };
             out.extend(self.store_rows(&t, &r)?);
         }
         Ok(Value::list(out))
     }
-    fn delete(&self, records: &Value) -> R<i64> { self.wrote.set(true); let mut n = 0; for r in records.items() { let Value::Typed(id, _) = &r else { return err("Pass the records to delete, not only their ids") }; let t = self.record_table(&Value::obj("recordType", &**id))?; n += records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, &r, &self.user.username)? } Ok(n) }
+    fn delete(&self, records: &Value) -> R<i64> { self.wrote.set(true); let mut n = 0; for r in records.flattened()? { let Value::Typed(id, _) = &r else { return err("Pass the records to delete, not only their ids") }; let t = self.record_table(&Value::obj("recordType", &**id))?; n += records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, &r, &self.user.username)? } Ok(n) }
     /// Someone's address from the directory. One that can't be used is skipped, so it doesn't stop mail to everyone else.
     fn mailbox_of(&self, user: &str) -> Option<String> {
         let kept = self.email_of(user)?;
@@ -433,7 +433,7 @@ impl<'a> PHost<'a> {
     }
     fn addresses(&self, to: &Value) -> R<Vec<String>> {
         let mut a = vec![];
-        for p in to.items() {
+        for p in to.flattened()? {
             match &p {
                 Value::Obj(o) if o.kind == "group" => for u in self.members(&o.id)? { a.extend(self.mailbox_of(&u)) },
                 Value::Obj(o) => a.extend(self.mailbox_of(&o.id)),
@@ -1672,7 +1672,7 @@ impl Host for PHost<'_> {
             }
             "deletefromdatastoreentities" => {
                 check_inputs(name, a, &["dataToDelete"])?;
-                for d in arg(a, "dataToDelete").items() {
+                for d in arg(a, "dataToDelete").flattened()? {
                     if let Some(fields) = d.fields().filter(|f| arg(f, "#t").to_text() == "entityDataIdentifiers") {
                         check_inputs("entityDataIdentifiers", fields, &["#t", "entity", "identifiers"])?;
                     }
@@ -1934,7 +1934,7 @@ impl Host for PHost<'_> {
                 if page.is_null() { return Ok(Value::list(rows)) }
                 Ok(papillon_expr::eval::subset(QueryResult { columns: vec![], rows, start, batch, total, ids: vec![], sort: Value::Null }))
             })(),
-            "getdistinctusers" => (|| { let mut v = vec![]; for x in g(0).items() { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
+            "getdistinctusers" => (|| { let mut v = vec![]; for x in g(0).flattened()? { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
             "a!groupsforuser" => if g(1).truthy() { (|| {
                 let user = id(&g(0));
                 let groups: Vec<_> = self.groups_for(&user)?.into_iter().collect();
@@ -2495,7 +2495,7 @@ impl ProcHost for PHost<'_> {
                 if v.items().is_empty() { return err("Choose a value to store") }
                 f(vec![("StoredValues", Value::list(self.store_rows(&t, v)?)), ("ErrorOccurred", Value::Bool(false))])
             }
-            "delete-from-data-store" => { for d in arg(a, "DataToDelete").items() { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, d.field("data").unwrap_or(&Value::Null), &self.user.username)?; } f(vec![]) }
+            "delete-from-data-store" => { for d in arg(a, "DataToDelete").flattened()? { let t = self.entity(d.field("entity").unwrap_or(&Value::Null))?; records::delete(&mut **self.c.borrow_mut(), &self.reg, &t, d.field("data").unwrap_or(&Value::Null), &self.user.username)?; } f(vec![]) }
             "internal3.integration" => {
                 let o = self.reg.get(&arg(a, "Integration").to_text()).ok_or_else(|| ExprError::new("Choose an integration to call"))?;
                 integration_outputs(&self.integration(&o, a)?)
@@ -2638,7 +2638,7 @@ impl ProcHost for PHost<'_> {
             }
             "ReactivateUsers" => {
                 self.admin_only("reactivate user accounts")?;
-                for user in arg(a,"Users").items() {
+                for user in arg(a,"Users").flattened()? {
                     let (n,_) = self.editable_account(&oid(&user))?;
                     self.c.borrow_mut().execute("update pp_user set active=true where username=$1", &[&n]).map_err(records::db)?;
                     self.audit_account("user-reactivate", &n, "")?;
@@ -2647,7 +2647,7 @@ impl ProcHost for PHost<'_> {
             }
             "internal2.deactivateuser" | "DeactivateUsers" => {
                 self.admin_only("deactivate user accounts")?;
-                for u in arg(a, if k=="internal2.deactivateuser" {"User"} else {"Users"}).items() {
+                for u in arg(a, if k=="internal2.deactivateuser" {"User"} else {"Users"}).flattened()? {
                     let n = oid(&u);
                     if n.eq_ignore_ascii_case(&self.user.username) { return err("A process can't deactivate the account of whoever runs it") }
                     let (n,_) = self.editable_account(&n)?;
@@ -2702,8 +2702,8 @@ impl ProcHost for PHost<'_> {
             }
             "internal.9" => f(vec![("NewFolder", self.create_folder(&arg(a, "FolderName").to_text(), [arg(a, "ParentFolder"), arg(a, "Knowledgecenter")].into_iter().find(|v| !v.is_empty()))?)]),
             "internal2.movedocument" => { self.move_document(arg(a, "Content"), arg(a, "Destination"))?; f(vec![]) }
-            "internal2.deletedocument" => { for d in arg(a, "Content").items() { self.delete_document(&d)? } f(vec![]) }
-            "internal2.deletefolder" => { for d in arg(a, "Content").items() { self.delete_folder(&oid(&d), arg(a, "DeleteChildren").truthy(), 0)? } f(vec![]) }
+            "internal2.deletedocument" => { for d in arg(a, "Content").flattened()? { self.delete_document(&d)? } f(vec![]) }
+            "internal2.deletefolder" => { for d in arg(a, "Content").flattened()? { self.delete_folder(&oid(&d), arg(a, "DeleteChildren").truthy(), 0)? } f(vec![]) }
             "ImportCSVtoDB" | "ImportExceltoDB" => {
                 let csv = k.contains("CSV");
                 let pick = |keys:&[&str]| keys.iter().map(|key| arg(a,key)).find(|v| !v.is_empty()).unwrap_or(&Value::Null);

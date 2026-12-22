@@ -420,6 +420,8 @@ When upgrading from a build without compact screen state, drain the old web node
 
 Upgrade every node before you publish or import a process whose steps wait before they start, or whose repeated steps move on before everybody has finished. An older node ignores those settings, so it starts the step at once or waits for everybody.
 
+This version adds four indexes on processes, tasks and jobs. On an installation with millions of processes, building them holds up writes for a while when the first new node starts, so pick a quiet moment.
+
 ### Preview schema 6
 
 If the database is still below schema 6, stop writers and run the **new binary** with the installation's database settings before starting a new node or running `papillon migrate`. No Papillon server is needed.

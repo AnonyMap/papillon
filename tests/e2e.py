@@ -8091,6 +8091,37 @@ def exercise_live_fields(adm, dee, made, sql, sql_one):
     expr = f"a!queryRecordByIdentifier(recordType:'recordType!RTC Box',identifier:{year+2},fields:{{{dated}}}).dated.id"
     eq("attached children use the same key", adm("POST",studio+"test",dict(expression=expr))[1].get("value"), [2])
 
+    # What a rule can't be sure of stays hidden
+    ready = lambda uid: until(lambda: sql_one(f"select count(*) from pp_job where kind='recalc' and payload->>'recordType'='{uid}'")=="0")
+    F, B = "recordType!RTC Item.fields.", "recordType!RTC Box."
+    nested = "a!forEach({0,1},{fv!item*2+1,fv!item*2+2})"
+    ids_of = lambda who, name, op, v: ids(who,name,f"filters:a!queryFilter('recordType!RTC {name}.fields.id',\"{op}\",{v}),pagingInfo:a!pagingInfo(1,5,a!sortInfo('recordType!RTC {name}.fields.id',true))")
+    eq("a loop in a loop gives one list of values to leave out", (ids_of(adm,"Item","not in",nested),ids_of(adm,"Item","in",nested)), ([],[1,2]))
+    risky = dict(name="risky",type="Integer",custom=True,expr=f"if(rv!record['{F}delta']=3,error(\"no\"),year(today()))")
+    update(item,rowSecurity=[],fields=item["data"]["fields"]+[live,risky]); assert ready(item["uuid"])
+    assert sql(f"insert into appdata.rtc_item(id,box,delta) values (3,1,3); update appdata.rtc_item set cf_risky={year}")
+    update(item,rowSecurity=[dict(everyone=True,expr=f"a!queryFilter('{F}risky',\"=\",{year})")]); ready(item["uuid"])
+    assert sql(f"update appdata.rtc_item set cf_risky={year}")
+    every = "pagingInfo:a!pagingInfo(1,5,a!sortInfo('%s',true))"
+    eq("a row whose value fails is hidden, whatever was saved", ids(dee,"Item",every % (F+"id")), [1,2])
+    assert sql(f"insert into appdata.rtc_item(id,box,delta,cf_risky) select g,9,0,{year} from generate_series(10,10010) g")
+    r = dee("POST",studio+"test",dict(expression="a!queryRecordType(recordType:'recordType!RTC Item',pagingInfo:a!pagingInfo(1,5)).data.id"))[1]
+    check("too many rows to work out are refused with a reason", "limited to 10000 records" in json.dumps(r), r)
+    eq("a filter brings them within reach", ids_of(dee,"Item","in","{1,3,10}"), [1,10])
+    assert sql("delete from appdata.rtc_item where id>=10")
+    now = adm("GET",studio+"objects/"+item["uuid"])[1]["data"]["fields"]
+    link = dict(type="ONE_TO_MANY",target=item["uuid"]); at = {f["name"]:f["uuid"] for f in now}; me = box["data"]["fields"][0]["uuid"]
+    update(item,rowSecurity=[])
+    update(box,relationships=[dict(name="items",**link,**{"from":me,"to":at["box"]})],rowSecurity=[dict(everyone=True,expr=f"a!queryFilter('{B}relationships.items.fields.risky',\"<>\",0)")])
+    r = dee("POST",studio+"test",dict(expression="a!queryRecordType(recordType:'recordType!RTC Box',pagingInfo:a!pagingInfo(1,5)).data.id"))[1]
+    check("a related row whose value fails stops the rule", "row rule" in json.dumps(r), r)
+    assert sql("delete from appdata.rtc_item where id=3")
+    r = ids(dee,"Box",every % (B+"fields.id")); check("and it works without that row", isinstance(r,list) and 1 in r and 2 in r, r)
+    count = dict(name="held",type="Integer",custom=True,expr=f"a!measure(function:\"COUNT\",field:'{B}relationships.items.fields.id')")
+    full = dict(name="full",type="Text",custom=True,expr=f"if(and(year(today())>1,rv!record['{B}fields.held']>0),\"Full\",\"Empty\")")
+    update(box,rowSecurity=[],fields=box["data"]["fields"]+[count,full]); ready(box["uuid"])
+    eq("a field that counts related records keeps the count in filters", ids(dee,"Box",f"filters:a!queryFilter('{B}fields.full',\"=\",\"Full\"),"+every % (B+"fields.id")), [1,2])
+
 def exercise_mapped_excel(adm, plugin_step, sql, sql_one):
     section("Import a workbook by header name")
     assert sql("create table appdata.rtc_hours(id integer primary key, shift_date date, starts time, fraction numeric, approved boolean)")

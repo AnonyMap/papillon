@@ -76,7 +76,7 @@ impl Value {
     }
     /// Loop results keep their inner lists until explicitly flattened or
     /// assigned to a typed list. Keep null elements, but not a null source.
-    pub(crate) fn flattened(&self) -> Result<Vec<Value>> {
+    pub fn flattened(&self) -> Result<Vec<Value>> {
         fn add(v: &Value, out: &mut Vec<Value>, remaining: &mut usize) -> Result<()> {
             if *remaining == 0 { return Err(ExprError::new("Too many items to flatten")) }
             *remaining -= 1;

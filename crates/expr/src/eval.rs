@@ -479,6 +479,8 @@ impl<'h> Ctx<'h> {
     pub fn run(&self, src: &str, env: &Env) -> Result<Value> { self.eval(&crate::parse(src)?, env) }
 
     /// Counts costly built-in work, such as one regular expression search, against the step budget.
+    /// Whether evaluation stopped because of too much work.
+    pub fn spent(&self) -> bool { self.steps.get() > 20_000_000 }
     pub(crate) fn charge(&self, steps: u64) -> Result<()> {
         self.steps.set(self.steps.get().saturating_add(steps));
         if self.steps.get() > 20_000_000 { return Err(ExprError::new("This expression did too much work and was stopped")) }
@@ -792,7 +794,8 @@ impl<'h> Ctx<'h> {
         match n {
             "if" => {
                 let c = ev("condition", 0)?;
-                if let Value::List(l) = &c {
+                // One condition picks a whole branch, also when a comparison made a list of it
+                if let Some(l) = match &c { Value::List(l) if l.len() != 1 => Some(l), _ => None } {
                     if l.is_empty() { return Ok(Value::list(vec![])) }
                     let yes = if l.iter().any(Value::truthy) { ev("valueIfTrue", 1)? } else { Value::Null };
                     let no = if l.iter().all(Value::truthy) { Value::Null } else { ev("valueIfFalse", 2)? };
