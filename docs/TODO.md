@@ -56,7 +56,7 @@ Order within a section is roughly by value.
 
 - [ ] Map existing numeric document references during migration and handle upload folder permissions. Verify image links after data changes made outside Papillon.
 
-- [ ] Threaded replies and notifications on event history. Compare several captured events per record with a live system.
+- [ ] Compare several captured events per record with a live system
 - [ ] Compare built-in Active Tasks visibility and columns with a live installation. Extend runtime type IDs to lists and complex values.
 - [ ] Map remote AI skills and plug-in connectors to local implementations.
 
@@ -84,7 +84,7 @@ Order within a section is roughly by value.
 - [ ] Check the 50-connection limit and interruption behavior of activity chaining against Appian.
 - [ ] Verify absolute timer schedules, competing exceptions, subprocess mappings and sequential and parallel task expressions against exported models. `tp!instanceItem` is a Papillon extension.
 
-- [ ] Full visual PDF rendering, text boxes in PDF output, and verification of the new smart service IDs with an export. Plug-in steps can have a stand-in
+- [ ] Full visual PDF rendering, characters outside Latin-1 in PDF output, and verification of the new smart service IDs with an export. Plug-in steps can have a stand-in
 
 ## Interfaces
 
