@@ -3753,6 +3753,7 @@ def main():
     c, r1 = adm("PUT", f"{S}objects/{rv}/draft", {"model": named("Mine"), "base": v0, "draft": None}); eq("a draft remembers the version it began from", (c, r1.get("base")), (200, v0))
     c, r = adm("PUT", f"{S}objects/{rv}/draft", {"model": named("Theirs"), "base": v0 + 1, "draft": None}); check("saving over a draft you haven't seen is refused", c == 409 and "another draft" in r["error"], (c, r))
     c, r2 = adm("PUT", f"{S}objects/{rv}/draft", {"model": named("Mine again"), "base": v0, "draft": r1["at"]}); eq("saving your own again works", c, 200)
+    c, r = adm("DELETE", f"{S}objects/{rv}/draft?draft=" + quote(r1["at"])); check("discarding a draft that was saved again since is refused", c == 409 and "another draft" in r["error"], (c, r))
     c, r = adm("PUT", f"{S}objects/{rv}", {"version": v0 + 1, "model": named("Published"), "draft": None}); assert c == 200, r
     eq("publishing without having seen the draft keeps it", adm("GET", f"{S}objects/{rv}/draft")[1]["model"]["nodes"][1]["name"], "Mine again")
     c, r = adm("PUT", f"{S}objects/{rv}", {"version": v0 + 2, "model": dm, "draft": r2["at"]}); assert c == 200, r

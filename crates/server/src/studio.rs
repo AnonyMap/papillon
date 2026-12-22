@@ -472,7 +472,17 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let r = c.query_one("insert into pp_draft (uuid, model, base, by_user) values ($1, $2, $3, $4) on conflict (uuid) do update set model=$2, base=$3, by_user=$4, at=clock_timestamp() returning at", &[&o.uuid, &j["model"], &base, &h.user.username])?;
             js(json!({ "saved": true, "at": r.get::<_, chrono::DateTime<chrono::Utc>>(0), "base": base }))
         }) }
-        ("DELETE", ["objects", id, "draft"]) => tx(app, u, |h| { let o = need(h, id, Level::Editor)?; h.c.borrow_mut().execute("delete from pp_draft where uuid=$1", &[&o.uuid])?; js(json!({ "deleted": true })) }),
+        ("DELETE", ["objects", id, "draft"]) => tx(app, u, |h| { 
+            let o = need(h, id, Level::Editor)?;
+            let mut c = h.c.borrow_mut();
+            c.execute("select pg_advisory_xact_lock(7271002)", &[])?;
+            // The draft on the screen, not one that someone else saved since
+            if let (Some(seen), Some(r)) = (r.q("draft"), c.query_opt("select by_user, at from pp_draft where uuid=$1", &[&o.uuid])?) {
+                if !same_draft(&json!(seen), r.get(1)) { return deny(409, format!("{} saved another draft of this model meanwhile. Reload to see it", r.get::<_, String>(0))) }
+            }
+            c.execute("delete from pp_draft where uuid=$1", &[&o.uuid])?;
+            js(json!({ "deleted": true }))
+        }),
         ("GET", ["objects", id, "xml"]) => tx(app, u, |h| { let o = need(h, id, Level::Viewer)?; Ok(Resp::text(o.xml.clone())) }),
         ("GET", ["objects", id, "versions"]) => tx(app, u, |h| { need(h, id, Level::Viewer)?; js(json!(h.c.borrow_mut().query("select version,at,by from pp_object_version where uuid=$1 order by version desc limit 100", &[id])?.iter().map(|r| json!({ "version": r.get::<_, i32>(0), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(1), "by": r.get::<_, String>(2) })).collect::<Vec<_>>())) }),
         ("POST", ["objects", id, "restore"]) => { let v = r.json()?["version"].as_i64().unwrap_or(0) as i32; let n = tx(app, u, |h| {

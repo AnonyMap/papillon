@@ -148,7 +148,7 @@ export async function modeler(st, body) {
   }
   function discardDraft() {
     if (st.savingDraft || st.publishing()) return toast('Wait for the save to finish', true);
-    dialog('Discard the draft?', h('p', {}, `The model goes back to version ${st.o.version}, the one processes start from.`), [['Cancel', () => {}], ['Discard', async () => { if (!await st.beforeSave()) return false; await api('DELETE', `studio/objects/${enc(st.o.uuid)}/draft`); toast('Draft discarded'); st.again(); }, 'danger']]);
+    dialog('Discard the draft?', h('p', {}, `The model goes back to version ${st.o.version}, the one processes start from.`), [['Cancel', () => {}], ['Discard', async () => { if (!await st.beforeSave()) return false; await api('DELETE', `studio/objects/${enc(st.o.uuid)}/draft` + (draftAt ? '?draft=' + enc(draftAt) : '')); toast('Draft discarded'); st.again(); }, 'danger']]);
   }
   const draftNote = d => fill(st.newer, h('div', { class: 'notice info row', role: 'status' }, h('span', { class: 'grow' }, `This is a draft saved by ${d.by} on ${new Date(d.at).toLocaleString(undefined, { timeZone: timeZone() })}. Processes start from version ${st.o.version} until it’s published.` + (d.base !== st.o.version ? ` Version ${st.o.version} was published after the draft was started from version ${d.base}; publishing will check for conflicting edits.` : '')), !ro && btn('Discard Draft', discardDraft, 'small')));
   if (draft) { draftNote(draft); st.dirty = true; st.drafted = true; st.status(); }
