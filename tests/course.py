@@ -22,7 +22,7 @@ def blocks(guide, lab, language):
 
 
 def course(browser, requests, url, guide, target, industry):
-    from playwright.sync_api import expect
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout, expect
     from terms import product_names
 
     expect.set_options(timeout=15000)
@@ -834,8 +834,16 @@ def course(browser, requests, url, guide, target, industry):
         print("  ok    Kestrel L1–L2 customized and reviewed deployment")
 
     def options(tab, name):
-        button(tab, "Object settings").click()
-        tab.get_by_role("menuitem", name=name, exact=True).click()
+        item = tab.get_by_role("menuitem", name=name, exact=True)
+        for last in (False, True):  # an editor that is still loading closes the menu
+            button(tab, "Object settings").click()
+            try:
+                return item.click(timeout=15000 if last else 3000)
+            except PlaywrightTimeout:
+                if last:
+                    raise
+                if item.is_visible():
+                    tab.keyboard.press("Escape")
 
     try:
         setting(ops, target, "deploy.review", "true")
