@@ -1759,7 +1759,9 @@ team_or_owner = lambda path: f'a!queryLogicalExpression(operator: "OR", filters:
 for u, path in [(CASE, C), (VALUE, lambda f: RL("Value", "case", f)), (TASK, lambda f: RL("Task", "case", f)), (EVENT, lambda f: RL("Event", "case", f))]:
     mine = mine_or(path) if u != EVENT else f'a!queryLogicalExpression(operator: "AND", filters: {{a!queryFilter(field: {F("Event", "internal")}, operator: "=", value: false), {mine_or(path)}}})'
     managed = [dict(groups=[MANAGERS], expr='a!queryFilter(field: \'recordType!CM Case.relationships.caseType.relationships.category.fields.managerGroup\', operator: "in", value: a!groupsForUser(loggedInUser()))')] if u == CASE else []
-    update(u, lists=dict(rowSecurity=[dict(groups=[ADMINS], expr=""), dict(groups=[WORKERS], expr=team_or_owner(path)), dict(groups=[REQUESTERS, WORKERS], expr=mine)] + managed))
+    update(u, lists=dict(rowSecurity=[dict(groups=[ADMINS], expr=""), dict(groups=[WORKERS], expr=team_or_owner(path)), dict(groups=[REQUESTERS, WORKERS], expr=mine)] + managed
+        # The workflow of a case from email or the public form runs as the account that opened it, and has to find the case and its tasks
+        + ([dict(groups=[MAIL, PUBLIC], expr=f'a!queryFilter(field: {path("openedBy")}, operator: "=", value: loggedInUser())')] if u != EVENT else [])))
 note_path = lambda f: RL("Note", "case", f)
 update(NOTE, lists=dict(rowSecurity=[dict(groups=[ADMINS], expr=""), dict(groups=[WORKERS], expr=team_or_owner(note_path)),
     dict(groups=[REQUESTERS, WORKERS], expr=f'a!queryLogicalExpression(operator: "AND", filters: {{a!queryFilter(field: {F("Note", "shared")}, operator: "=", value: true), {mine_or(note_path)}}})')]))

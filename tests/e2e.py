@@ -4597,7 +4597,7 @@ def main():
         assert adm("PUT", box, dict(cfg, password="", senders=""))[0] == 200
         assert sql("update pp_user set active=false where username='ben'")
         send_mail("Fourth"); seen = status()["lastUid"]
-        assert until(lambda: status()["error"]), status()
+        assert until(lambda: status()["error"], 60), status()
         eq("with its account turned off, mail waits and the mailbox says so", (status()["lastUid"], len(deliveries())), (seen, 2))
         assert sql("update pp_user set active=true where username='ben'")
         check("and arrives once the account is back", until(lambda: [p["subject"] for p in deliveries()][2:] == ["Fourth"], 90), deliveries())
@@ -6896,7 +6896,8 @@ def main():
     eq("only the file from Public Uploads is attached", until(lambda: sql_one("select string_agg(n.text, ',') from appdata.cm_note n join appdata.cm_case c on c.id=n.caseid where c.title='Broken hinge' and n.document is not null")), "hinge")
     eq("the first case keeps its file", sql_one(f"select folder from pp_document where id='{files[0]}'"), folder)
     check("each request gets its own folder", sql_one(f"select folder from pp_document where id='{fresh}'") not in ("", uploads, folder))
-    eq("no case process stopped on an error", sql_one("select count(*) from pp_process p join pp_object o on o.uuid=p.model where o.name like 'CM %' and p.status not in ('completed', 'active')"), "0")
+    eq("cases from email and the public form wait at their first task", sql_one("select count(*) from appdata.cm_case c where c.openedby in ('casemail','casepublic') and c.status<>'Closed' and not exists (select 1 from appdata.cm_task t where t.caseid=c.id and t.status='Open')"), "0")
+    eq("no case process stopped on an error", sql_one("select coalesce(string_agg(o.name||' '||p.id||' '||p.status||' '||right(p.state->>'log',400),' ; '),'') from pp_process p join pp_object o on o.uuid=p.model where o.name like 'CM %' and p.status not in ('completed', 'active')"), "")
 
     section("Building Compliance, the advanced example")
     r = a.cli("deploy", "import", ROOT / "examples/building-compliance.zip", "--name", "Building Compliance", "--url", a.url, "--key", dk)
