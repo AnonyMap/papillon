@@ -1394,6 +1394,13 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                 sql.push_str(&format!(" where {}", diff.join(" or ")));
             }
         }
+        // An existing row is changed with a plain update. An upsert would first check the columns this save
+        // leaves out against "not null", as if the row were new
+        let update = cols.iter().find(|c| c.2).filter(|_| !insert_only && !given.is_empty() && !set.is_empty()).map(|(name, value, _)| {
+            let diff: Vec<_> = cols.iter().filter(|c| !c.2).map(|c| format!("current_row.{} is distinct from {}", c.0, c.1)).collect();
+            format!("update {} as current_row set {} where current_row.{name} = {value}{}", t.sql(), set.join(", "),
+                if tracked.is_empty() { String::new() } else { format!(" and ({})", diff.join(" or ")) })
+        });
         // A normal update must never set a sequence back to max(id). Another
         // insert can have taken a higher number without committing its row yet.
         // Serialize only explicit keys ahead of the sequence, before writing.
@@ -1410,7 +1417,8 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
         }
         let mut old = J::Null;
         let rows = if tracked.is_empty() {
-            run(c, &format!("{sql} returning {k}::text"), &args)?
+            let changed = match &update { Some(u) => run(c, &format!("{u} returning {k}::text"), &args)?, None => vec![] };
+            if changed.is_empty() { run(c, &format!("{sql} returning {k}::text"), &args)? } else { changed }
         } else {
             let returning = format!("returning {k}::text, to_jsonb(current_row)");
             if insert_only || given.is_empty() {
@@ -1425,7 +1433,7 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                     if attempts > 3 { return err("The record changed repeatedly during the save. Try again") }
                     if let Some(row) = run(c, &select, &[bind(&given, &key.ty)?])?.first() {
                         old = row.get(0);
-                        break run(c, &format!("{sql} {returning}"), &args)?
+                        break run(c, &format!("{} {returning}", update.as_ref().unwrap_or(&sql)), &args)?
                     }
                     let created = run(c, &format!("{insert} on conflict ({k}) do nothing {returning}"), &args)?;
                     if !created.is_empty() { break created }

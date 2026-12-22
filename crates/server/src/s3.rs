@@ -38,6 +38,12 @@ pub struct Store {
     http: ureq::Agent,
 }
 
+/// Document storage didn't take or give a file. Nothing is wrong with the file, so trying again later can work.
+#[derive(Debug)]
+pub struct Unavailable(String);
+impl std::fmt::Display for Unavailable { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(&self.0) } }
+impl std::error::Error for Unavailable {}
+
 impl Store {
     pub fn new(cfg: &Config) -> Result<Self> {
         for k in [
@@ -84,8 +90,8 @@ impl Store {
     fn response(r: Result<ureq::Response, ureq::Error>) -> Result<ureq::Response> {
         match r {
             Ok(r) if (200..300).contains(&r.status()) => Ok(r),
-            Ok(r) | Err(ureq::Error::Status(_, r)) => bail!("S3 returned HTTP {}", r.status()),
-            Err(_) => bail!("Could not reach document storage"),
+            Ok(r) | Err(ureq::Error::Status(_, r)) => Err(Unavailable(format!("S3 returned HTTP {}", r.status())).into()),
+            Err(_) => Err(Unavailable("Could not reach document storage".into()).into()),
         }
     }
 

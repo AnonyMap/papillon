@@ -151,8 +151,8 @@ fn receive(app: &App, row: &postgres::Row, stream: impl Read + Write) -> Result<
         if raw.len() as u64 > max { skip(app, row, validity, uid.into(), "it is over the size limit")?; continue }
         if !listed(raw, row.get(11), row.get(12)) { skip(app, row, validity, uid.into(), "its sender isn't on the mailbox's list")?; continue }
         if let Err(e) = deliver(app, row, validity, uid.into(), raw) {
-            // Database and mailbox changes are worth retrying; anything about the message itself isn't
-            if e.chain().any(|x| x.downcast_ref::<postgres::Error>().is_some() || x.to_string() == "Mailbox changed") {
+            // Database, storage and mailbox trouble is worth retrying; anything about the message itself isn't
+            if e.chain().any(|x| x.is::<postgres::Error>() || x.is::<r2d2::Error>() || x.is::<crate::s3::Unavailable>() || x.to_string() == "Mailbox changed") {
                 return Err(e).with_context(|| format!("Cannot start process for UID {uid}. Check the model parameters, user and message."))
             }
             skip(app, row, validity, uid.into(), "the process couldn't start with it")?;

@@ -394,7 +394,7 @@ pub fn work(app: &App) -> Result<bool> {
                 // can only evaluate recipients with an empty, unprivileged identity.
                 let active = user.is_some();
                 let h = PHost::connected(app, c, user.unwrap_or_else(|| crate::auth::User { role: "user".into(), ..Default::default() }), reg, true);
-                let result = if active { schedule::scheduled_start(&h, id, &p) }
+                let result = if active { caught(|| schedule::scheduled_start(&h, id, &p)) }
                     else { Err(anyhow::anyhow!("Scheduled account inactive or missing. Republish the model")) };
                 let failed = result.is_err();
                 finish_job(app, &mut h.c.borrow_mut(), id, &kind, tries, result)?;
@@ -413,11 +413,28 @@ pub fn work(app: &App) -> Result<bool> {
             }
         }
     } else {
-        let r = run_job(app, &mut c, &kind, &p);
-        finish_job(app, &mut c, id, &kind, tries, r.map(|_| false))?;
+        let r = caught(|| run_job(app, &mut c, &kind, &p));
+        if let Err(e) = finish_job(app, &mut c, id, &kind, tries, r.map(|_| false)) {
+            // Never hand the pool a connection that is still inside this transaction
+            let _ = c.batch_execute("rollback");
+            return Err(e)
+        }
     }
     c.batch_execute("commit")?;
     Ok(true)
+}
+
+/// A job that crashes fails like any other: it is counted, waits longer each time and is parked in the end.
+fn caught<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|e| {
+        let what = e.downcast_ref::<String>().map(String::as_str).or_else(|| e.downcast_ref::<&str>().copied()).unwrap_or("no message");
+        Err(anyhow::anyhow!("it crashed: {what}"))
+    })
+}
+#[test]
+fn a_crash_becomes_a_failed_job() {
+    assert_eq!(caught(|| Ok(1)).unwrap(), 1);
+    assert_eq!(caught::<()>(|| panic!("no {}", "luck")).unwrap_err().to_string(), "it crashed: no luck");
 }
 
 fn finish_job(app: &App, c: &mut Conn, id: i64, kind: &str, tries: i32, r: Result<bool>) -> Result<()> {

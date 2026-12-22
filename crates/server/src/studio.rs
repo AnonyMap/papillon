@@ -507,6 +507,8 @@ fn duplicate(h: &PHost, id: &str, j: &J) -> Result<String> {
     let s = |k: &str| j[k].as_str().unwrap_or("").trim();
     let (name, app) = (s("name"), s("app"));
     if !matches!(o.kind.as_str(), "rule" | "interface" | "constant" | "decision" | "integration" | "connectedSystem" | "recordType" | "processModel" | "site" | "webApi" | "report") { bail!("This type of object can't be duplicated yet") }
+    // The copy belongs to whoever makes it, who could then take its row security off
+    if o.kind == "recordType" && row_secured(&o.data) && level_of(h, &o) < Level::Admin { return deny(403, "This record type limits who sees which rows, so only its administrators can duplicate it") }
     check_name(h, &o.kind, name, "")?;
     if !app.is_empty() { need(h, app, Level::Editor)?; }
     if let Some(p) = &o.parent { if h.reg.get(p).is_some() { need(h, p, Level::Editor)?; } }
@@ -579,6 +581,36 @@ fn check_name(h: &PHost, kind: &str, name: &str, uuid: &str) -> Result<()> {
 fn can_map_tables(h: &PHost) -> Result<bool> {
     Ok(h.user.admin() || (h.user.designer() &&
         h.app.cfg.effective(&mut h.c.borrow_mut(), "records.designers-use-existing-tables")? == "true"))
+}
+
+const TAKEN: &str = "A table of that name already exists. Choose another name, or ask an administrator to import it";
+
+/// Whether this designer already works with a table, through a record type or a data store they can edit.
+/// A data type alone proves nothing: anyone can make one named after someone else's table.
+/// Row security needs its administrator, or a second mapping would be a way around it.
+fn uses_table(h: &PHost, reg: &store::Registry, table: &str, except: &str) -> bool {
+    reg.of("recordType").into_iter().any(|o| level_of(h, &o) >= if row_secured(&o.data) { Level::Admin } else { Level::Editor }
+            && crate::records::Table::record(reg, &o).is_ok_and(|t| t.name == table))
+        || reg.of("dataStore").into_iter().any(|o| o.uuid != except && level_of(h, &o) >= Level::Editor && store_tables(reg, &o.data, &o.uuid).iter().any(|t| t == table))
+}
+fn row_secured(o: &J) -> bool { o["recordSecurity"] == true || o["rowSecurity"].as_array().is_some_and(|a| !a.is_empty()) }
+/// The tables a data store's entities use.
+fn store_tables(reg: &store::Registry, ds: &J, uuid: &str) -> Vec<String> {
+    ds["entities"].as_array().into_iter().flatten()
+        .filter_map(|e| crate::records::Table::entity(reg, &format!("{}@{uuid}", e["uuid"].as_str().unwrap_or(""))).ok()).map(|t| t.name).collect()
+}
+/// A data store reaches its tables' rows without row security. So an entity that is new to it can't use
+/// a table that is already there, unless this person works with that table or may map existing ones.
+fn check_store(h: &PHost, ds: &Object) -> Result<()> {
+    if h.user.admin() { return Ok(()) }
+    let reg = store::Store::default().fresh(&mut h.c.borrow_mut())?;
+    let had = h.reg.get(&ds.uuid).map(|o| store_tables(&h.reg, &o.data, &o.uuid)).unwrap_or_default();
+    for table in store_tables(&reg, &ds.data, &ds.uuid) {
+        if had.contains(&table) { continue }
+        let taken: bool = h.c.borrow_mut().query_one("select to_regclass('appdata.' || quote_ident($1)) is not null", &[&table])?.get(0);
+        if taken && !uses_table(h, &reg, &table, &ds.uuid) && !can_map_tables(h)? { return deny(403, format!("The table {table} already exists, and you don't have a record type or data store that uses it. Ask an administrator to give you one, or use a data type with another name")) }
+    }
+    Ok(())
 }
 
 fn table_name(name: &str) -> bool { !name.starts_with("pp_") && column_name(name) }
@@ -665,10 +697,7 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
             } else {
                 // The setting only grants access through the checked import path above.
                 let taken: bool = h.c.borrow_mut().query_one("select to_regclass('appdata.' || quote_ident($1)) is not null", &[&table])?.get(0);
-                // A table is fine for someone who can already edit a record type or data type that uses it
-                let mine = || h.reg.of("recordType").into_iter().any(|o| level_of(h, &o) >= Level::Editor && crate::records::Table::record(&h.reg, &o).is_ok_and(|t| t.name == table))
-                    || h.reg.of("datatype").into_iter().any(|o| level_of(h, &o) >= Level::Editor && crate::records::Table::datatype(&o).is_ok_and(|t| t.name == table));
-                if taken && !h.user.admin() && !mine() { return deny(403, "A table of that name already exists. Choose another name, or ask an administrator to import it") }
+                if taken && !h.user.admin() && !uses_table(h, &h.reg, &table, "") { return deny(403, TAKEN) }
                 j["fields"].clone()
             };
             if f.as_array().is_none_or(|a| a.is_empty()) { f = json!([{ "name": "id", "label": "ID", "type": "Integer", "key": true }, { "name": "title", "label": "Title", "type": "Text" }]) }
@@ -704,6 +733,7 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
     if !h.user.admin() { xml = own(h, &o, &xml)? }
     if !app_id.is_empty() && (generated || s("parent").is_empty()) && kind != "datatype" { xml = crate::design::app_roles(h, app_id, &path, &xml)? }
     let (o, _) = store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &h.user.username, None)?;
+    if o.kind == "dataStore" { check_store(h, &o)? }
     if !app_id.is_empty() { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&app_id, &u])?; }
     // Keep direct membership local, like Admin console changes. The object, parent
     // link and roster share the create transaction, even if the last member fails.
@@ -899,6 +929,7 @@ fn portal_rules(h: &PHost, old: Option<&Obj>, uuid: &str, p: &J) -> Result<()> {
     Ok(())
 }
 fn publish(h: &PHost, ds: &Object) -> Result<()> {
+    check_store(h, ds)?;
     // The same table its queries use, which can follow a matching record type
     let reg = store::Store::default().fresh(&mut h.c.borrow_mut())?;
     for e in ds.data["entities"].as_array().into_iter().flatten() {
