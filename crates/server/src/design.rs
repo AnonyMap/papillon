@@ -442,8 +442,9 @@ pub(crate) fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<
         for t in expression_findings(o, &h.reg, &slow) { add(o, t.0, t.1, t.2) }
         if !guarded.is_empty() && writes_records(o) {
             let refs = refs_of(o);
-            for r in guarded.iter().filter(|r| refs.contains(&r.uuid)) {
-                add(o, "warning", "Security", format!("It writes or deletes records and uses {}, whose row rules limit what people see, not what they change. Check here who may change a record, or people can change ones they can't see", r.name))
+            let names: Vec<&str> = guarded.iter().filter(|r| refs.contains(&r.uuid)).map(|r| r.name.as_str()).collect();
+            if !names.is_empty() {
+                add(o, "warning", "Security", format!("It writes or deletes records and uses {}, whose row rules limit what people see, not what they change. Check here who may change a record, or people can change ones they can't see", names.join(", ")))
             }
         }
         if o.kind == "recordType" {

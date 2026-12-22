@@ -6655,6 +6655,10 @@ def main():
     eq("but not where they are only read", rowsec_warnings(rowsec_reader), [])
     rowsec_warned = [x for x in adm("GET", S + "health")[1]["findings"] if "whose row rules limit what people see" in x["text"]]
     check("process models that write them too", any(x["kind"] == "processModel" for x in rowsec_warned), [(x["kind"], x["name"]) for x in rowsec_warned])
+    eq("one warning an object", len({x["uuid"] for x in rowsec_warned}), len(rowsec_warned))
+    rowsec_report = [x["check"] for x in adm("GET", "/suite/api/admin/health")[1]["findings"] if x["severity"] == "warning"]
+    rowsec_advice = [i for i, x in enumerate(rowsec_report) if x in ("Security", "Performance", "Not supported", "Missing objects", "Portal URL parameters")]
+    check("the health report puts system warnings before advice about objects", rowsec_advice == list(range(len(rowsec_report) - len(rowsec_advice), len(rowsec_report))) and "Security" in rowsec_report, rowsec_report)
     check("they're kept with the record type", "<?papillon-row-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
     roles_were = adm("GET", S + "objects/" + rt)[1]["data"]["roles"]
     c, r = adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "roles": {"record_type_administrator": {"users": ["admin"], "groups": []}, "record_type_viewer": {"users": ["dee"]}}}); assert c == 200, r

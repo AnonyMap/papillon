@@ -29,6 +29,7 @@ pub fn report(h: &PHost) -> Result<J> {
         add(if text("level") == "recommendation" { "info" } else { "warning" },
             text("group"),1,text("uuid"),"overview",&format!("{}. {action}",text("text").trim_end_matches('.')));
     }
+    let guided = guidance["findings"].as_array().map_or(0, Vec::len);
     for o in h.reg.of("processModel") {
         let Ok(m) = papillon_process::model::parse(&o.xml) else { continue };
         if m.pvs.len() >= 50 {
@@ -119,6 +120,8 @@ pub fn report(h: &PHost) -> Result<J> {
             }
         }
     }
+    // What concerns the whole system comes before advice about single objects, which can be long
+    findings.rotate_left(guided);
     findings.sort_by_key(|f| match f["severity"].as_str() { Some("critical") => 0, Some("warning") => 1, _ => 2 });
     Ok(json!({"findings":findings,"nodes":nodes,"generated":chrono::Utc::now()}))
 }
