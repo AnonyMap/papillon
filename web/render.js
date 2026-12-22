@@ -1133,9 +1133,46 @@ export const drawable = new Set(Object.keys(C));
  */
 export function runScreen(el, opened, o) {
   el.classList.add('screen');
-  let ui = opened.ui, revision = opened.revision, finished = false, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
+  let ui = opened.ui, revision = opened.revision, finished = false, stopped = false, errors = {}, queue = Promise.resolve(), held = false, later = null, busy = 0;
   let observer, sizeTimer, lastWidth, refreshTimer, submitting = false;
   const host = el.ownerDocument.defaultView, actionPages = new Set();
+  // Tells the page there is work here to lose if the session ends
+  el.addEventListener('input', () => { el.dataset.touched = ''; }, { once: true });
+  const post = o.event || (b => api('POST', 'event', b));
+  // What people did that the server hasn't answered yet, oldest first. A change stays here until it is saved, so a
+  // dropped connection can't lose it. Each has a key: the server runs it once and answers a repeat with the screen as it is.
+  const outbox = [];
+  const isChange = b => 'value' in b && !('submit' in b);
+  async function deliver(body) {
+    body.revision ??= revision;
+    for (let wait = 500; ; wait *= 2) {
+      try { const r = await post(body); outbox.splice(outbox.indexOf(body), 1); return r; }
+      catch (e) {
+        const unanswered = e.code === 0 || e.name === 'TypeError' || [502, 503, 504].includes(e.code);
+        if (!unanswered) outbox.splice(outbox.indexOf(body), 1);
+        if (!unanswered || wait > 4000 || stopped) throw e;
+        await new Promise(ok => setTimeout(ok, wait));
+      }
+    }
+  }
+  async function settle(body) {
+    body.key = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    outbox.push(body);
+    while (outbox[0] !== body) {
+      const old = outbox[0], again = !isChange(old) && !isChange(body) && !body.refresh && old.id === body.id && !body.grid;
+      // A press that never went out, or a refresh, has nothing to finish
+      if (!isChange(old) && old.revision === undefined) { outbox.shift(); continue; }
+      // Pressing the same button again finishes the first press instead of doing it twice
+      if (again) { outbox.splice(outbox.indexOf(body), 1); return deliver(old); }
+      // Other presses are only asked about: the person has moved on, so one that didn't arrive isn't sent now
+      if (!isChange(old)) old.replay = true;
+      const r = await deliver(old);
+      revision = r.revision ?? revision;
+      if (r.ui !== undefined) ui = r.ui;
+      if (r.done) { outbox.length = 0; return r; }
+    }
+    return deliver(body);
+  }
   function schedule(ms) {
     clearTimeout(refreshTimer);
     if (ms > 0 && !finished) refreshTimer = setTimeout(() => {
@@ -1169,14 +1206,16 @@ export function runScreen(el, opened, o) {
     el.classList.toggle('busy', ++busy > 0);
     queue = queue.then(async () => {
       try {
-        if (finished) return;
+        if (finished || stopped) return;
         if (o.performance) body.performance = o.performance();
         let r;
-        try { r = await (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...body }); }
+        try { r = await settle({ screen: opened.screen, id, ...body }); }
         finally {
           if (picking && cx.picks.get(id) === body.value) cx.picks.delete(id);
           if (body.grid?.filters && cx.filters.get(id) === body.grid.filters) cx.filters.delete(id);
         }
+        // The person has gone to another page: the answer must not take them away from it
+        if (stopped) { if (r.done) toast('Sent'); return; }
         revision = r.revision ?? revision;
         if (r.responsive) watchWidth();
         if (r.refreshMs !== undefined) schedule(r.refreshMs);
@@ -1235,7 +1274,7 @@ export function runScreen(el, opened, o) {
   } };
   // Read-only requests wait for prior edits and never advance the screen.
   const query = (id, args) => {
-    const found = queue.then(() => finished ? null : (o.event || (b => api('POST', 'event', b)))({ screen: opened.screen, revision, id, ...args })).catch(e => { if (o.error) o.error(e); else toast(e.message, true); });
+    const found = queue.then(() => finished ? null : post({ screen: opened.screen, revision, id, ...args })).catch(e => { if (o.error) o.error(e); else toast(e.message, true); });
     queue = found;
     return found;
   };
@@ -1265,5 +1304,5 @@ export function runScreen(el, opened, o) {
   draw();
   schedule(opened.refreshMs);
   if (opened.responsive) watchWidth();
-  return { history: cx.history, refresh: () => cx.send('', { refresh: true }), redraw: draw, stop: () => { finished = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer); host.removeEventListener('pointerup', up); host.removeEventListener('pointercancel', up); for (const close of actionPages) close(); }, get ui() { return ui; } };
+  return { history: cx.history, refresh: () => cx.send('', { refresh: true }), redraw: draw, stop: () => { finished = stopped = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer); host.removeEventListener('pointerup', up); host.removeEventListener('pointercancel', up); for (const close of actionPages) close(); }, get ui() { return ui; } };
 }

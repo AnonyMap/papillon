@@ -592,7 +592,7 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
     // A problem with either mustn't stop the rest of the clean-up. Their errors are returned at the end
     let accounts = account_cleanup(c,cfg);
     let audit = prune_audit(c,cfg.int("audit.retention-days") as i32);
-    c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_login where at < now() - interval '90 days'; delete from pp_api_key where expires < now() - interval '90 days';")?;
+    c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_ui_done where expires < now(); delete from pp_login where at < now() - interval '90 days'; delete from pp_api_key where expires < now() - interval '90 days';")?;
     // Copies of attached files don't outlive mail that was never sent
     c.execute("with old as (delete from pp_mail_attachment a using pp_outbox o where o.id=a.mail and o.at < now()-interval '30 days' returning a.mail)
         update pp_outbox set status='failed', error='Not sent within 30 days, so its attachments were removed' where status in ('queued','held') and id in (select mail from old)", &[])?;

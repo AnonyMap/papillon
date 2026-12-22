@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Where people use apps: home, sites, records, tasks and start forms.
-import { where, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { visit, where, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
 import { plain, runScreen, historyPages, downloads } from './render.js';
 
 let live = null;
@@ -23,7 +23,8 @@ function processAlerts(d) {
     btn('Dismiss', async ev => { const row = ev.currentTarget.closest('.block'); await api('POST', 'process-alerts/' + a.id + '/dismiss', {}); row.remove(); }, 'small')));
 }
 async function home() {
-  const d = await api('GET', 'home');
+  const here = visit(), d = await api('GET', 'home');
+  here();
   shell('home', [h('div', { class: 'head' }, h('h1', {}, 'Home')),
     processAlerts(d),
     d.mentions.map(m => h('div', { class: 'row block' }, link('/suite/news?entry=' + m.entry, 'You were mentioned in ' + m.feed),
@@ -143,7 +144,8 @@ function listDownloads(o) {
 }
 async function lone(src, active, done) {
   const box = h('div', { class: 'screen' });
-  const o = await api('POST', 'screen', src);
+  const here = visit(), o = await api('POST', 'screen', src);
+  here();
   const change = async (action, username) => {
     await api('POST', 'tasks/' + src.id + '/' + action, { username });
     go(action === 'accept' ? location.pathname : '/suite/', true);
@@ -168,7 +170,8 @@ function actionBar(list, src, after) {
 }
 async function record([type, id, view], base) {
   const b = base || '/suite/records', key = type !== 'papillon-user' && /^\d+$/.test(id) ? +id : id, box = h('div', { class: 'screen' });
-  const o = await api('POST', 'screen', { kind: 'record', type, id: key, view });
+  const left = visit(), o = await api('POST', 'screen', { kind: 'record', type, id: key, view });
+  left();
   const vs = o.record.views, here = `${base ? base + '/record' : b}/${enc(type)}/${enc(id)}`;
   const history = h('section', {}), update = record => {
     history.hidden = !record.history;
@@ -218,8 +221,9 @@ export function siteFrame(s, o, body) {
 }
 const fill2 = (e, ...k) => e.replaceChildren(...k.flat().filter(Boolean));
 async function site([stub, ...r]) {
-  const s = await api('GET', 'site/' + enc(stub)), base = '/suite/sites/' + enc(stub), leaves = pages => pages.flatMap(p => p.children ? leaves(p.children) : [p]);
+  const here = visit(), s = await api('GET', 'site/' + enc(stub)), base = '/suite/sites/' + enc(stub), leaves = pages => pages.flatMap(p => p.children ? leaves(p.children) : [p]);
   const flat = leaves(s.pages), all = flat.concat(s.unlisted || []), me = all.find(p => p.url === r[1]);
+  here();
   if (r[0] !== 'page' && flat[0]) return go(`${base}/page/${enc(flat[0].url)}`, true);
   const page = r[0] === 'page' ? r[1] : null; let body, title = s.name;
   const at = `${base}/page/${enc(page ?? '')}`;
@@ -228,6 +232,7 @@ async function site([stub, ...r]) {
   else if (r[2] === 'record') ({ body, title } = await record(r.slice(3), at));
   else {
     const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'page', site: stub, page, params: Object.fromEntries(new URLSearchParams(location.search)) });
+    here();
     title = o.title;
     const bar = o.record && actionBar(o.record.actions, { recordType: o.record.type }, () => go(at, true));
     body = [o.record && h('div', { class: 'head' }, h('h1', {}, o.title), bar, listDownloads(o)), box];

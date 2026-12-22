@@ -1,6 +1,6 @@
 import { term, product } from './terms.js';
 // Papillon Designer: the frame around every page, object editors, and the windows objects share.
-import { timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account } from './core.js';
+import { where, Left, timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account } from './core.js';
 import { exprEditor, catalog, forgetNames } from './expr.js';
 import { describe } from './plan.js';
 import * as V from './views.js';
@@ -42,6 +42,9 @@ const tool = (i, label, f, p = {}) => h('button', { type: 'button', class: 'icon
  */
 export function frame({ app, obj, on, back, title, mark, tools, settings, body, full, keys, side }) {
   const root = app ? '/suite/design/app/' + enc(app.uuid) : '/suite/design', small = localStorage.getItem('pp-nav') === 'small';
+  // A page that finished loading after the person went elsewhere must not replace the one they are on
+  const at = where(), view = at[app ? 3 : 1] || '', same = [['monitor', 'insights'], ['objects', 'build']].some(l => l.includes(view) && l.includes(on));
+  if (obj ? !at.includes(obj.uuid) : at[0] !== 'design' || app && at[2] !== app.uuid || view !== (on || '') && !same) throw new Left('This page was left');
   const top = h('header', { class: 'dz-top' + (obj ? ' ed-head' : '') }, back && h('a', { class: 'icon-btn', href: back[0], title: 'Back to ' + back[1], 'aria-label': 'Back to ' + back[1], onclick: e => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); go(back[0]); } }, icon('chevron-left')), h('span', { class: 'dz-mark' }, obj || app ? kindIcon(obj?.kind || 'application') : h('img', { src: '/suite/static/logo.svg', alt: '' })), title, mark, tools,
     h('div', { class: 'dz-end' }, tool('search', 'Go to an object (Ctrl+K)', () => switcher()), settings && tool('cog', obj ? 'Object settings' : app ? 'Application settings' : `${term('designer')} settings`, e => popMenu(e.currentTarget, settings()), { 'aria-haspopup': 'menu' }), tool('grid', 'Navigation menu', act(elsewhere), { 'aria-haspopup': 'menu' }), account(), h('span', { class: 'dz-word' }, h('img', { src: '/suite/static/logo.svg', alt: '' }), 'papillon')));
   const item = ([i, l, p, who]) => { if (who === 'admin' && session.user.role !== 'admin') return null; const a = link(p === 'users' ? '/suite/admin/users' : root + (p ? '/' + p : ''), icon(i), h('span', {}, l)); a.title = l; if ((on || '') === p) a.setAttribute('aria-current', 'page'); return a; };

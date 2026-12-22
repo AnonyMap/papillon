@@ -246,6 +246,7 @@ fn filters(xml: &str, items: &[&J]) -> Result<String> {
         if !seen.insert(name.to_lowercase()) { bail!("Two user filters are named {name}") }
         if s(it, "expr").trim().is_empty() && s(it, "field").is_empty() { bail!("The filter {name} needs a field or an expression") }
     }
+    let label = |it: &J| if s(it, "labelExpr").trim().is_empty() { format!("\"{}\"", s(it, "label").trim().replace('"', "\"\"")) } else { s(it, "labelExpr").trim().to_string() };
     let new = |it: &J| -> String {
         let (expr, field) = (s(it, "expr").trim(), s(it, "field"));
         let id = or(s(it, "uuid"), "").to_string(); let id = if id.is_empty() { crate::new::id() } else { id };
@@ -265,16 +266,28 @@ fn filters(xml: &str, items: &[&J]) -> Result<String> {
             if expr.is_empty() { "CUSTOM_BUCKETS_CLOSED" } else { "EXPRESSION" },
             if expr.is_empty() { String::new() } else { format!("\n      <a:facetExpr>{}</a:facetExpr>", esc(expr)) },
             // A label is an expression; plain text is quoted
-            esc(&if s(it, "labelExpr").trim().is_empty() { format!("\"{}\"", s(it, "label").trim().replace('"', "\"\"")) } else { s(it, "labelExpr").trim().to_string() }),
+            esc(&label(it)),
             // What is chosen before anyone chooses: an expression giving one or more choices
             if s(it, "default").trim().is_empty() || !expr.is_empty() { "<a:defaultOptionExpr/>".to_string() } else { format!("<a:defaultOptionExpr>{}</a:defaultOptionExpr>", esc(s(it, "default").trim())) },
             it["multiple"] == true)
+    };
+    // Filters can have settings the editor doesn't show, such as who sees them. They stay as they are
+    let edit = |n: roxmltree::Node, it: &J, e: &mut Edits| -> bool {
+        let expr = s(it, "expr").trim();
+        let mut set = vec![("facetLabelExpr", label(it)), ("allowMultipleSelections", (it["multiple"] == true).to_string())];
+        if expr.is_empty() { set.push(("sourceRef", s(it, "field").into())); set.push(("defaultOptionExpr", s(it, "default").trim().into())) } else { set.push(("facetExpr", expr.into())) }
+        // A filter that now works the other way round, or lacks a part that needs a value, is written anew
+        if expr.is_empty() != n.txt("facetExpr").trim().is_empty() || set.iter().any(|(k, v)| n.child(k).is_none() && !v.is_empty() && v != "false") { return false }
+        let Some(name) = n.attributes().find(|a| a.name() == "name") else { return false };
+        if name.value() != s(it, "name").trim() { let x = name.range_value(); e.replace_range(x.start, x.end, esc_attr(s(it, "name").trim())) }
+        for (k, v) in set { if let Some(c) = n.child(k).filter(|c| c.all_text().trim() != v) { e.content(c, esc(&v)) } }
+        true
     };
     // Kept filters are changed in place; removed ones go; new ones follow the last
     for n in &old {
         let id = n.attr("uuid").unwrap_or_default();
         match items.iter().find(|it| s(it, "uuid") == id) {
-            Some(it) => e.replace(*n, new(it)),
+            Some(it) => if !edit(*n, it, &mut e) { e.replace(*n, new(it)) },
             None => {
                 // Also takes the line break before it
                 let r = n.range(); let start = xml[..r.start].trim_end_matches([' ', '\t']).trim_end_matches('\n').len();
@@ -548,6 +561,16 @@ mod tests {
         let z = update("recordType", &y, &json!({ "filters": [{ "uuid": keep, "name": "Just mine", "expr": "a!recordFilterList(name: \"Mine\", options: {})" }] })).unwrap();
         let o = crate::parse_object("recordType/t.xml", &z).unwrap();
         assert_eq!((o.data["filters"].as_array().unwrap().len(), o.data["filters"][0]["uuid"].as_str(), o.data["filters"][0]["name"].as_str()), (1, Some(keep.as_str()), Some("Just mine")));
+        // Settings of an imported filter that the editor doesn't show survive edits to it and to its neighbours
+        let kept = y.replacen("<a:visibilityExpr/>", "<a:visibilityExpr>true</a:visibilityExpr>", 1).replacen("<a:isExclusiveFacet>true<", "<a:isExclusiveFacet>false<", 1);
+        let mut fs = crate::parse_object("recordType/t.xml", &kept).unwrap().data["filters"].clone();
+        for f in fs.as_array_mut().unwrap() { f["labelExpr"] = f["label"].clone(); }
+        assert_eq!(update("recordType", &kept, &json!({ "filters": fs })).unwrap(), kept);
+        fs[0]["name"] = json!("Owned & \"by\""); fs[0]["default"] = json!("\"ana\""); fs[1]["name"] = json!("Other");
+        let z = update("recordType", &kept, &json!({ "filters": fs })).unwrap();
+        let o = crate::parse_object("recordType/t.xml", &z).unwrap();
+        assert!(z.contains("<a:visibilityExpr>true</a:visibilityExpr>") && z.contains("<a:isExclusiveFacet>false<"), "{z}");
+        assert_eq!((o.data["filters"][0]["name"].as_str(), o.data["filters"][0]["default"].as_str(), o.data["filters"][1]["name"].as_str()), (Some("Owned & \"by\""), Some("\"ana\""), Some("Other")));
         assert!(update("recordType", &x, &json!({ "fields": [f("f1", "id", false)] })).unwrap_err().to_string().contains("primary key"));
     }
 }

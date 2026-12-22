@@ -197,7 +197,11 @@ const USAGE: &str = "select coalesce(sum(files),0), coalesce(sum(files) filter(w
                 // Only screens opened on this portal: the account's other screens stay out of reach
                 let id = j["screen"].as_str().unwrap_or("");
                 let src: Option<serde_json::Value> = h.c.borrow_mut().query_opt("select source from pp_ui where id=$1 and username=$2", &[&id, &h.user.username])?.map(|r| r.get(0));
-                if !src.is_some_and(|s| s["kind"] == "portal" && s["portal"] == *stub) { return deny(404, "This page has expired. Reload it") }
+                let Some(src) = src else {
+                    // Submitted already: only the browser that sent it knows the screen and the key of its last press
+                    return match crate::ui::answered(h, &j)? { Some(a) => Ok(a), None => deny(404, "This page has expired. Reload it") }
+                };
+                if src["kind"] != "portal" || src["portal"] != *stub { return deny(404, "This page has expired. Reload it") }
                 h.portal_screen.replace(Some(id.to_string()));
                 crate::ui::event(h, &j)
             })?))

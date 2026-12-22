@@ -1162,14 +1162,39 @@ fn record_history(h: &PHost, env: &Env, rt: &crate::store::Obj, page: i64) -> Re
 
 /// Handles one click or change: runs its saves, then evaluates the screen again.
 const SENT: &str = "This form was already sent. Reload the page to send another";
+/// What a submitted screen answered, for a browser that lost the answer and sends the same press again.
+pub fn answered(h: &PHost, ev: &J) -> Result<Option<J>> {
+    if s(ev, "key").is_empty() { return Ok(None) }
+    Ok(h.c.borrow_mut().query_opt("select answer from pp_ui_done where screen=$1 and username=$2 and key=$3 and expires>now()", &[&s(ev, "screen"), &h.user.username, &s(ev, "key")])?.map(|r| r.get(0)))
+}
+/// The screen as its last change left it. Runs no saves and advances no timers.
+fn unchanged_screen(h: &PHost, src: &J, st: &J, revision: u64) -> Result<J> {
+    let mut ctx = Ctx::with_state(h, UiState::from_json(st));
+    ctx.page_width = src["pageWidth"].as_u64();
+    let scr = screen(h, &ctx, src)?;
+    let task_host = scr.task.as_ref().map(|t| proc::with_types(h, &t.types)).transpose()?;
+    let h = task_host.as_ref().unwrap_or(h);
+    ctx.host = h;
+    if scr.task.as_ref().is_some_and(|t| src["#taskVersion"] != t.version) { return crate::http::deny(409, "The process was upgraded. Reopen the task") }
+    let (_, ui) = show(h, &ctx, &scr)?;
+    let record = if src["kind"] == "record" { record_meta(h, &ctx, src, &scr.env)? } else { J::Null };
+    Ok(json!({ "ui": ui, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "revision": revision, "title": scr.title, "vars": vars(h, &ctx, src)?, "record": record }))
+}
 pub fn event(h: &PHost, ev: &J) -> Result<J> {
     let id = s(ev, "screen");
-    let r = h.c.borrow_mut().query_opt("select source,state,once,spent from pp_ui where id=$1 and username=$2 and expires > now() for update", &[&id, &h.user.username])?.context("This screen has expired. Reload the page")?;
+    // Names this change, so sending it again after a lost answer doesn't make it twice
+    let key = Some(s(ev, "key")).filter(|k| !k.is_empty());
+    if key.is_some_and(|k| k.len() > 64) { return crate::http::deny(400, "Invalid key") }
+    let r = h.c.borrow_mut().query_opt("select source,state,once,spent,last_key from pp_ui where id=$1 and username=$2 and expires > now() for update", &[&id, &h.user.username])?;
+    let Some(r) = r else { return answered(h, ev)?.context("This screen has expired. Reload the page") };
     let (mut src, mut st): (J, J) = (r.get(0), r.get(1));
     let (once, spent): (bool, bool) = (r.get(2), r.get(3));
     if src["kind"] == "portal" && h.portal_screen.borrow().as_deref() != Some(id) { return crate::http::deny(403, "Open the portal to use this form") }
     // The row lock orders writes; the revision also catches edits based on an older render.
     let revision = st["#revision"].as_u64().unwrap_or(0);
+    if key.is_some() && r.get::<_, Option<&str>>(4) == key { return unchanged_screen(h, &src, &st, revision) }
+    // The browser only asks whether this press arrived
+    if ev["replay"] == true { return Ok(json!({ "unseen": true })) }
     if ev.get("revision").map_or(Some(0), J::as_u64) != Some(revision) {
         return crate::http::deny(409, "This screen changed. Reload before continuing")
     }
@@ -1219,7 +1244,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         let changed = resize || state != st;
         if changed {
             state["#revision"] = json!(revision + 1);
-            h.c.borrow_mut().execute("update pp_ui set source=$2,state=$3 where id=$1", &[&id, &src, &state])?;
+            h.c.borrow_mut().execute("update pp_ui set source=$2,state=$3,last_key=$4 where id=$1", &[&id, &src, &state, &key])?;
         }
         let mut result = json!({"ui": ui, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "revision": revision + u64::from(changed), "record": record_meta(h, &ctx, &src, &scr.env)?});
         if let Some(trace) = ctx.finish_profile() { result["performance"] = trace }
@@ -1375,6 +1400,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
                 }
             }
             if let Some(task) = next { response["nextTask"] = json!(task) }
+            if key.is_some() { h.c.borrow_mut().execute("insert into pp_ui_done(screen,username,key,answer,expires) values ($1,$2,$3,$4,now()+interval '10 minutes')", &[&id, &h.user.username, &key, &response])?; }
             return Ok(response)
         }
     }
@@ -1386,7 +1412,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     let performance = ctx.finish_profile();
     let mut state = ctx.ui.borrow().to_json();
     state["#revision"] = json!(revision + 1);
-    h.c.borrow_mut().execute("update pp_ui set state=$2 where id=$1", &[&id, &state])?;
+    h.c.borrow_mut().execute("update pp_ui set state=$2,last_key=$3 where id=$1", &[&id, &state, &key])?;
     let record = if src["kind"] == "record" { record_meta(h, &ctx, &src, &scr.env)? } else { J::Null };
     let mut result = json!({ "ui": j, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "revision": revision + 1, "title": scr.title, "vars": vars(h, &ctx, &src)?, "record": record });
     if let Some(profile) = performance { result["performance"] = profile }

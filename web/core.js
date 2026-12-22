@@ -55,6 +55,9 @@ export async function api(method, path, body) {
   const t = await r.text();
   let j; try { j = JSON.parse(t); } catch { j = t; }
   if (r.status === 401 && path !== 'login' && session.user) {
+    // Work that isn't saved stays where it is, covered, until the same person signs in again. The request then goes out once more
+    if (locked && path === 'me') throw new ApiError('Sign in again', 401);
+    if (guard?.() || document.querySelector('.screen[data-touched]')) { if (await signInAgain()) return api(method, path, body); }
     idleWarning(); session.user = null; session.csrf = null;
     // A modal belongs to the previous session and would block the sign-in form.
     document.querySelectorAll('dialog[open]').forEach(d => d.close());
@@ -68,13 +71,53 @@ export async function api(method, path, body) {
   return j;
 }
 
+let locked = null;
+/** Covers the page after the session ends and asks the same person to sign in. False sends them to the sign-in page. */
+function signInAgain() {
+  return locked ??= (async () => {
+    idleWarning();
+    const o = await api('GET', 'login/options').catch(() => null), who = session.user?.username;
+    // Accepting a notice or choosing a password needs the whole page
+    if (!o || o.notice || !(o.passwords || o.providers.length)) return false;
+    return new Promise(done => {
+      const p = input('', { type: 'password', autocomplete: 'current-password', required: true }), code = input('', { autocomplete: 'one-time-code' });
+      const err = h('p', { class: 'error', role: 'alert' }), codeField = field('Authenticator or recovery code', code);
+      codeField.hidden = true;
+      const back = async () => {
+        const me = await api('GET', 'me').catch(() => null);
+        if (!me?.user && !me?.username) { err.textContent = 'You aren’t signed in yet.'; return; }
+        if ((me.user || me).username !== who) return finish(false);
+        Object.assign(session, me); finish(true);
+      };
+      const d = dialog('Sign in again', h('form', { onsubmit: act(async e => {
+        e.preventDefault(); err.textContent = '';
+        try {
+          const r = await api('POST', 'login', { username: who, password: p.value, ...(code.value && { code: code.value }) });
+          if (r.challenge) { codeField.hidden = false; code.focus(); return; }
+          if (r.user.must_change) return finish(false);
+          Object.assign(session, { user: r.user, csrf: r.csrf }); finish(true);
+        } catch (x) { err.textContent = x.message; p.select(); }
+      }) }, h('p', {}, 'Your session ended. What you were doing is still here.'),
+        o.passwords && [field('Password for ' + who, p), codeField], err,
+        o.passwords && h('button', { class: 'btn primary' }, 'Sign in'),
+        o.providers.length > 0 && [h('p', {}, h('a', { href: '/suite/', target: '_blank', rel: 'noopener' }, 'Sign in in a new tab'), ', then come back here.'), btn('I’ve signed in', back)]), [['Leave without saving', () => {}]], 'locked');
+      // Escape or a stray click must not throw the work away
+      d.el.addEventListener('cancel', e => e.preventDefault()); d.el.querySelector('header .icon-btn').remove();
+      const finish = ok => { d.el.removeEventListener('close', left); d.close(); done(ok); };
+      const left = () => done(false);
+      d.el.addEventListener('close', left);
+    });
+  })().finally(() => { locked = null; });
+}
 export function toast(m, bad) {
   let t = $('#toasts') || document.body.appendChild(h('div', { id: 'toasts', role: 'status' }));
   const e = h('div', { class: 'toast' + (bad ? ' bad' : '') }, m);
   t.append(e); setTimeout(() => e.remove(), bad ? 9000 : 3500);
 }
 /** Runs an action from a button, showing any problem. */
-export const act = f => async ev => { const b = ev?.currentTarget; if (b?.tagName === 'BUTTON') b.disabled = true; try { return await f(ev); } catch (e) { toast(e.message, true); } finally { if (b?.tagName === 'BUTTON') b.disabled = false; } };
+export const act = f => async ev => { const b = ev?.currentTarget; if (b?.tagName === 'BUTTON') b.disabled = true; try { return await f(ev); } catch (e) { if (!(e instanceof Left)) toast(e.message, true); } finally { if (b?.tagName === 'BUTTON') b.disabled = false; } };
+/** Thrown by a page that finished loading after the person went to another one. Nothing is shown for it. */
+export class Left extends Error {}
 
 export function dialog(title, body, buttons = [], cls = '') {
   // In a site, dialogs take its branding; in Designer, its denser look
@@ -318,12 +361,17 @@ export function brand(s = {}) {
 
 // Routing
 export function go(path, replace) { if (!canLeave()) return; history[replace ? 'replaceState' : 'pushState']({}, '', path); route(); }
+let shown = location.href;
 let guard = null;
 /** `f` returns true while there are unsaved changes. */
 export const setGuard = f => { guard = f; };
 const canLeave = () => !guard?.() || confirm('You have changes that aren’t saved. Leave anyway?');
 export const link = (path, ...kids) => h('a', { href: path, onclick: e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); go(path); } }, kids);
-addEventListener('popstate', () => { guard = null; route(); });
+addEventListener('popstate', () => {
+  // The browser has already changed the address: staying puts it back
+  if (!canLeave()) { history.pushState({}, '', shown); return; }
+  guard = null; route();
+});
 addEventListener('beforeunload', e => { if (guard?.()) e.preventDefault(); });
 
 export function mount(el, title, brand = 'Papillon') {
@@ -447,10 +495,14 @@ async function signIn() {
 /** The parts of this page's address after /suite. The browser sample has a folder in front of it. */
 export const where = () => location.pathname.replace(/^.*?\/suite(?=\/|$)/, '').split('/').filter(Boolean).map(decodeURIComponent);
 let routing = 0, leaving = false;
+/** Tells a page being loaded whether the person has already gone to another one. Call it before the first await. */
+export const visit = () => { const mine = routing; return () => { if (mine !== routing) throw new Left('This page was left'); }; };
 addEventListener('pagehide', () => { leaving = true; });
 addEventListener('pageshow', () => { leaving = false; });
 export async function route() {
-  guard = null;
+  guard = null; shown = location.href;
+  // A dialog belongs to the page that opened it
+  document.querySelectorAll('dialog[open]').forEach(d => d.close());
   const mine = ++routing;
   if (!session.user && sessionStorage.getItem('papillonSignedOut')) history.replaceState({}, '', '/suite/signed-out');
   sessionStorage.removeItem('papillonSignedOut');
@@ -475,7 +527,7 @@ export async function route() {
     return await (await import('./run.js')).open(seg);
   } catch (e) {
     // A page left before it finished loading: its error belongs to no one
-    if (mine !== routing || leaving) return;
+    if (mine !== routing || leaving || e instanceof Left) return;
     if (e.code !== 401) { console.error(e); shell('', h('div', { class: 'oops' }, h('h1', {}, 'This page can’t be shown'), h('p', {}, e.message), btn('Go to Home', () => go('/suite/'))), 'Problem'); } }
 }
 // The system's marking, such as CUI, in a bar at the top and bottom of every page. Portals are public and don't show it

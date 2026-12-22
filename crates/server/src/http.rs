@@ -115,6 +115,8 @@ pub fn tx<T>(app: &App, u: &User, f: impl FnOnce(&PHost) -> Result<T>) -> Result
 fn route(app: &'static App, r: &Req) -> Result<Resp> {
     let seg: Vec<&str> = r.path.split('/').filter(|s| !s.is_empty()).collect();
     let get = r.method == Method::GET || r.method == Method::HEAD;
+    // PostgreSQL can't hold this character, and no name or ID here has it
+    if r.path.contains('\0') || unescape(&r.query, true).contains('\0') { return deny(400, "This address isn't valid") }
     match seg.as_slice() {
         #[cfg(not(target_arch = "wasm32"))]
         [] if get && std::env::var_os("PAPILLON_DEMO_IMAGES").is_some() =>

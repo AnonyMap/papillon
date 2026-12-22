@@ -43,10 +43,13 @@ export async function modeler(st, body) {
   // Lanes are bands from the top; a step is in the lane its centre is over, as in Appian
   const laneAt = y => { if (!m.lanes.length) return null; let top = 0; for (let i = 0; i < m.lanes.length; i++) { top += Math.max(40, +m.lanes[i].size || 200); if (y < top) return i; } return m.lanes.length - 1; };
   const laneOf = n => n.lane != null && m.lanes[n.lane] ? m.lanes[n.lane] : null;
+  // Which draft and which published version these edits began from
+  let draftAt = draft?.at ?? null, base = draft?.base ?? st.o.version;
   async function saveDraft() {
     if (!st.dirty) return toast('There are no changes to keep as a draft');
-    await api('PUT', `studio/objects/${enc(st.o.uuid)}/draft`, collectModel());
-    st.o.draft = true; st.drafted = true; st.status(); toast(`Draft saved. Processes still start from version ${st.o.version}`); draftNote({ by: 'you', at: new Date().toISOString(), base: st.o.version });
+    const r = await api('PUT', `studio/objects/${enc(st.o.uuid)}/draft`, { ...collectModel(), base, draft: draftAt });
+    draftAt = r.at;
+    st.o.draft = true; st.drafted = true; st.status(); toast(`Draft saved. Processes still start from version ${st.o.version}`); draftNote({ by: 'you', at: r.at, base });
   }
   function discardDraft() {
     dialog('Discard the draft?', h('p', {}, `The model goes back to version ${st.o.version}, the one processes start from.`), [['Cancel', () => {}], ['Discard', async () => { await api('DELETE', `studio/objects/${enc(st.o.uuid)}/draft`); toast('Draft discarded'); st.again(); }, 'danger']]);
@@ -75,8 +78,8 @@ export async function modeler(st, body) {
   st.collect = () => {
     const submitted = new Map();
     for (const n of m.nodes) n.rules.forEach((r, i) => submitted.set(r.key, i));
-    st.published = () => { published = submitted; mapped = true; };
-    return collectModel();
+    st.published = () => { published = submitted; mapped = true; draftAt = null; base = st.o.version; };
+    return { ...collectModel(), draft: draftAt };
   };
   st.failed = () => validate().catch(() => {});
   const past = undoStack(() => JSON.stringify(m), s => { for (const k of Object.keys(m)) delete m[k]; Object.assign(m, JSON.parse(s)); sel = new Set([...sel].filter(node)); flow = null; st.touch(); draw(); panel(); if (issues) validate(true).catch(() => {}); }, () => st.historyChanged()); st.useHistory(past);

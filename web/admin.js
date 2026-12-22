@@ -1,10 +1,11 @@
 import { term, setTerminology } from './terms.js';
 // Admin console, for whoever runs the servers.
-import { go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
+import { visit, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, table, field, input, select, dialog, ago, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
 const enc = encodeURIComponent, PAGES = { overview: 'Overview', get health() { return term('healthcheck'); }, branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
-  const body = await f(x);
+  const here = visit(), body = await f(x);
+  here();
   shell('admin', h('div', { class: 'side-layout' }, h('nav', { class: 'side-nav', 'aria-label': 'Admin console' }, Object.entries(PAGES).map(([k, l]) => { const a = link('/suite/admin/' + k, l); if (k === p) a.setAttribute('aria-current', 'page'); return a; })), h('div', {}, body)), PAGES[p]);
   if (p === 'logs') { const e = document.querySelector('.log'); e.scrollTop = e.scrollHeight; }
 }

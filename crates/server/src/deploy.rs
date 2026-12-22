@@ -255,7 +255,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
         }
     }
     if go {
-        if let Err(e) = tables(app, c, &p, &mut log, user) { let _ = c.batch_execute("rollback"); return Err(e) }
+        if let Err(e) = tables(c, &p, &mut log, &mut warnings, user) { let _ = c.batch_execute("rollback"); return Err(e) }
         if let Err(e) = store::audit(&mut **c, user, "import", "", &format!("{ok} imported, {skipped} skipped, {} failed", total - ok - skipped)) {
             c.batch_execute("rollback")?;
             return Err(e)
@@ -359,7 +359,7 @@ fn import_one(app: &App, c: &mut Conn, o: &Object, ic: &icf::Icf, p: &Package, u
     Ok(notes)
 }
 /// Creates tables for imported record types and data stores, so apps can run straight away.
-fn tables(_app: &App, c: &mut Conn, p: &Package, log: &mut Vec<String>, user: &str) -> Result<()> {
+fn tables(c: &mut Conn, p: &Package, log: &mut Vec<String>, warnings: &mut Vec<J>, user: &str) -> Result<()> {
     let reg = Store::default().fresh(c)?;
     let mut ts: BTreeMap<String, Table> = BTreeMap::new();
     for o in &p.objects {
@@ -369,7 +369,7 @@ fn tables(_app: &App, c: &mut Conn, p: &Package, log: &mut Vec<String>, user: &s
     }
     for t in ts.values() {
         c.batch_execute("savepoint t")?;
-        match t.ensure(&mut **c) { Ok(d) => { c.batch_execute("release savepoint t")?; log.extend(d.into_iter().map(|d| format!("DATABASE {d}"))) } Err(e) => { c.batch_execute("rollback to savepoint t")?; log.push(format!("WARNING  table {}: {e}", t.name)) } }
+        match t.ensure(&mut **c) { Ok(d) => { c.batch_execute("release savepoint t")?; log.extend(d.into_iter().map(|d| format!("DATABASE {d}"))) } Err(e) => { c.batch_execute("rollback to savepoint t")?; warnings.push(json!({ "warningMessage": format!("Its database table wasn't changed to match: {e}"), "objectName": t.name, "objectUuid": J::Null })) } }
     }
     // Custom record fields are worked out for the records already there, once the import is committed
     for o in p.objects.iter().filter(|o| o.kind == "recordType" && o.data["fields"].as_array().is_some_and(|f| f.iter().any(|f| f["custom"] == true))) {
@@ -390,12 +390,15 @@ fn export_object(c: &mut Conn, reg: &Registry, o: &store::Obj, visible: &impl Fn
     if o.kind == "application" {
         let m: Vec<(String, String)> = c.query("select uuid from pp_member where app=$1 order by uuid", &[u])?.iter()
             .filter_map(|r| reg.get(r.get(0))).filter(visible)
-            .map(|o| (if o.xml.contains("taskReportHaul") { "taskReport".into() } else { o.kind.clone() }, o.uuid.clone())).collect();
+            .map(member).collect();
         let had: BTreeSet<&str> = o.data["objects"].as_array().into_iter().flatten().filter_map(|v| v["uuid"].as_str()).collect();
         if m.len() != had.len() || m.iter().any(|(_, u)| !had.contains(u.as_str())) { x.xml = papillon_package::new::set_members(&x, &m)? }
     }
     Ok(x)
 }
+
+/// An application's member as its XML lists it.
+pub(crate) fn member(o: store::Obj) -> (String, String) { (if o.xml.contains("taskReportHaul") { "taskReport".into() } else { o.kind.clone() }, o.uuid.clone()) }
 
 /// Compare exported definitions, including content, without running import or SQL.
 pub fn compare(app: &App, bytes: &[u8]) -> Result<J> {

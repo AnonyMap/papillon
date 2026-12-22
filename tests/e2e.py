@@ -455,7 +455,7 @@ def exercise_model_functions(adm, dee, sql, sql_one):
     c, r = adm("PUT",path,dict(version=source["version"],lists=dict(fields=source["data"]["fields"]+custom)))
     assert c == 200, r
     check("saved calculation", until(lambda: sql_one("select cf_twice from appdata.bfr_boxes where id=1") == "8"))
-    check("saved for every row, over several batches", until(lambda: sql_one("select count(*) from appdata.bfr_boxes where cf_twice=units*2") == 1301))
+    check("saved for every row, over several batches", until(lambda: sql_one("select count(*) from appdata.bfr_boxes where cf_twice=units*2") == "1301", 60), (sql_one("select count(*) from appdata.bfr_boxes where cf_twice=units*2"), sql_one("select string_agg(kind||' '||coalesce(error,''),'; ') from pp_job where kind='recalc'")))
     assert sql("delete from appdata.bfr_boxes where id>1")
     eq("nested saved calculation",sql_one("select cf_savedlabel from appdata.bfr_boxes"),"Box 6")
     assert sql("update appdata.bfr_boxes set units=5")
@@ -865,7 +865,11 @@ def exercise_grid_downloads(adm, ben, sql_one):
     path=check_grid(ben,screen)
     eq("task advertises downloads",screen.r["gridDownloads"],True)
     check("screen ownership enforced",adm("GET",path)[0]>=400)
-    assert screen.send("Done")[0]==200
+    # The answer to a submit can get lost on the way: sending the same press again gives it, and submits nothing twice
+    press=dict(screen=screen.r["screen"],revision=screen.r["revision"],id=find(screen.ui,labelled("Done"))["#id"],value=None,key="lost-submit")
+    first=ben("POST","/suite/api/event",press)
+    eq("a submit whose answer was lost is answered again",(first[0],first[1].get("done"),ben("POST","/suite/api/event",press)),(200,True,first))
+    check("to the same person and press only",adm("POST","/suite/api/event",press)[0]>=400 and ben("POST","/suite/api/event",{**press,"key":"another"})[0]>=400)
     check("closed task refuses download",ben("GET",path)[0]>=400)
 
 def exercise_archive_pages(adm, viewer, sql):
@@ -1864,7 +1868,7 @@ def odd_requests(admin):
                 c, b, _ = admin.raw(m, path + (query if m == "GET" and missing != "nope" else ""), body)
                 if c >= 500: broken.append((c, m, path, body, b[:200])); break
             if None not in p and m != "GET": break
-    check(f"{len(calls)} routes refuse odd requests without a server error", not broken, broken)
+    check(f"{len(calls)} routes refuse odd requests without a server error", not broken, sorted({x[1:3] for x in broken}))
 
 def main():
     section("Setting up a cluster")
@@ -3706,6 +3710,28 @@ def main():
     o = adm("GET", f"{S}objects/{rv}")[1]
     check("publishing it makes a version and clears the draft", o["version"] == v0 + 1 and "draft" not in o and adm("GET", f"{S}objects/{rv}/draft")[0] == 404, o.get("draft"))
 
+    # Two people, one model: neither loses work to the other
+    def named(n): m = json.loads(json.dumps(dm)); m["nodes"][1]["name"] = n; return m
+    c, r1 = adm("PUT", f"{S}objects/{rv}/draft", {"model": named("Mine"), "base": v0, "draft": None}); eq("a draft remembers the version it began from", (c, r1.get("base")), (200, v0))
+    c, r = adm("PUT", f"{S}objects/{rv}/draft", {"model": named("Theirs"), "base": v0 + 1, "draft": None}); check("saving over a draft you haven't seen is refused", c == 409 and "another draft" in r["error"], (c, r))
+    c, r2 = adm("PUT", f"{S}objects/{rv}/draft", {"model": named("Mine again"), "base": v0, "draft": r1["at"]}); eq("saving your own again works", c, 200)
+    c, r = adm("PUT", f"{S}objects/{rv}", {"version": v0 + 1, "model": named("Published"), "draft": None}); assert c == 200, r
+    eq("publishing without having seen the draft keeps it", adm("GET", f"{S}objects/{rv}/draft")[1]["model"]["nodes"][1]["name"], "Mine again")
+    c, r = adm("PUT", f"{S}objects/{rv}", {"version": v0 + 2, "model": dm, "draft": r2["at"]}); assert c == 200, r
+    eq("publishing the draft clears it", adm("GET", f"{S}objects/{rv}/draft")[0], 404)
+
+    section("Members of applications")
+    kit = adm("POST", S + "objects", {"kind": "application", "name": "Member Kit"})[1]["uuid"]
+    parts = [adm("POST", S + "objects", {"kind": "rule", "name": n})[1]["uuid"] for n in ("MK_one", "MK_two")]
+    def in_kit(): return sorted(o["uuid"] for o in adm("GET", f"{S}objects?app={kit}")[1] if o["uuid"] in parts)
+    for p in parts: assert adm("POST", f"{S}apps/{kit}/members", {"uuid": p})[0] == 200
+    eq("deleting an application", adm("DELETE", f"{S}objects/{kit}?force=1")[0], 200)
+    eq("and restoring it brings back what Designer added", (adm("POST", f"{S}deleted/{kit}", {})[0], in_kit()), (200, sorted(parts)))
+    eq("removing an object its definition lists", adm("POST", f"{S}apps/{kit}/members", {"uuid": parts[0], "remove": True})[0], 200)
+    o = adm("GET", f"{S}objects/{kit}")[1]; c, r = adm("PUT", f"{S}objects/{kit}", {"version": o["version"], "change": {"description": "Changed"}})
+    eq("lasts past the next save", (c, in_kit()), (200, [parts[1]]))
+    for p in [kit, *parts]: adm("DELETE", f"{S}objects/{p}?force=1")
+
     section("Plug-in stand-ins")
     def rule(name, expr, params):
         c, r = adm("POST", S + "objects", {"kind": "rule", "name": name, "app": app}); assert c == 200, r
@@ -4719,6 +4745,17 @@ def main():
     moved = adm.upload("move.txt", b"move me")
     def service20(who, expr):
         return Screen(who, kind="preview", expression=f'a!buttonWidget(label:"Apply",saveInto:{expr})').send("Apply")[0]
+    section("Changes whose answer was lost")
+    lost = Screen(adm, kind="preview", expression='a!localVariables(local!n:0,{a!textField(label:"Count",value:local!n,readOnly:true()),a!buttonWidget(label:"Add",saveInto:a!save(local!n,local!n+1))})')
+    press = {"screen": lost.r["screen"], "revision": 0, "id": find(lost.ui, labelled("Add"))["#id"], "value": None}
+    count = lambda r: find(r["ui"], labelled("Count"))["value"]
+    eq("a press the server never got isn't made by asking about it", adm("POST", "/suite/api/event", {**press, "key": "k1", "replay": True}), (200, {"unseen": True}))
+    c, one = adm("POST", "/suite/api/event", {**press, "key": "k1"}); eq("the first press counts", (c, count(one), one["revision"]), (200, "1", 1))
+    c, again = adm("POST", "/suite/api/event", {**press, "key": "k1"}); eq("sent again, it counts once and shows the screen as it is", (c, count(again), again["revision"]), (200, "1", 1))
+    eq("asking about it says the same", adm("POST", "/suite/api/event", {**press, "key": "k1", "replay": True})[1]["revision"], 1)
+    eq("another press based on the old screen is refused", adm("POST", "/suite/api/event", {**press, "key": "k2"})[0], 409)
+    c, two = adm("POST", "/suite/api/event", {**press, "key": "k2", "revision": 1}); eq("and one based on the new screen counts", (c, count(two)), (200, "2"))
+    eq("a key has a limit", adm("POST", "/suite/api/event", {**press, "key": "k" * 65, "revision": 2})[0], 400)
     def expression20(who, expr):
         return who("POST", S+"test", {"expression":expr})[1]["value"]
     eq("user exists ignoring case",expression20(adm,'a!doesUserExist(username:"BEN")'),True)
@@ -4769,7 +4806,7 @@ def main():
     for call in ('a!createUser(username:"sneak",firstName:"S",lastName:"N",email:"s@example.com")', 'a!deactivateUser(user:touser("ben"))', 'a!updateUserType(user:touser("dee"),newUserType:2)', f'a!removeGroupMembers(group:togroup("{groups["EQ Users"]}"),members:touser("ana"))', 'a!createGroup(name:"Sneaks")'):
         check(call.split("(")[0] + " is for processes an administrator saved, not screens", service20(adm, call) != 200)
     eq("and nothing changed", (sql_one("select count(*) from pp_user where username='sneak'"), sql_one("select active from pp_user where username='ben'"), sql_one("select role from pp_user where username='dee'")), ("0", "t", "designer"))
-    eq("names of earlier versions run as the current one", adm("POST", "/suite/api/studio/test", {"expression": 'isusermemberofgroup_21r2("ana", null) & "/" & a!isNullOrEmpty_24r1("")'})[1].get("value"), "false/true")
+    eq("names of earlier versions run as the current one", adm("POST", "/suite/api/studio/test", {"expression": 'isusermemberofgroup_21r2("ana", null) & "/" & a!isNullOrEmpty_24r1("")'})[1].get("value"), "No/Yes")
     eq("create a top folder",service20(adm,'a!createKnowledgeCenter(name:"A22 files")'),200)
     check("the top folder is there",sql_one("select count(*) from pp_folder where name='A22 files' and parent is null") == "1")
     wait22 = model("A22 Waiting",[("answer","Text")],[step(0,"core.0","Start",[1]),
@@ -5873,7 +5910,7 @@ def main():
     c, r = adm("PUT", S + "objects/" + rt, {"version": o["version"], "lists": {"rowSecurity": rules}}); check("an administrator sets rules", c == 200, r)
     check("they're kept with the record type", "<?papillon-row-security" in adm.raw("GET", f"{S}objects/{rt}/xml")[1].decode())
     roles_were = adm("GET", S + "objects/" + rt)[1]["data"]["roles"]
-    c, r = adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "roles": {"record_type_administrator": {"users": ["admin"]}, "record_type_viewer": {"users": ["dee"]}}}); assert c == 200, r
+    c, r = adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "roles": {"record_type_administrator": {"users": ["admin"], "groups": []}, "record_type_viewer": {"users": ["dee"]}}}); assert c == 200, r
     c, r = dee("POST", f"{S}objects/{rt}/duplicate", {"name": "EQ Copy"})
     check("a designer who can only see it can't copy it to take the rules off", c == 403 and "only its administrators can duplicate it" in json.dumps(r), (c, r))
     c, r = adm("PUT", S + "objects/" + rt, {"version": adm("GET", S + "objects/" + rt)[1]["version"], "roles": roles_were}); assert c == 200, r

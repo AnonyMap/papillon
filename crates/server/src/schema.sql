@@ -119,6 +119,10 @@ create table if not exists pp_ui (id text primary key, username text not null, s
 -- A portal form behind a solved hCaptcha check submits once: once marks it, spent records the submit
 alter table pp_ui add column if not exists once boolean not null default false;
 alter table pp_ui add column if not exists spent boolean not null default false;
+-- The last change a screen made. A browser that lost the answer sends the change again, and it isn't made twice
+alter table pp_ui add column if not exists last_key text;
+-- Submitted screens are gone, so what they answered is kept for a while
+create table if not exists pp_ui_done (screen text primary key, username text not null, key text not null, answer jsonb not null, expires timestamptz not null);
 
 create table if not exists pp_deployment (id text primary key, kind text not null, name text not null, status text not null, summary jsonb not null default '{}', log text not null default '', artifact bytea, icf text, by text not null, at timestamptz not null default now(), ended_at timestamptz);
 create table if not exists pp_node (name text primary key, address text not null, roles text not null, version text not null, started_at timestamptz not null, seen_at timestamptz not null);

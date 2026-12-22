@@ -180,8 +180,11 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if o.data["system"] == true { bail!("Built-in groups can't be deleted") }
             let used = dependents(h, &o);
             if !used.is_empty() && r.q("force").is_none() { return deny(409, format!("{} is used by {}. Delete it anyway?", o.name, used.iter().take(5).map(|x| x.name.clone()).collect::<Vec<_>>().join(", "))) }
+            // The deleted version lists its members as they were, so restoring it brings them all back
+            let listed = if o.kind == "application" { list_members(h, &o, None)? } else { None };
             let mut c = h.c.borrow_mut();
             c.execute("select pg_advisory_xact_lock(7271002)", &[])?;
+            if let Some(x) = listed { store::save(&mut **c, &x, &u.username, None)?; }
             if o.kind == "document" && c.query_opt("select locked_by is not null from pp_document where id=$1 for update", &[id])?.is_some_and(|r| r.get::<_,bool>(0)) {
                 return deny(409, "Unlock this document before deleting it")
             }
@@ -419,8 +422,18 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if !j["model"].is_object() { bail!("Send the model") }
             // The same checks as publishing, so a draft can always be published later
             edited(h, &o, &json!({ "model": j["model"] }))?;
-            h.c.borrow_mut().execute("insert into pp_draft (uuid, model, base, by_user) values ($1, $2, $3, $4) on conflict (uuid) do update set model=$2, base=$3, by_user=$4, at=now()", &[&o.uuid, &j["model"], &o.version, &h.user.username])?;
-            js(json!({ "saved": true }))
+            let mut c = h.c.borrow_mut();
+            c.execute("select pg_advisory_xact_lock(7271002)", &[])?;
+            // `draft` is when the draft being edited was saved, or null when the editing began from the published model
+            if j.get("draft").is_some() {
+                if let Some(r) = c.query_opt("select by_user, at from pp_draft where uuid=$1", &[&o.uuid])? {
+                    if !same_draft(&j["draft"], r.get(1)) { return deny(409, format!("{} saved another draft of this model meanwhile. Copy your edits, then reload to see it", r.get::<_, String>(0))) }
+                }
+            }
+            // The version these edits began from, so a newer one published meanwhile is pointed out before this replaces it
+            let base = j["base"].as_i64().and_then(|v| i32::try_from(v).ok()).filter(|v| (1..=o.version).contains(v)).unwrap_or(o.version);
+            let r = c.query_one("insert into pp_draft (uuid, model, base, by_user) values ($1, $2, $3, $4) on conflict (uuid) do update set model=$2, base=$3, by_user=$4, at=clock_timestamp() returning at", &[&o.uuid, &j["model"], &base, &h.user.username])?;
+            js(json!({ "saved": true, "at": r.get::<_, chrono::DateTime<chrono::Utc>>(0), "base": base }))
         }) }
         ("DELETE", ["objects", id, "draft"]) => tx(app, u, |h| { let o = need(h, id, Level::Editor)?; h.c.borrow_mut().execute("delete from pp_draft where uuid=$1", &[&o.uuid])?; js(json!({ "deleted": true })) }),
         ("GET", ["objects", id, "xml"]) => tx(app, u, |h| { let o = need(h, id, Level::Viewer)?; Ok(Resp::text(o.xml.clone())) }),
@@ -490,7 +503,11 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["export", id]) => tx(app, u, |h| { let o = need(h, id, Level::Viewer)?; let e = export(h, std::slice::from_ref(&o.uuid))?; Ok(Resp::bytes("application/zip", e.zip).file(&format!("{}.zip", o.name))) }),
         ("POST", ["apps", a, "members"]) => { let j = r.json()?; tx(app, u, |h| { need(h, a, Level::Editor)?; let m = j["uuid"].as_str().unwrap_or(""); let mo = need(h, m, Level::Viewer)?;
             // Rights on a data type come from the applications it's in, so adding one to yours needs them already
-            if mo.kind == "datatype" && j["remove"] != true && level_of(h, &mo) < Level::Editor { return deny(403, "You need editor rights on a data type to add it to an application") } if j["remove"] == true { h.c.borrow_mut().execute("delete from pp_member where app=$1 and uuid=$2", &[a, &m])?; } else { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[a, &m])?; } Ok(()) })?; js(json!({ "ok": true })) }
+            if mo.kind == "datatype" && j["remove"] != true && level_of(h, &mo) < Level::Editor { return deny(403, "You need editor rights on a data type to add it to an application") } if j["remove"] == true {
+                // Its definition may list the object too, and would add it back on the next save
+                let ao = need(h, a, Level::Editor)?;
+                if ao.data["objects"].as_array().is_some_and(|l| l.iter().any(|x| x["uuid"] == m)) { if let Some(x) = list_members(h, &ao, Some(m))? { store::save(&mut **h.c.borrow_mut(), &x, &u.username, None)?; } }
+                h.c.borrow_mut().execute("delete from pp_member where app=$1 and uuid=$2", &[a, &m])?; } else { h.c.borrow_mut().execute("insert into pp_member values ($1,$2) on conflict do nothing", &[a, &m])?; } Ok(()) })?; js(json!({ "ok": true })) }
         _ => crate::design::route(app, r, u, seg),
     }
 }
@@ -832,6 +849,16 @@ fn sync_document(h: &PHost, id: &str, name: &str, folder: Option<&str>) -> Resul
     h.c.borrow_mut().execute("update pp_document set name=$2, folder=$3 where id=$1 and portal_screen is null and (name<>$2 or folder is distinct from $3)", &[&id, &name, &folder])?;
     Ok(())
 }
+fn same_draft(sent: &J, at: chrono::DateTime<chrono::Utc>) -> bool { sent.as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).is_some_and(|t| t == at) }
+/// An application whose definition lists its members as they are now, without `leaving`. None when it already does or lists none.
+fn list_members(h: &PHost, app: &Obj, leaving: Option<&str>) -> Result<Option<papillon_package::Object>> {
+    let m: Vec<(String, String)> = h.c.borrow_mut().query("select uuid from pp_member where app=$1 order by uuid", &[&app.uuid])?.iter()
+        .filter(|r| leaving != Some(r.get(0))).filter_map(|r| h.reg.get(r.get(0))).map(deploy::member).collect();
+    let had: std::collections::HashSet<&str> = app.data["objects"].as_array().into_iter().flatten().filter_map(|v| v["uuid"].as_str()).collect();
+    if m.len() == had.len() && m.iter().all(|(_, u)| had.contains(u.as_str())) { return Ok(None) }
+    let xml = papillon_package::new::set_members(&app.object(), &m)?;
+    Ok(Some(papillon_package::parse_object(&app.path, &xml)?))
+}
 fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
     let o = need(h, id, Level::Editor)?;
     if o.xml.is_empty() { bail!("Built-in groups are managed in the admin console") }
@@ -881,8 +908,12 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
             store::set_override(&mut **h.c.borrow_mut(), h.app.cfg.get("secret.key"), id, "captchaSecret", if enabled { secret } else { None })?;
         }
     }
-    // Publishing a process model replaces its draft
-    if obj.kind == "processModel" && j["model"].is_object() { h.c.borrow_mut().execute("delete from pp_draft where uuid=$1", &[&obj.uuid])?; }
+    // Publishing a process model replaces the draft it was made from. One somebody else saved meanwhile stays
+    if obj.kind == "processModel" && j["model"].is_object() {
+        let mut c = h.c.borrow_mut();
+        let at = c.query_opt("select at from pp_draft where uuid=$1", &[&obj.uuid])?.map(|r| r.get(0));
+        if at.is_some_and(|at| j.get("draft").is_none() || same_draft(&j["draft"], at)) { c.execute("delete from pp_draft where uuid=$1", &[&obj.uuid])?; }
+    }
     if o.kind == "connectedSystem" {
         let key = h.app.cfg.get("secret.key");
         let mut c = h.c.borrow_mut();
