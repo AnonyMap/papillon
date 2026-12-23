@@ -106,7 +106,7 @@ def contend(a, b, actions):
         assert code in (200,400,403,409,503) and not re.search(r"database error|db error|deadlock detected|SQLSTATE",str(body),re.I), (code,body)
     return [code for code, _ in replies]
 
-def exercise_form_changes(adm, ben, app, model, started, step, sql_one):
+def exercise_form_changes(adm, ben, app, model, started, step, sql, sql_one):
     section("Inheriting process priority")
     form = dict(expression='a!formLayout(label:pp!priority & "/" & tp!priority,buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',inputs=[])
     uid = model("Priority choices",[],[step(0,"core.0","Start",[1,2]),
@@ -170,6 +170,23 @@ def exercise_form_changes(adm, ben, app, model, started, step, sql_one):
     eq("removed edits discarded",sql_one(f"select length(description) from pp_document where id='{note}'"),"0")
     eq("edited metadata and original extension",stored(),"Checked|txt|For review")
     eq("submission retires editing rights",edit(form,"Proof",doc,"EDIT_NAME","wrong"),400)
+
+    # A button that files the uploads without submitting takes the edits with it, and the form can still be submitted
+    folder = "papillon-edited-upload"
+    assert sql(f"insert into pp_folder(id,name,created_by) values ('{folder}','Edited uploads','admin') on conflict do nothing")
+    for last in ("Submit","Leave"):
+        form = Screen(adm,kind="preview",expression=f"""a!localVariables(local!doc:null,{{
+            a!fileUploadField(label:"Proof",target:tofolder("{folder}"),value:local!doc,saveInto:local!doc,documentActions:{{"EDIT_NAME","EDIT_DESCRIPTION"}}),
+            a!buttonWidget(label:"Keep",saveInto:a!submitUploadedFiles()),
+            a!buttonWidget(label:"Leave",submit:true,validate:false),
+            a!buttonWidget(label:"Submit",submit:true)}})""")
+        doc = upload("Proof","kept.txt")
+        eq("attach",form.send("Proof",[doc])[0],200)
+        eq("rename before keeping",edit(form,"Proof",doc,"EDIT_NAME","Kept "+last),200)
+        eq("keep without submitting",form.send("Keep")[0],200)
+        eq("the new name is filed",sql_one(f"select name,folder from pp_document where id='{doc}'"),f"Kept {last}|{folder}")
+        eq(last+" still works afterwards",form.send(last)[0],200)
+    assert sql(f"delete from pp_document where folder='{folder}'; delete from pp_folder where id='{folder}'")
 
     section("Record action completion belongs to one screen")
     api = "/suite/api/studio/objects"
@@ -2564,6 +2581,14 @@ def exercise_procedure_types(adm, sql):
     check("missing input named","at_time" in schedule(key,options)["error"])
     check("duplicate input named","token" in schedule(key,key,slots,options)["error"])
     check("extra input named","unknown" in schedule(key,slots,options,("unknown","1"))["error"])
+    # A composite holding a type Papillon can't read itself goes through JSON, as it always did
+    assert sql("""create type appdata.rt_mood as enum ('calm','busy'); create type appdata.rt_shift as (name text, mood appdata.rt_mood);
+        create function appdata.shift_list() returns appdata.rt_shift[] language sql stable as $$ select array[('night','calm')::appdata.rt_shift] $$;
+        create function appdata.shift_rows() returns table(n int, shift appdata.rt_shift) language sql stable as $$ select 1, ('day','busy')::appdata.rt_shift $$;""")
+    def shifts(name): return adm("POST","/suite/api/studio/test",{"expression":f'a!executeStoredProcedureForQuery(dataSource:"appdata",procedureName:"{name}")'})[1]["value"]
+    r = shifts("shift_list"); check("a list of composites with an enum", r["success"] and "calm" in json.dumps(r["results"]), r)
+    r = shifts("shift_rows"); eq("a column of them", (r["success"],r.get("results")), (True,[[dict(n=1,shift=dict(name="day",mood="busy"))]]))
+    assert sql("drop function appdata.shift_list, appdata.shift_rows; drop type appdata.rt_shift; drop type appdata.rt_mood")
     assert sql("drop procedure appdata.round_trip; drop function appdata.schedule_rows, appdata.pick_list(bigint[]), appdata.pick_list(text[])")
     assert sql('drop type appdata."Trip Stop"')
 
@@ -2650,7 +2675,7 @@ def main():
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
     b.set.update({"ai.provider": "openai", "ai.url": fake_ai(), "ai.model": "test-model", "ai.calls-per-user-hour": "3", "ai.max-tokens":"8192"})
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
-    a.set["procedures.query"] = "preview_note,log_note,pick_list,schedule_rows,list_rows,two_lists,named_list,bulk_rows,bulk_json"
+    a.set["procedures.query"] = "preview_note,log_note,pick_list,schedule_rows,list_rows,two_lists,named_list,bulk_rows,bulk_json,shift_list,shift_rows"
     a.set["procedures.save"] = "log_note,seed_portal,quiet,pal_add,round_trip,list_rows,two_lists,open_list,change_session"
     b.set["integrations.allow-local"] = "true"
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
@@ -5060,7 +5085,7 @@ def main():
     check("with a new child",pid18(child18)!=child_id and sql_one(f"select status from pp_process where id={parent_id}")=="active")
     cancel18(parent_id)
     exercise_activity_options(adm,ben,model,started,step,sql,sql_one)
-    exercise_form_changes(adm,ben,app,model,started,step,sql_one)
+    exercise_form_changes(adm,ben,app,model,started,step,sql,sql_one)
     exercise_process_races(adm,ben,b,model,started,step,P_)
     exercise_record_races(adm,b,model,step,P_)
     section("Waits that end")
@@ -9143,6 +9168,10 @@ def exercise_live_fields(adm, dee, made, sql, sql_one):
     exercise_limits(adm, dee, sql, year, ids)
     r = dee("POST",studio+"test",dict(expression="a!queryRecordType(recordType:'recordType!RTC Item',pagingInfo:a!pagingInfo(1,5)).data.id"))[1]
     check("too many rows to work out are refused with a reason", "limited to 100000 records" in json.dumps(r), r)
+    update(item,events=True)
+    changed = lambda n: Screen(dee,kind="preview",expression=f"a!eventHistoryListField(recordType:'recordType!RTC Item',recordIdentifier:{n})").ui
+    assert sql_one(f"select count(*) from appdata.rtc_item where id=100001") == "1"
+    check("history works out its own record only", "events" in changed(100001) and not changed(100001).get("unavailable"), changed(100001))
     eq("a filter brings them within reach", ids_of(dee,"Item","in","{1,3,10}"), [1,10])
     assert sql("delete from appdata.rtc_item where id>=4")
     found = [f["text"] for f in adm("GET",studio+"health")[1]["findings"] if f["uuid"]==item["uuid"]]

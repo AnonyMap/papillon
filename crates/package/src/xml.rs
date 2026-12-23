@@ -14,10 +14,13 @@ fn attribute_values_round_trip_in_both_quote_styles() {
 }
 /// The parser calls itself for every nested element, so a small file nested thousands deep would use up the
 /// stack and end the whole process. It also compares each attribute with all the others on its element, so one tag
-/// with a great many would keep it busy for minutes. Run this before parsing anything that came from outside.
+/// with a great many would keep it busy for minutes. And it copies every namespace in scope for each element that
+/// declares one more, so a small file could fill the memory. Run this before parsing anything that came from outside.
 pub fn check_depth(s: &str, max: usize) -> Result<()> {
     let b = s.as_bytes();
     let (mut i, mut depth) = (0, 0usize);
+    // Namespaces declared by each open element and those around it, and how many the parser will copy in all
+    let (mut scopes, mut copies) = (vec![0usize], 0usize);
     let after = |from: usize, end: &str| s.as_bytes()[from..].windows(end.len()).position(|w| w == end.as_bytes()).map(|n| from + n + end.len());
     while let Some(n) = b[i..].iter().position(|c| *c == b'<') {
         i += n;
@@ -25,7 +28,7 @@ pub fn check_depth(s: &str, max: usize) -> Result<()> {
         let skip = if rest.starts_with(b"<!--") { after(i + 4, "-->") }
             else if rest.starts_with(b"<![CDATA[") { after(i + 9, "]]>") }
             else if rest.starts_with(b"<?") { after(i + 2, "?>") }
-            else if rest.starts_with(b"</") { depth = depth.saturating_sub(1); after(i + 2, ">") }
+            else if rest.starts_with(b"</") { depth = depth.saturating_sub(1); scopes.truncate(depth + 1); after(i + 2, ">") }
             else if rest.starts_with(b"<!") { None }
             else {
                 // To the end of the tag: a quoted value may hold a >
@@ -35,8 +38,13 @@ pub fn check_depth(s: &str, max: usize) -> Result<()> {
                     *c == b'>' && quote == 0
                 });
                 if attributes > 1000 { return Err(anyhow!("An XML element may have at most 1,000 attributes")) }
+                let own = rest[..end.unwrap_or(0)].windows(6).filter(|w| w[0].is_ascii_whitespace() && &w[1..] == b"xmlns").count();
+                let scope = scopes.last().unwrap_or(&0) + own;
+                if own > 0 { copies += scope }
+                if scope > 1000 || copies > 10_000_000 { return Err(anyhow!("This XML declares too many namespaces")) }
                 if end.is_none_or(|e| rest[e - 1] != b'/') {
                     depth += 1;
+                    scopes.push(scope);
                     if depth > max { return Err(anyhow!("XML elements may nest at most {max} levels deep")) }
                 }
                 end.map(|e| i + e + 1)
@@ -61,6 +69,20 @@ fn xml_attribute_budget() {
     let tag = |n: usize| format!("<a {}/>", (0..n).map(|i| format!("a{i}='>'")).collect::<Vec<_>>().join(" "));
     assert!(doc(&tag(1000)).is_ok());
     assert!(doc(&tag(1001)).is_err_and(|e| e.to_string().contains("attributes")));
+}
+#[test]
+fn xml_namespace_budget() {
+    let names = |from: usize, n: usize| (from..from + n).map(|i| format!(" xmlns:a{i}='u'")).collect::<String>();
+    // Each level adds to the ones around it, and siblings don't
+    let nested = |levels: usize| format!("{}{}", (0..levels).map(|l| format!("<x{}>", names(l * 100, 100))).collect::<String>(), "</x>".repeat(levels));
+    assert!(doc(&nested(10)).is_ok());
+    assert!(doc(&nested(11)).is_err_and(|e| e.to_string().contains("namespaces")));
+    assert!(doc(&format!("<x>{}</x>", nested(9).repeat(20))).is_ok());
+    let copied = |n: usize| format!("<x{}>{}</x>", names(0, 900), "<a xmlns:b='u'/>".repeat(n));
+    assert!(doc(&copied(1000)).is_ok());
+    assert!(doc(&copied(20_000)).is_err_and(|e| e.to_string().contains("namespaces")));
+    // Exports often repeat a few on every element
+    assert!(doc(&format!("<x{}>{}</x>", names(0, 30), "<a xmlns:b='u' xmlns:c='v'>1</a>".repeat(100_000))).is_ok());
 }
 #[test]
 fn xml_node_budget() {

@@ -1204,6 +1204,14 @@ fn describe(h: &PHost, tree: &Value, pending: &J, before_saves: bool) -> Result<
     }
     Ok(())
 }
+/// Drops the edits of uploads that have been filed. They were stored with the file, and can't change it any more.
+fn forget_filed(h: &PHost, pending: &mut J) -> Result<()> {
+    let ids: Vec<String> = pending.as_object().into_iter().flatten().filter_map(|(_, d)| d.as_object()).flat_map(|d| d.keys().cloned()).collect();
+    if ids.is_empty() { return Ok(()) }
+    let filed: Vec<String> = h.c.borrow_mut().query("select id from pp_document where id=any($1) and (folder is not null or version_of is not null)", &[&ids])?.iter().map(|r| r.get(0)).collect();
+    for drafts in pending.as_object_mut().into_iter().flat_map(|p| p.values_mut()).filter_map(J::as_object_mut) { drafts.retain(|id, _| !filed.contains(id)) }
+    Ok(())
+}
 // Match IDs again after re-evaluation. A newly sorted card must not inherit another card's click.
 fn card_selection(c: &Value, v: &J) -> Result<Value> {
     let ids: Vec<_> = c.field("data").map(Value::items).unwrap_or_default().iter().filter_map(|x| x.field("id").cloned()).collect();
@@ -1594,8 +1602,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             "hierarchyBrowserFieldColumns" | "hierarchyBrowserFieldTree" => "pathSaveInto",
             _ => "saveInto",
         };
-        // A submit button may file the uploads itself, and a filed document keeps the description it had
-        if submit { describe(h, &tree, &pending, true)?; }
+        // This control may file the uploads itself, and a filed document keeps the name and description it had
+        describe(h, &tree, &pending, true)?;
         // a!submitUploadedFiles() files what the screen's uploads hold, as the person saw them when they clicked
         h.uploads.replace(Some(uploads(&tree)));
         let save = |which: &str, v: &Value| c.field(which).map(|f| match f { Value::Func(f) => match &**f { Closure::Lazy(e, en) => ctx.exec_saves(e, en, v), _ => Ok(()) }, _ => Ok(()) });
@@ -1604,6 +1612,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             None => save(which, &v),
         };
         h.uploads.replace(None);
+        if !submit { forget_filed(h, &mut pending)? }
         if let Some(r) = saves { r? }
         else if !submit && kind(&c) != "buttonWidget" && kind(&c) != "dynamicLink" { bail!("This control doesn't save anything") }
     }

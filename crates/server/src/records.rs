@@ -297,6 +297,8 @@ impl Table {
         let param = q.arg(id, &key.ty)?;
         let guard = q.guard_on(self, 0)?;
         let k = ident(&key.column);
+        // A rule on a calculated field works out this record alone, however many the type has
+        q.only = Some((self.id.clone(), format!("t0.{k} = {param}"), q.args[..1].to_vec()));
         let mut filters = String::new();
         for (name, column) in [("operations", "operation"), ("actors", "actor")] {
             let Some(values) = options.get(name).filter(|v| !v.is_empty()) else { continue };

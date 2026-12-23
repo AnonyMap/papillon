@@ -311,6 +311,10 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
             }
         }
     }
+    // A composite holding a type outside the supported list, such as an enum, keeps the JSON conversion
+    #[cfg(not(target_arch = "wasm32"))]
+    let typed = typed && (procedure || cursor_function || !(routine.get::<_, bool>(5) || outputs.iter().any(|p| p[5] == true))
+        || c.prepare(&format!("select * from {call}")).map_err(error)?.columns().iter().all(|col| usable(col.type_(), 0)));
     let sql = if procedure { format!("call {call}") }
         else if cursor_function || typed { format!("select * from {call} limit 10001") }
         else { format!("select to_jsonb(r) from (select * from {call} limit 10001) r") };
