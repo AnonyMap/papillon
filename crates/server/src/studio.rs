@@ -85,6 +85,13 @@ pub fn need(h: &PHost, id: &str, l: Level) -> Result<Obj> {
     if has < l { return deny(403, format!("You don't have permission to change {}", o.name)) }
     Ok(o)
 }
+/// Give the picker a useful error without distinguishing hidden objects from missing ones.
+pub(crate) fn choice(h: &PHost, id: &str, level: Level, message: &str) -> Result<Obj> {
+    match need(h, id, level) {
+        Err(e) if matches!(e.downcast_ref::<Http>(), Some(Http(404, _))) => deny(404, message),
+        result => result,
+    }
+}
 /// Data types have no security of their own, so any designer may read them.
 pub fn level_of(h: &PHost, o: &Obj) -> Level {
     let l = h.can(o);
@@ -612,7 +619,7 @@ fn duplicate(h: &PHost, id: &str, j: &J) -> Result<String> {
     if matches!(o.kind.as_str(), "site" | "webApi") {
         let u = s("url");
         if u.is_empty() || !u.chars().all(|c| c.is_ascii_alphanumeric() || "-_/".contains(c)) { bail!("Give the copy its own web address, using letters, numbers and -") }
-        if o.kind == "site" && h.reg.named_site(u).is_some() { bail!("Another site already uses this address") }
+        if o.kind == "site" && h.reg.named_site(u).is_some() { bail!("Another site already uses this address. Choose another web address") }
         c.fields.insert(if o.kind == "site" { "urlStub" } else { "urlAlias" }.into(), u.into());
     }
     // Reports open by their address, so a copy needs its own
@@ -770,28 +777,28 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
     if matches!(kind, "group" | "groupType") && !h.user.admin() { return deny(403, if kind == "group" { "Only administrators can create groups" } else { "Only administrators can create group types" }) }
     if kind == "group" && !s("groupType").is_empty() && h.reg.get(s("groupType")).is_none_or(|o| o.kind != "groupType") { bail!("Choose a group type") }
     let app_id = s("app");
-    if !app_id.is_empty() { need(h, app_id, Level::Editor)?; }
-    if !s("parent").is_empty() { need(h, s("parent"), Level::Editor)?; }
+    if !app_id.is_empty() { choice(h, app_id, Level::Editor, "Choose an application you can edit")?; }
+    if !s("parent").is_empty() { choice(h, s("parent"), Level::Editor, if kind == "group" { "Choose a parent group you can edit" } else { "In Save In, choose a folder you can edit" })?; }
     // Top folders hang under Appian's own roots
     let parent = match (kind, s("parent")) { ("rulesFolder", "") => "SYSTEM_RULES_ROOT", ("communityKnowledgeCenter", "") => "SYSTEM_COMMUNITY_ROOT", (_, p) => p };
-    if kind == "group" && !parent.is_empty() && h.reg.get(parent).is_none_or(|o| o.kind != "group") { bail!("A group's parent must be a group") }
+    if kind == "group" && !parent.is_empty() && h.reg.get(parent).is_none_or(|o| o.kind != "group") { bail!("Choose an existing group as the parent group") }
     let expr = refs::to_stored(s("expression"), "", &*h.reg)?;
     let params: Vec<object::Param> = serde_json::from_value(j["params"].clone()).unwrap_or_default();
     let values: Vec<String> = match &j["value"] { J::Array(a) => a.iter().filter_map(|x| x.as_str().map(Into::into)).collect(), J::String(x) => vec![x.clone()], _ => vec![] };
-    if matches!(kind, "site" | "webApi") && (s("url").is_empty() || !s("url").chars().all(|c| c.is_ascii_alphanumeric() || "-_/".contains(c))) { bail!("Give it a web address using letters, numbers and -") }
-    if kind == "site" && h.reg.named_site(s("url")).is_some() { bail!("Another site already uses this address") }
+    if matches!(kind, "site" | "webApi") && (s("url").is_empty() || !s("url").chars().all(|c| c.is_ascii_alphanumeric() || "-_/".contains(c))) { bail!("Use letters, numbers, hyphens, underscores or slashes in the web address") }
+    if kind == "site" && h.reg.named_site(s("url")).is_some() { bail!("Another site already uses this address. Choose another web address") }
     let (u, path, mut xml) = match kind {
         "processModel" => { let (u, x) = papillon_process::blank(name, desc, s("parent")); let p = format!("processModel/{u}.xml"); (u, p, x) }
         "recordType" => {
             let table: String = s("table").chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
             let rule = s("sourceRule");
             let (u, p, x) = if !rule.is_empty() {
-                let r = need(h, rule, Level::Viewer)?;
+                let r = choice(h, rule, Level::Viewer, "Choose an available expression rule for Data source")?;
                 if r.kind != "rule" || j["importTable"] == true { bail!("Choose an expression rule as the only source") }
                 lists::expression_record(name, s("plural"), desc, &r.uuid, &r.name)
             } else {
                 if table.is_empty() { bail!("Name the database table") }
-                if table.starts_with("pp_") { bail!("The pp_ prefix is reserved") }
+                if table.starts_with("pp_") { bail!("Choose a database table name without the reserved pp_ prefix") }
                 lists::record_type(name, s("plural"), desc, &table)
             };
             let mut f = if !rule.is_empty() { j["fields"].clone() } else if j["importTable"] == true {
@@ -821,13 +828,13 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
             let prefix: String = h.reg.get(app_id).map(|a| a.data["prefix"].as_str().filter(|p| !p.is_empty()).unwrap_or(&a.name).chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect()).unwrap_or_default();
             let ns = if prefix.is_empty() { "urn:com:appian:types".to_string() } else { format!("urn:com:appian:types:{prefix}") };
             let u = format!("{{{ns}}}{name}");
-            if h.reg.get(&u).is_some() { bail!("The name {name} is already used by another data type") }
+            if h.reg.get(&u).is_some() { bail!("The name {name} is already used by another data type. Choose another one") }
             let mut f = j["fields"].clone();
             if f.as_array().is_none_or(|a| a.is_empty()) { f = json!([{ "name": "id", "type": "Integer", "key": true }]) }
             let x = new::datatype(&ns, name, desc, &f, None)?;
             (u, new::datatype_path(&ns, name), x)
         }
-        "integration" => { let (u, p, x) = new::object(&new::Spec { kind, name, description: desc, parent: s("parent"), expression: "", ty: "", values: &[], params: &params, url: "", method: "" })?; let cs = s("connectedSystem"); if !cs.is_empty() { need(h, cs, Level::Viewer)?; } let x = edit::integration(&x, &json!({ "connectedSystem": cs }))?;
+        "integration" => { let (u, p, x) = new::object(&new::Spec { kind, name, description: desc, parent: s("parent"), expression: "", ty: "", values: &[], params: &params, url: "", method: "" })?; let cs = s("connectedSystem"); if !cs.is_empty() { choice(h, cs, Level::Viewer, "Choose an available connected system or enter an address")?; } let x = edit::integration(&x, &json!({ "connectedSystem": cs }))?;
             // An AI skill is an integration that asks the AI service. It always waits for a save or submit
             let x = if s("type") == "ai" { edit::ai_skill(&x)? } else { x };
             (u, p, x) }
@@ -849,14 +856,14 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
         store::lock_groups(&mut **c)?;
         for m in j["members"].as_array().context("Choose a list of members")? {
             let id = m["id"].as_str().context("Choose a person or group")?;
-            let group = m["group"].as_bool().context("Specify the member type")?;
+            let group = m["group"].as_bool().context("Choose a person or a group for each member")?;
             if group {
-                if h.reg.get(id).is_none_or(|o| o.kind != "group") { bail!("Choose an existing group") }
+                if h.reg.get(id).is_none_or(|o| o.kind != "group") { bail!("Choose an existing group as the member") }
                 if !parent.is_empty() && c.query_opt("with recursive ancestors(id) as (
                     select $1::text union select m.grp from pp_group_member m join ancestors a on a.id=m.member where m.is_group
-                ) select 1 from ancestors where id=$2", &[&parent, &id])?.is_some() { bail!("A parent group cannot also be a member") }
+                ) select 1 from ancestors where id=$2", &[&parent, &id])?.is_some() { bail!("A parent group cannot also be a member. Choose another member") }
             } else if c.query_opt("select 1 from pp_user where username=$1 and active", &[&id])?.is_none() {
-                bail!("There is no active user named {id}")
+                bail!("There is no active user named {id}. Choose another member")
             }
             if c.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[&u, &id, &group])? > 0 {
                 store::audit(&mut **c, &h.user.username, "group-change", &u, &m.to_string())?;
@@ -891,7 +898,15 @@ fn after(h: &PHost, o: &Object) -> Result<()> {
     let mut c = h.c.borrow_mut();
     let reg = store::Store::default().fresh(&mut c)?;
     if let Some(t) = reg.get(&o.uuid).and_then(|o| crate::records::Table::record(&reg, &o).ok()) {
-        t.ensure(&mut **c)?;
+        if let Err(e) = t.ensure(&mut **c) {
+            // The suggested table name can be too long even when the record type name is fine.
+            #[cfg(not(target_arch = "wasm32"))]
+            let too_long = e.code() == Some(&postgres::error::SqlState::NAME_TOO_LONG);
+            #[cfg(target_arch = "wasm32")]
+            let too_long = e.as_db_error().is_some_and(|d| d.code() == "42622");
+            if too_long { bail!("Use up to 63 characters for the database table name") }
+            return Err(e.into())
+        }
         t.ensure_events(&mut **c)?;
         t.constrain(&mut **c, &reg)?;
         // Custom fields are worked out for existing records once this save is committed
@@ -938,7 +953,7 @@ fn list_members(h: &PHost, app: &Obj, leaving: Option<&str>) -> Result<Option<pa
     Ok(Some(papillon_package::parse_object(&app.path, &xml)?))
 }
 fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
-    let o = need(h, id, Level::Editor)?;
+    let o = choice(h, id, Level::Editor, "This object is unavailable. Copy your changes and reopen the object list")?;
     if o.xml.is_empty() { bail!("Built-in groups are managed in the admin console") }
     let expect = j["version"].as_i64().and_then(|v| i32::try_from(v).ok()).context("Send the version you edited")?;
     if !["change", "lists", "model", "roles", "table", "config", "secrets", "translations", "portal", "report"].iter().any(|k| j[*k].is_object()) { bail!("Nothing to save: send a change, lists, model, table, config, translations or roles object") }
@@ -1035,10 +1050,12 @@ fn save(h: &PHost, id: &str, j: &J) -> Result<i32> {
 /// publishes one or chooses its account, and the account must be an active basic user: never a designer or admin.
 fn portal_rules(h: &PHost, old: Option<&Obj>, uuid: &str, p: &J) -> Result<()> {
     let url = p["urlStub"].as_str().unwrap_or("");
-    if h.reg.of("portal").iter().any(|x| x.uuid != uuid && x.data["urlStub"].as_str() == Some(url)) { bail!("Another portal has the address {url}") }
+    if h.reg.of("portal").iter().any(|x| x.uuid != uuid && x.data["urlStub"].as_str() == Some(url)) { bail!("Another portal has the address {url}. Choose another web address") }
     for pg in p["pages"].as_array().into_iter().flatten() {
         let t = pg["target"].as_str().unwrap_or("");
-        let Some(i) = h.reg.get(t).filter(|i| i.kind == "interface") else { bail!("{} must show an interface", pg["name"].as_str().unwrap_or("A page")) };
+        let Some(i) = h.reg.get(t).filter(|i| i.kind == "interface") else {
+            bail!("Choose an interface for {}", pg["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("each page"))
+        };
         if level_of(h, &i) < Level::Viewer { return deny(403, format!("You can't see {}, so you can't put it on a portal", i.name)) }
         crate::portal::parameters(pg, &i, &J::Null)?;
     }
@@ -1076,6 +1093,32 @@ fn make_table(h: &PHost, table: &crate::records::Table) -> Result<()> {
     }
     Ok(())
 }
+/// Change and Model both default omitted fields. Only after a failed read, try
+/// each field on its own so the message can name it without echoing its value.
+fn read_edit<T: serde::de::DeserializeOwned>(j: &J) -> Result<T> {
+    if let Ok(edit) = serde_json::from_value(j.clone()) { return Ok(edit) }
+    for (key, value) in j.as_object().into_iter().flatten() {
+        if serde_json::from_value::<T>(json!({ (key): value })).is_ok() { continue }
+        match key.as_str() {
+            "name" | "description" | "expression" => bail!("Enter the {key} as text"),
+            "value" => bail!("Send the value as a list of text entries"),
+            "params" => bail!("Give each input a name and a type. Enter its description as text"),
+            "fields" => {
+                if let Some((field, _)) = value.as_object().and_then(|m| m.iter().find(|(_, v)| !v.is_string())) {
+                    let label = match field.as_str() { "urlStub" => "web address", "parentUuid" => "folder ID", _ => field };
+                    bail!("Enter the {label} as text")
+                }
+                bail!("Send the fields as names with text values")
+            }
+            "pvs" => bail!("Check the names and types in the list of process variables"),
+            "nodes" => bail!("Check the list of process nodes and their settings"),
+            "priority" => bail!("Enter a whole number for the process priority"),
+            _ => bail!("Check the {key} setting in the process model and try again"),
+        }
+    }
+    bail!("Check the changed fields and try again")
+}
+
 /// Applies an edit without saving it.
 fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
     // An empty patch must not rebuild schemas or stores from partial editor data.
@@ -1091,8 +1134,8 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         Ok(t)
     };
     let mut obj = o.object();
+    let mut c: object::Change = if j["change"].is_object() { read_edit(&j["change"])? } else { Default::default() };
     if o.kind == "processReport" && j["report"].is_object() {
-        let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
         let cols = if j["report"]["columns"].is_array() { j["report"]["columns"].clone() } else { o.data["columns"].clone() };
         let open = j["report"]["openOnly"].as_bool().unwrap_or(o.data["openOnly"] != false);
         let mut cols = cols;
@@ -1107,7 +1150,6 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         return papillon_package::parse_object(&obj.path, &x);
     }
     if o.kind == "portal" && j["portal"].is_object() {
-        let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
         let mut p = o.data.clone();
         for k in ["urlStub", "serviceAccount", "published", "uploads", "captchaSite", "pages", "accentColor", "headerBackgroundColor", "backgroundColor", "logoUrl", "cssProfile"] { if !j["portal"][k].is_null() { p[k] = j["portal"][k].clone() } }
         if p == o.data && c.name.as_ref().is_none_or(|n| n == &o.name) && c.description.as_ref().is_none_or(|d| d == &o.description) { return Ok(obj) }
@@ -1116,7 +1158,6 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         return papillon_package::parse_object(&obj.path, &x);
     }
     if o.kind == "dataStore" {
-        let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
         let ents = if j["lists"]["entities"].is_array() { &j["lists"]["entities"] } else { &o.data["entities"] };
         // Rebuilding an unchanged import discards vendor-specific mappings.
         if ents == &o.data["entities"] && c.name.as_ref().is_none_or(|n| n == &o.name) && c.description.as_ref().is_none_or(|d| d == &o.description) { return Ok(obj) }
@@ -1125,7 +1166,6 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
     }
     if o.kind == "datatype" {
         // Its name is its identity, so it stays
-        let c: object::Change = if j["change"].is_object() { serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")? } else { Default::default() };
         if c.name.as_ref().is_some_and(|n| *n != o.name) { bail!("A data type's name can't change. Duplicate it under the new name instead") }
         let fields = if j["lists"]["fields"].is_array() { &j["lists"]["fields"] } else { &o.data["fields"] };
         if fields == &o.data["fields"] && c.description.as_ref().is_none_or(|d| d == &o.description) { return Ok(obj) }
@@ -1134,12 +1174,11 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
     }
     let reparse = |x: String, obj: &mut Object| -> Result<()> { *obj = papillon_package::parse_object(&obj.path, &x)?; Ok(()) };
     if j["change"].is_object() {
-        let mut c: object::Change = serde_json::from_value(j["change"].clone()).context("Couldn't read the changes")?;
         if let Some(n) = &c.name { check_name(h, &o.kind, n, &o.uuid)? }
-        if o.kind == "site" { if let Some(u) = c.fields.get("urlStub") { if u.is_empty() || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { bail!("Use letters, numbers and - in the web address") } if h.reg.named_site(u).is_some_and(|x| x.uuid != o.uuid) { bail!("Another site already uses this address") } } }
+        if o.kind == "site" { if let Some(u) = c.fields.get("urlStub") { if u.is_empty() || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { bail!("Use letters, numbers and - in the web address") } if h.reg.named_site(u).is_some_and(|x| x.uuid != o.uuid) { bail!("Another site already uses this address. Choose another web address") } } }
         // Moving into a folder can pass its security on, so it needs rights on that folder too
         if let Some(p) = c.fields.get("parentUuid").filter(|p| o.parent.as_deref() != Some(p.as_str())) {
-            let f = need(h, p, Level::Editor)?;
+            let f = choice(h, p, Level::Editor, "In Save In, choose a folder you can edit")?;
             if f.kind != "rulesFolder" { bail!("Choose a rule folder") } if *p == o.uuid { bail!("A folder can't be inside itself") }
             // Roles inherited from a folder you have more rights on would raise yours
             let inherits = o.data["roles"].as_object().is_some_and(|m| m.values().any(|r| r["inherit"] == true));
@@ -1187,7 +1226,7 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
     }
     if j["model"].is_object() {
         if o.kind != "processModel" { bail!("This isn't a process model") }
-        let mut m: Model = serde_json::from_value(j["model"].clone()).context("Couldn't read the process")?;
+        let mut m: Model = read_edit(&j["model"])?;
         // A default would be copied to design history, drafts and exported XML.
         for (ty, value) in m.pvs.iter().map(|p| (&p.ty, &p.value))
             .chain(m.nodes.iter().flat_map(|n| n.params.iter().map(|p| (&p.ty, &p.value)))) {
@@ -1235,7 +1274,7 @@ fn edited(h: &PHost, o: &Obj, j: &J) -> Result<Object> {
         let mut c = j["config"].clone();
         convert(&mut c, &conv)?;
         let x = match o.kind.as_str() {
-            "integration" => { if let Some(cs) = c["connectedSystem"].as_str().filter(|c| !c.is_empty() && o.data["connectedSystem"] != **c) { need(h, cs, Level::Viewer)?; } edit::integration(&obj.xml, &c)? }
+            "integration" => { if let Some(cs) = c["connectedSystem"].as_str().filter(|c| !c.is_empty() && o.data["connectedSystem"] != **c) { choice(h, cs, Level::Viewer, "Choose an available connected system or enter an address")?; } edit::integration(&obj.xml, &c)? }
             "connectedSystem" => edit::connected_system(&obj.xml, &c)?,
             "groupType" => { if !h.user.admin() { return Err(Http(403, "Only administrators can change group types".into()).into()) } edit::group_type(&obj.xml, &c)? }
             "group" => {

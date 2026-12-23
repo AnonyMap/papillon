@@ -1894,6 +1894,10 @@ def exercise_packages():
             else:
                 package_walk.verify(client, packages, wait_for, lambda q: psql(q, database).returncode == 0)
                 check("three generated apps survive upgrades, retries and failed imports", len(packages) == 3)
+                import save_errors
+                section("Workbench New and Save responses")
+                save_errors.exercise(client)
+                check("save errors identify the field and leave saved versions intact", True)
         finally:
             result = node.cli("stop")
             assert result.returncode == 0, result.stderr

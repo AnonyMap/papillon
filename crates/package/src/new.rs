@@ -95,7 +95,7 @@ pub fn set_members(app: &crate::Object, members: &[(String, String)]) -> Result<
 /// Each field has a name, a type (a simple type such as Text, or another data type as {namespace}Name), and may be a list or the key.
 pub fn datatype(ns: &str, name: &str, description: &str, fields: &serde_json::Value, table: Option<&str>) -> Result<String> {
     let ident = |s: &str| s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && s.len() <= 100;
-    if !ident(name) { bail!("Names of data types start with a letter and have only letters, numbers and _") }
+    if !ident(name) { bail!("Names of data types can have up to 100 letters (A-Z, a-z), numbers and _. Start with a letter or _") }
     let fields = fields.as_array().map(|a| a.as_slice()).unwrap_or_default();
     if fields.is_empty() { bail!("A data type needs at least one field") }
     if fields.len() > 500 { bail!("A data type can have at most 500 fields") }
@@ -104,7 +104,7 @@ pub fn datatype(ns: &str, name: &str, description: &str, fields: &serde_json::Va
     let (mut spaces, mut includes, mut body) = (vec![], vec![], String::new());
     for f in fields {
         let n = f["name"].as_str().unwrap_or("").trim();
-        if !ident(n) { bail!("Field names start with a letter and have only letters, numbers and _: {n:?} doesn't") }
+        if !ident(n) { bail!("Use up to 100 letters, numbers and _ for the field name {n:?}. Start with a letter or _") }
         if !seen.insert(n.to_lowercase()) { bail!("Two fields are named {n}") }
         let list = f["list"] == true;
         let key = f["key"] == true;
@@ -115,8 +115,8 @@ pub fn datatype(ns: &str, name: &str, description: &str, fields: &serde_json::Va
             "Date" => "xsd:date".into(), "DateTime" => "xsd:dateTime".into(), "Time" => "xsd:time".into(),
             "User" => "a:User".into(), "Group" => "a:Group".into(), "Document" => "a:CollaborationDocument".into(),
             t => {
-                let Some((tns, tn)) = t.strip_prefix('{').and_then(|r| r.split_once('}')) else { bail!("Unknown type {t} for {n}") };
-                if !ident(tn) || tns.is_empty() || tns.contains(['"', '<', '>', '&']) { bail!("Unknown type {t} for {n}") }
+                let Some((tns, tn)) = t.strip_prefix('{').and_then(|r| r.split_once('}')) else { bail!("Unknown type {t} for the field {n}. Choose a type such as Text or Integer") };
+                if !ident(tn) || tns.is_empty() || tns.contains(['"', '<', '>', '&']) { bail!("Unknown type {t} for the field {n}. Choose a type such as Text or Integer") }
                 if tns.contains("recordtype") { bail!("{n}: data types can't hold record types. Use a data type, or the record's key") }
                 if tns == ns {
                     if tn == name && !list { bail!("{n} can't hold a {name} inside a {name}; make it a list") }
@@ -182,7 +182,7 @@ pub fn feed(name: &str, description: &str, catalog: bool) -> (String, String, St
 pub fn portal(uuid: &str, name: &str, description: &str, p: &serde_json::Value) -> Result<String> {
     let slug = |s: &str| !s.is_empty() && s.len() <= 60 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     let url = p["urlStub"].as_str().unwrap_or("").trim();
-    if !slug(url) { anyhow::bail!("A portal's web address has only lower-case letters, numbers and -") }
+    if !slug(url) { anyhow::bail!("Use up to 60 lower-case letters, numbers and hyphens for the portal's web address") }
     let mut seen = std::collections::HashSet::new();
     let mut pages = String::new();
     for x in p["pages"].as_array().into_iter().flatten() {
