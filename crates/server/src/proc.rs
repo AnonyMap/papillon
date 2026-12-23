@@ -379,7 +379,7 @@ fn task_with(h: &PHost, id: i64, lock: bool) -> Result<Task> {
     let groups: Vec<String> = h.user.groups.iter().cloned().collect();
     let r = h.c.borrow_mut().query_opt("select t.process,t.token,t.node,t.name,t.inputs,t.status,p.model,p.model_version,p.pvs,p.initiator,
         (select count(*)>1 or coalesce(bool_or(kind='group'),false) from pp_task_assignee where task=t.id),
-        cardinality(t.return_groups)>0 or coalesce(cardinality(t.pool),0)>1 and (select count(*)=1 and coalesce(bool_and(kind='user'),false) from pp_task_assignee where task=t.id),p.type_versions,
+        cardinality(t.return_groups)>0 or t.status='accepted' and coalesce(cardinality(t.pool),0)>1 and (select count(*)=1 and coalesce(bool_and(kind='user'),false) from pp_task_assignee where task=t.id),p.type_versions,
         (select tok from jsonb_array_elements(p.state->'tokens') tok where tok->>'id'=t.token::text and tok->'instance' <> 'null'::jsonb),t.priority,p.name,p.started_at,t.status in ('assigned','accepted') and jsonb_array_length(p.state->'tokens')=1
             and exists(select 1 from pp_task b where b.id=t.previous and b.status='completed' and lower(b.owner)=lower($2))
             and (select count(*)=1 and bool_and(kind='user' and lower(id)=lower($2)) from pp_task_assignee where task=t.id),t.restored,
@@ -403,6 +403,10 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
         return deny(403, "Accept the task before reassigning it")
     }
     let mut c = h.c.borrow_mut();
+    // An escalation on a node from before pools gives the task to others but leaves the pool. Then the people or
+    // groups it has now are the original ones
+    c.execute("update pp_task t set pool=null where id=$1 and (status='assigned' and exists(select 1 from pp_task_assignee a where a.task=t.id and a.kind||':'||a.id<>all(pool))
+        or exists(select 1 from unnest(return_groups) g where 'group:'||g<>all(pool)))", &[&id])?;
     if action != "accept" {
         // Serialize with an upgrade that might change this step's permissions.
         let version: i32 = c.query_one("select model_version from pp_process where id=$1 for share", &[&t.process])?.get(0);
@@ -632,7 +636,10 @@ fn finish_job(app: &App, c: &mut Conn, id: i64, kind: &str, tries: i32, r: Resul
             // During a rolling upgrade an older node can claim a job a newer one added.
             // Leave it for a newer node instead of counting it as a failure.
             // Parked after a day of that: no node here knows it, for example after going back a version.
-            if format!("{e:#}").starts_with("unknown job ") && tries < 1440 {
+            let unknown = format!("{e:#}").starts_with("unknown job ");
+            // Those tries don't count here either, or the first real failure would park it
+            let tries = if !unknown && c.execute("update pp_job set attempts=0 where id=$1 and error like 'unknown job %'", &[&id])? > 0 { 0 } else { tries };
+            if unknown && tries < 1440 {
                 c.execute("update pp_job set attempts=attempts+1, error=$2, run_at=now() + interval '1 minute' where id=$1", &[&id, &format!("{e:#}")])?;
             } else if patient(kind, &e) && tries < 80 {
                 // A mail server can be away for a weekend: hourly, for about three days

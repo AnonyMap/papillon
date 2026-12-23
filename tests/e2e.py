@@ -7841,6 +7841,7 @@ def main():
     exercise_model_functions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql, sql_one)
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_grid_parameters(Client(a,key=dk), sql)
+    exercise_process_leftovers(Client(a,key=dk),*(Client(a,n,passwords[n]) for n in ("ben","zed")),sql,sql_one)
     exercise_unused_files(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
     exercise_search_pages(Client(a,"dee",passwords["dee"]), sql)
     exercise_export_text(Client(a,key=dk), sql)
@@ -8870,6 +8871,69 @@ def process_priority(adm, app):
         eq("save process priority", adm("PUT", path, dict(version=obj["version"], model=obj["model"]))[0], 200)
         obj = adm("GET", path)[1]
         eq("reopen process priority", obj["model"].get("priority"), priority)
+
+def exercise_process_leftovers(adm, ben, zed, sql, sql_one):
+    """What older nodes and other processes leave behind for a running process."""
+    section("Jobs and tasks an older node left, and processes that cancel each other")
+    base = "/suite/api/studio/objects"
+    def step(i, kind, name, to, **k): return dict(dict(id=i,kind=kind,name=name,x=100*i+60,y=100,params=[],outputs=[],to=[dict(to=t) for t in to]),**k)
+    P = lambda n, e: dict(name=n,type="Any Type",expr=e)
+    def model(name, nodes, pvs=()):
+        c, r = adm("POST",base,dict(kind="processModel",name=name)); assert c == 200, r
+        path = base+"/"+r["uuid"]; o = adm("GET",path)[1]; m = o["model"]
+        m["pvs"] = [dict(name=n,type=t,parameter=True,required=False,hidden=False,value=None) for n,t in pvs]; m["nodes"] = nodes
+        c, x = adm("PUT",path,dict(version=o["version"],model=m)); assert c == 200, x
+        return r["uuid"]
+    def start(uid):
+        c, r = adm("POST",f"{base}/{uid}/start",dict(inputs={})); assert c == 200, r
+        return r["id"]
+
+    # An older node counted this job as unknown nine times. Its first real failure is the first
+    job = "payload->>'process'='left over'"
+    assert sql("""insert into pp_job(kind,payload,run_at,attempts,error) values ('timer','{"process":"left over"}',now(),9,'unknown job timer')""")
+    until(lambda: sql_one(f"select error from pp_job where {job}")=="bad job",10)
+    eq("tries on nodes that don't know a job aren't failures",sql_one(f"select attempts,isfinite(run_at),error from pp_job where {job}"),"1|t|bad job")
+    assert sql(f"delete from pp_job where {job}")
+
+    # An older node's escalation gives a task to other people, but leaves who had it first
+    user = lambda *l: [dict(kind="user",value=u) for u in l]
+    shared = model("LEFT Task",[step(0,"core.0","Start",[1]),step(1,"internal.17","Left task",[2],assignees=user("ben","ana")),step(2,"core.1","End",[])])
+    def escalated():
+        pid = start(shared); task = sql_one(f"select id from pp_task where process={pid}")
+        eq("accept it",ben("POST",f"/suite/api/tasks/{task}/accept",{})[0],200)
+        assert sql(f"""delete from pp_task_assignee where task={task}; update pp_task set status='assigned',owner=null,return_groups='{{}}' where id={task};
+            insert into pp_task_assignee values ({task},'user','zed'),({task},'user','dee')""")
+        return task
+    people = lambda task: sql_one(f"select string_agg(kind||':'||id,',' order by id) from pp_task_assignee where task={task}")
+    task = escalated(); path = f"/suite/api/tasks/{task}/"
+    eq("one of the new people accepts and returns it",(zed("POST",path+"accept",{})[0],zed("POST",path+"return",{})[0]),(200,200))
+    eq("it goes back to the new people",people(task),"user:dee,user:zed")
+    task = escalated()
+    assert sql(f"delete from pp_task_assignee where task={task} and id='dee'")
+    eq("a single new person has nobody to return it to",Screen(zed,kind="task",id=int(task)).r["task"]["return"],False)
+    task = escalated()
+    assert sql(f"""delete from pp_task_assignee where task={task} and id='dee'; update pp_task set status='accepted',owner='zed',return_groups='{{left-group}}' where id={task}""")
+    eq("return one that was also accepted there",zed("POST",f"/suite/api/tasks/{task}/return",{})[0],200)
+    eq("it goes back to the new group",people(task),"group:left-group")
+    assert sql(f"update pp_process set status='cancelled' where model='{shared}'; update pp_task set status='cancelled' where process in (select id from pp_process where model='{shared}')")
+
+    # Two processes that cancel each other, both already running when they try
+    maker = model("LEFT Folder",[step(0,"core.0","Start",[1]),step(1,"internal.9","Make",[2],params=[P("FolderName",'"left folder"')]),step(2,"core.1","End",[])])
+    start(maker); folder = sql_one("select id from pp_folder where name='left folder'")
+    duel = model("LEFT Duel",[step(0,"core.0","Start",[1]),step(1,"core.7","Wait",[2],timers=[dict(amounts=[["days","1"]],to=None,absolute="")]),
+        step(2,"internal.9","Make",[3],params=[P("FolderName",'"left "&pp!id'),P("ParentFolder",f'"{folder}"')]),
+        step(3,"a!cancelProcess","Cancel the other",[4],params=[P("ProcessId","pv!other")]),step(4,"core.1","End",[])],[("other","Integer")])
+    one, other = start(duel), start(duel)
+    for x, y in ((one,other),(other,one)): assert sql(f"update pp_process set pvs=jsonb_set(pvs,'{{other}}','{y}') where id={x}")
+    with ThreadPoolExecutor(1) as pool:
+        hold = pool.submit(sql,f"begin; select 1 from pp_folder where id='{folder}' for update; select pg_sleep(3); commit")
+        time.sleep(.5)
+        assert sql(f"update pp_job set run_at=now() where kind='timer' and payload->>'process' in ('{one}','{other}')")
+        time.sleep(1.5)
+        eq("both are under way",sql_one("select count(*) from pg_stat_activity where wait_event_type='Lock' and query like '%pp_folder%key share%'"),"2")
+        assert hold.result()
+    result = f"select string_agg(status,',' order by status) from pp_process where id in ({one},{other})"
+    check("one of two processes that cancel each other wins",until(lambda: sql_one(result)=="cancelled,completed",10),sql_one(result))
 
 def exercise_unused_files(adm, designer, sql, sql_one):
     section("Files nothing uses")
