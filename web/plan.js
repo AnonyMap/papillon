@@ -282,6 +282,7 @@ export async function describe(name, prefix, description, app) {
     fill(panel, tabsBar, adminNote(), draft.summaryTrimmed && !existing?.trimmed && trimmedNote(), missing.map(msg => h('p', { class: 'error' }, msg)),
       tab === 'Overview' && draft.problems?.length > 0 && [h('h3', {}, 'Problems in the AI draft'), draft.problems.map(note)],
       sections[tab]());
+    if (document.activeElement === document.body) tabsBar.querySelector('[aria-pressed=true]')?.focus();
     if (!footer.isConnected) box.el.append(footer);
     fill(footer, status, btn('Save and close', () => { persist(); box.close(); }),
       btn('Review build', reviewBuild, 'primary'));

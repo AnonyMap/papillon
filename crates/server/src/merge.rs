@@ -47,7 +47,10 @@ fn expression(base: &J, current: &J, mine: &J) -> Result<J> { combine(base, curr
 pub fn rebase(base: &J, current: &J, request: &J) -> Result<J> {
     let mut j = request.clone();
     let (b, c) = (&base["data"], &current["data"]);
-    if b["roles"] != c["roles"] || b["rowSecurity"] != c["rowSecurity"] || base["parent"] != current["parent"] { return conflict() }
+    if base["parent"] != current["parent"] ||
+        !crate::studio::security_areas(base["kind"].as_str().unwrap_or(""), b, c).is_empty() {
+        return conflict()
+    }
     let Some(parts) = j.as_object_mut() else { return conflict() };
     for (section, change) in parts {
         match section.as_str() {
@@ -58,7 +61,10 @@ pub fn rebase(base: &J, current: &J, request: &J) -> Result<J> {
                 for (k, v) in values {
                     if section != "change" {
                         // Security can't have changed since the base (checked above), so an unchanged copy merges
-                        if b.get(k).is_none() { return conflict() }
+                        if b.get(k).is_none() || (section == "lists" &&
+                            matches!(k.as_str(), "rowSecurity" | "recordSecurity" | "fieldSecurity") && *v != b[k]) {
+                            return conflict()
+                        }
                         *v = combine(&b[k], &c[k], v)?;
                         continue
                     }

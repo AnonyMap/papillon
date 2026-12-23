@@ -98,12 +98,12 @@ for (const k of ['pointerdown', 'keydown', 'input']) addEventListener(k, inUse, 
 export const lastUse = () => used;
 export class ApiError extends Error { constructor(m, code, at) { super(m); this.code = code; this.at = at; } }
 /** `idle` marks a request the page makes by itself. It doesn't keep the session alive. */
-export async function api(method, path, body, idle) {
+export async function api(method, path, body, idle, signal) {
   if (path === 'screen' && body) body = { ...body, pageWidth: document.documentElement.clientWidth };
   const form = body instanceof FormData, mine = sessions;
   let r, t;
   try {
-    r = await fetch('/suite/api/' + path, { method, headers: { ...(body && !form && { 'content-type': 'application/json' }), ...(session.csrf && { 'x-csrf': session.csrf }), ...(idle && { 'x-idle': '1' }) }, body: form ? body : body && JSON.stringify(body) });
+    r = await fetch('/suite/api/' + path, { method, signal, headers: { ...(body && !form && { 'content-type': 'application/json' }), ...(session.csrf && { 'x-csrf': session.csrf }), ...(idle && { 'x-idle': '1' }) }, body: form ? body : body && JSON.stringify(body) });
     t = await r.text();
   } catch { throw new ApiError('Papillon isn’t answering. Check your connection and try again.', 0); }
   // The answer belongs to someone who has signed out since

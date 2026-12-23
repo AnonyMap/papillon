@@ -275,7 +275,7 @@ export async function modeler(st, body) {
   }
   function keys(e, n) {
     const d = { ArrowLeft: [-10, 0], ArrowRight: [10, 0], ArrowUp: [0, -10], ArrowDown: [0, 10] }[e.key];
-    if (e.key === 'Enter') { e.preventDefault(); sel = new Set([n.id]); flow = null; draw(); panel(); nodeBox(n); }
+    if (e.key === 'Enter') { e.preventDefault(); sel = new Set([n.id]); flow = null; draw(); panel(); svg.querySelector('.node.on')?.focus({ preventScroll: true }); nodeBox(n); }
     else if (e.key === ' ') { e.preventDefault(); sel = new Set([n.id]); flow = null; draw(); panel(); svg.querySelector('.node.on')?.focus({ preventScroll: true }); }
     else if (d && !ro) { e.preventDefault(); if (!sel.has(n.id)) sel = new Set([n.id]); for (const k of [...sel].map(node)) { k.x = Math.max(0, k.x + d[0]); k.y = Math.max(0, k.y + d[1]); } touch(); draw(); svg.querySelector(`.node[data-id="${n.id}"]`)?.focus(); }
   }
@@ -562,6 +562,10 @@ export async function modeler(st, body) {
       const valid = (n, max) => Number.isInteger(n) && n >= 1 && n <= max;
       if (!s.at || s.repeat === 'weekly' && !s.days.length || ['minutes', 'hours', 'days'].includes(s.repeat) && !valid(s.every, 10000) || s.repeat === 'monthly' && !valid(s.day, 31)) throw new Error('Check the start date and repeat settings on the Timer tab');
     } if (!w.name.trim()) throw new Error('Give it a name'); const issue = timingProblems(w)[0]; if (issue) throw new Error(issue[1]); if (w.exceptions.some(x => x.to == null)) throw new Error('Choose a destination for each exception flow'); if (w.escalations?.some(e => !e.reassign.length && !e.email.length && !e.priority && !e.send)) throw new Error('Choose an action for each escalation'); if (w.escalations?.some(e => e.send && (!e.send.processModel.trim() || !e.send.correlation.trim()))) throw new Error('Enter a receiving process model and correlation'); w.outputs = w.outputs.filter(x => x.target || x.expr.trim()); w.params.push(...mailExtras.filter(p => p.expr.trim())); Object.assign(n, w); touch(); draw(); panel(); }, 'primary']], 'big'); d.el.classList.add('node-box');
+    // Done redraws the graph, replacing the opener before the dialog closes.
+    d.el.addEventListener('close', () => {
+      if (document.activeElement === document.body) svg.querySelector(`.node[data-id="${n.id}"]`)?.focus({ preventScroll: true });
+    });
     focusProblem(d, problem);
   }
   function focusProblem(d, problem) {

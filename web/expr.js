@@ -108,7 +108,9 @@ async function aiDraft(current, kind, use) {
 export function exprEditor(value, o = {}) {
   const tall = !!o.height, pre = h('pre', { 'aria-hidden': 'true' }), nums = tall && h('pre', { class: 'gutter', 'aria-hidden': 'true' });
   const ta = h('textarea', { spellcheck: 'false', autocapitalize: 'off', 'aria-label': o.label || 'Expression', id: o.id, value: value || '', readonly: o.readonly, wrap: 'off', placeholder: o.placeholder });
-  const idle = o.hint || (tall ? 'Ctrl+Space shows suggestions' : ''), foot = h('div', { class: 'editor-foot', role: 'status' }, idle), pop = h('ul', { class: 'pop suggest', hidden: true, role: 'listbox' });
+  const leave = 'Press Escape then Tab to leave the editor.';
+  if (tall && !o.readonly) ta.setAttribute('aria-description', leave);
+  const idle = o.hint || (tall ? 'Ctrl+Space shows suggestions. ' + (o.readonly ? '' : leave) : ''), foot = h('div', { class: 'editor-foot', role: 'status' }, idle), pop = h('ul', { class: 'pop suggest', hidden: true, role: 'listbox' });
   const pane = h('div', { class: 'editor-text' }, pre, ta), inner = h('div', { class: 'editor-in' }, nums, pane), bar = h('div', { class: 'editor-bar' }), findBar = h('div', { class: 'editor-find', role: 'group', hidden: true });
   const el = h('div', { class: 'editor' + (tall ? ' tall' : '') + (o.compact ? ' compact' : ''), style: { height: o.height } }, tall && !o.readonly && bar, findBar, inner, foot);
   let bad = null, timer = null, problem = null, quiet = false, committed = ta.value;
@@ -306,7 +308,7 @@ export function exprEditor(value, o = {}) {
     if (!quiet && !e.isComposing && e.inputType === 'insertText') suggestTimer = setTimeout(() => suggest(false).catch(() => {}), 120);
   });
   ta.addEventListener('pointerdown', hide);
-  ta.addEventListener('blur', () => { hide(); if (!problem) say(idle); commit(); if (!tall && ta.value.trim()) check().catch(() => {}); });
+  ta.addEventListener('blur', () => { free = false; hide(); if (!problem) say(idle); commit(); if (!tall && ta.value.trim()) check().catch(() => {}); });
   inner.addEventListener('scroll', hide);
   ta.addEventListener('click', async e => {
     if (!(e.ctrlKey || e.metaKey)) return;
@@ -344,7 +346,10 @@ export function exprEditor(value, o = {}) {
     else if (ctrl && e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); tidy(); }
     else if (ctrl && e.key === '/') { e.preventDefault(); comment(); }
     else if (ctrl && tall && (e.key === 'f' || e.key === 'h')) { e.preventDefault(); finder(true); }
-    else if (e.key === 'Escape') free = true;
+    else if (e.key === 'Escape' && tall && !free) {
+      // Keep a containing dialog open for the following Tab. A second Escape closes it.
+      e.preventDefault(); e.stopPropagation(); free = true; if (!problem) say(leave);
+    }
     // Escape then Tab leaves the editor, so the keyboard is never trapped
     else if (e.key === 'Tab' && tall && !free && !ctrl) { e.preventDefault(); const multi = ta.value.slice(ta.selectionStart, ta.selectionEnd).includes('\n'); if (e.shiftKey) lines(t => t.replace(/^ {1,2}/gm, '')); else if (multi) lines(t => t.replace(/^/gm, '  ')); else put(ta.selectionStart, ta.selectionEnd, '  '); }
     else if (e.key === 'Enter' && o.compact && !e.shiftKey && !ta.value.includes('\n')) { e.preventDefault(); commit(); }

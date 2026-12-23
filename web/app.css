@@ -5,7 +5,7 @@
 
 :root {
   --ink: #1c1a27; --muted: #5d6072; --line: #d9dbe4; --soft: #eef0f5; --bg: #f5f6f9; --card: #fff;
-  --accent: #c2540a; --accent-ink: #fff; --wing: #f08a24; --good: #1b7f5c; --bad: #b3261e; --warn: #8a5a00; --info: #3d5a99;
+  --accent: #ac4908; --accent-ink: #fff; --wing: #f08a24; --good: #1b7f5c; --bad: #b3261e; --warn: #8a5a00; --info: #3d5a99;
   --night: #1c1a27; --r: 6px; --sh: 0 1px 2px rgb(28 26 39 / .08), 0 6px 20px rgb(28 26 39 / .08);
   font: 15px/1.5 system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif; color: var(--ink); background: var(--bg); accent-color: var(--accent);
 }
