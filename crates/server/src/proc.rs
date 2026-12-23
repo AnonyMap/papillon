@@ -575,7 +575,10 @@ fn finish_job(app: &App, c: &mut Conn, id: i64, kind: &str, tries: i32, r: Resul
             // During a rolling upgrade an older node can claim a job a newer one added.
             // Leave it for a newer node instead of counting it as a failure.
             // Parked after a day of that: no node here knows it, for example after going back a version.
-            if format!("{e:#}").starts_with("unknown job ") && tries < 1440 {
+            let unknown = format!("{e:#}").starts_with("unknown job ");
+            // Those tries don't count here either, or the first real failure would park it
+            let tries = if !unknown && c.execute("update pp_job set attempts=0 where id=$1 and error like 'unknown job %'", &[&id])? > 0 { 0 } else { tries };
+            if unknown && tries < 1440 {
                 c.execute("update pp_job set attempts=attempts+1, error=$2, run_at=now() + interval '1 minute' where id=$1", &[&id, &format!("{e:#}")])?;
             } else if patient(kind, &e) && tries < 80 {
                 // A mail server can be away for a weekend: hourly, for about three days

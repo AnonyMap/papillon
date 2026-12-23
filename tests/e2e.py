@@ -7751,6 +7751,7 @@ def main():
     exercise_model_functions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql, sql_one)
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_grid_parameters(Client(a,key=dk), sql)
+    exercise_process_leftovers(Client(a,key=dk),*(Client(a,n,passwords[n]) for n in ("ben","zed")),sql,sql_one)
     exercise_unused_files(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
     exercise_search_pages(Client(a,"dee",passwords["dee"]), sql)
     exercise_export_text(Client(a,key=dk), sql)
@@ -8719,6 +8720,29 @@ def process_priority(adm, app):
         eq("save process priority", adm("PUT", path, dict(version=obj["version"], model=obj["model"]))[0], 200)
         obj = adm("GET", path)[1]
         eq("reopen process priority", obj["model"].get("priority"), priority)
+
+def exercise_process_leftovers(adm, ben, zed, sql, sql_one):
+    """What older nodes and other processes leave behind for a running process."""
+    section("Jobs and tasks an older node left, and processes that cancel each other")
+    base = "/suite/api/studio/objects"
+    def step(i, kind, name, to, **k): return dict(dict(id=i,kind=kind,name=name,x=100*i+60,y=100,params=[],outputs=[],to=[dict(to=t) for t in to]),**k)
+    P = lambda n, e: dict(name=n,type="Any Type",expr=e)
+    def model(name, nodes, pvs=()):
+        c, r = adm("POST",base,dict(kind="processModel",name=name)); assert c == 200, r
+        path = base+"/"+r["uuid"]; o = adm("GET",path)[1]; m = o["model"]
+        m["pvs"] = [dict(name=n,type=t,parameter=True,required=False,hidden=False,value=None) for n,t in pvs]; m["nodes"] = nodes
+        c, x = adm("PUT",path,dict(version=o["version"],model=m)); assert c == 200, x
+        return r["uuid"]
+    def start(uid):
+        c, r = adm("POST",f"{base}/{uid}/start",dict(inputs={})); assert c == 200, r
+        return r["id"]
+
+    # An older node counted this job as unknown nine times. Its first real failure is the first
+    job = "payload->>'process'='left over'"
+    assert sql("""insert into pp_job(kind,payload,run_at,attempts,error) values ('timer','{"process":"left over"}',now(),9,'unknown job timer')""")
+    until(lambda: sql_one(f"select error from pp_job where {job}")=="bad job",10)
+    eq("tries on nodes that don't know a job aren't failures",sql_one(f"select attempts,isfinite(run_at),error from pp_job where {job}"),"1|t|bad job")
+    assert sql(f"delete from pp_job where {job}")
 
 def exercise_unused_files(adm, designer, sql, sql_one):
     section("Files nothing uses")
