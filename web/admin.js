@@ -1,7 +1,7 @@
 import { processVariables, entryControl, fieldValue } from './render.js';
 import { term, setTerminology } from './terms.js';
 // Admin console, for whoever runs the servers.
-import { processSteps, pauseButton, processStatus, quickTasks, visit, stay, Left, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, loadProblem, problemDetails, field, input, select, dialog, ago, bytes, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
+import { passwordBox, processSteps, pauseButton, processStatus, quickTasks, visit, stay, Left, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, loadProblem, problemDetails, field, input, select, dialog, ago, bytes, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
 const enc = encodeURIComponent, PAGES = { overview: 'Overview', get health() { return term('healthcheck'); }, branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', files: 'Unused files', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 let drawing = 0;
 export async function open([p = 'overview', x]) {
@@ -31,7 +31,12 @@ const again = async here => {
   if (location.pathname === path) lists().forEach((l, i) => places[i] && l.restore?.(places[i]));
 };
 const kv = o => h('dl', { class: 'kv' }, o.flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)]));
-const secret = (t, note, s) => dialog(t, [h('p', {}, note), h('p', { class: 'out code' }, s)], [['Copy', async () => { await navigator.clipboard.writeText(s); toast('Copied'); return false; }], ['Done', () => {}, 'primary']]);
+const secret = (t, note, s) => dialog(t, [h('p', {}, note), h('p', { class: 'out code' }, s)], [['Copy', async () => {
+  // Browsers only offer the clipboard over HTTPS
+  try { await navigator.clipboard.writeText(s); toast('Copied'); }
+  catch { getSelection().selectAllChildren(document.querySelector('dialog[open]:last-of-type .code')); toast('The text is selected. Press Ctrl+C to copy it'); }
+  return false;
+}], ['Done', () => {}, 'primary']]);
 // Keep only one page of rows (including email bodies) in the browser.
 // Cursors belong to the submitted filters, even while the next search is being typed.
 async function historyList(list, hint, statuses, render) {
@@ -183,7 +188,13 @@ const V = {
   },
   async users(_, reload) {
     const l = await api('GET', 'admin/users');
-    const edit = u => { const zone = zonePicker(u?.zone), supervisor = select([['', 'None'], ...l.filter(x => x.username !== u?.username && (x.active || x.username === u?.supervisor)).map(x => x.username)], u?.supervisor || ''), department = input(u?.department), f = input(u?.firstName), s = input(u?.lastName), e = input(u?.email, { type: 'email' }), n = input(u?.username, { readonly: !!u }), r = select([['user', 'User: uses apps'], ['designer', `Designer: builds apps in ${term('designer')}`], ['admin', 'Administrator: everything']], u?.role || 'user'), ends = input(u?.expires, { type: 'date', disabled: u?.username === session.user.username }); dialog(u ? 'Change ' + u.username : 'New user', [field('Username', n), field('First name', f), field('Last name', s), field('Email', e), field('Department', department), field('Time zone', zone), field('Role', r), u && field('Supervisor', supervisor), field('Expires', ends, 'The account stops working at the start of this day, UTC. Leave empty for no end')], [['Save', async () => { const b = { username: n.value, firstName: f.value, lastName: s.value, email: e.value, department: department.value, zone: zone.value, role: r.value, supervisor: supervisor.value, ...(ends.disabled ? {} : { expires: ends.value }) }; if (u) await api('PUT', 'admin/users/' + enc(u.username), b); else { const x = await api('POST', 'admin/users', b); secret('User created', `Give ${n.value} this one-time password. It isn’t shown again.`, x.password); } reload(); }, 'primary']]); };
+    const edit = u => { const zone = zonePicker(u?.zone), supervisor = select([['', 'None'], ...l.filter(x => x.username !== u?.username && (x.active || x.username === u?.supervisor)).map(x => x.username)], u?.supervisor || ''), department = input(u?.department), f = input(u?.firstName), s = input(u?.lastName), e = input(u?.email, { type: 'email' }), n = input(u?.username, { readonly: !!u }), r = select([['user', 'User: uses apps'], ['designer', `Designer: builds apps in ${term('designer')}`], ['admin', 'Administrator: everything']], u?.role || 'user'), ends = input(u?.expires, { type: 'date', disabled: u?.username === session.user.username }); dialog(u ? 'Change ' + u.username : 'New user', [field('Username', n), field('First name', f), field('Last name', s), field('Email', e), field('Department', department), field('Time zone', zone), field('Role', r), u && field('Supervisor', supervisor), field('Expires', ends, 'The account stops working at the start of this day, UTC. Leave empty for no end')], [['Save', async () => { const b = { username: n.value, firstName: f.value, lastName: s.value, email: e.value, department: department.value, zone: zone.value, role: r.value, supervisor: supervisor.value, ...(ends.disabled ? {} : { expires: ends.value }) }; 
+      // Only what was changed here, with what it was before, so another administrator's edit isn't undone
+      if (u) {
+        const was = { firstName: u.firstName || '', lastName: u.lastName || '', email: u.email || '', department: u.department || '', zone: u.zone || '', role: u.role, supervisor: u.supervisor || '', expires: u.expires || '' };
+        const changed = Object.keys(was).filter(k => k in b && b[k].trim() !== was[k]);
+        if (changed.length) await api('PUT', 'admin/users/' + enc(u.username), { ...Object.fromEntries(changed.map(k => [k, b[k]])), was: Object.fromEntries(changed.map(k => [k, was[k]])) });
+      } else { const x = await api('POST', 'admin/users', b); secret('User created', `Give ${n.value} this one-time password. It isn’t shown again.`, x.password); } reload(); }, 'primary']]); };
     return [head('Users', null, btn('Default time zone', async () => {
       const zone = zonePicker(await stay(api('GET', 'admin/zone')), false);
       dialog('Default time zone', field('Time zone', zone), [['Cancel', () => {}], ['Save', async () => {
@@ -195,7 +206,7 @@ const V = {
     }, 'small'), btn('Change', () => edit(u), 'small'), session.twoStep && btn('Reset two-step', async () => {
       if (!await confirmBox('Reset two-step sign-in for ' + u.username + '?', 'This signs them out and removes their authenticator and recovery codes.', 'Reset')) return;
       await api('POST', 'admin/users/' + enc(u.username) + '/reset-two-step'); toast('Two-step sign-in reset');
-    }, 'small'), btn('Reset password', async () => { if (!await confirmBox(`Reset ${u.username}’s password?`, 'They are signed out everywhere and get a new one-time password.', 'Reset')) return; const r = await api('POST', `admin/users/${enc(u.username)}/reset`); secret('Password reset', `Give ${u.username} this one-time password. It isn’t shown again.`, r.password); }, 'small'), btn(u.active ? 'Turn off' : 'Turn on', async () => { await api('PUT', 'admin/users/' + enc(u.username), { active: !u.active }); reload(); }, 'small'))]))];
+    }, 'small'), u.username === session.user.username ? btn('Change password', passwordBox, 'small') : btn('Reset password', async () => { if (!await confirmBox(`Reset ${u.username}’s password?`, 'They are signed out everywhere and get a new one-time password.', 'Reset')) return; const r = await api('POST', `admin/users/${enc(u.username)}/reset`); secret('Password reset', `Give ${u.username} this one-time password. It isn’t shown again.`, r.password); }, 'small'), btn(u.active ? 'Turn off' : 'Turn on', async () => { await api('PUT', 'admin/users/' + enc(u.username), { active: !u.active }); reload(); }, 'small'))]))];
   },
   async groups(_, reload) {
     const l = await api('GET', 'admin/groups');
@@ -221,7 +232,12 @@ const V = {
           await api('PUT', 'admin/groups/' + enc(g.uuid) + '/rules', { rules }); reload();
         }, 'primary']], 'mid');
     };
-    return [head('Groups', 'Members are kept per environment: importing a package adds members but never removes any. A group added to another is its subgroup: its members count as members of both.'), table(['Group', 'Members', ''], l.map(g => [h('div', {}, h('strong', {}, g.name), h('div', { class: 'muted' }, g.description), (() => { const up = l.filter(p => p.members.some(m => m.group && m.id === g.uuid)); return up.length > 0 && h('div', { class: 'muted' }, 'Part of ', up.map(p => p.name).join(', ')); })()), h('div', { class: 'row' }, g.members.map(m => h('span', { class: 'chip' }, icon(m.group ? 'users' : 'user'), m.label, m.byRule && ' (rule)', m.direct && h('button', { type: 'button', 'aria-label': `Remove ${m.label}`, onclick: act(() => set(g.uuid, m.id, m.group, true)) }, icon('times'))))), h('div', { class: 'row' }, btn('Add', () => add(g), 'small'), btn('Rules (' + g.rules.length + ')', () => rules(g), 'small'))]))];
+    return [head('Groups', 'Members are kept per environment: importing a package adds members but never removes any. A group added to another is its subgroup: its members count as members of both.', btn('New group', () => {
+      const name = input(), about = input();
+      dialog('New group', [field('Name', name), field('Description', about), h('p', { class: 'muted' }, 'To package a group with an application, add it to that application in ' + term('designer') + '.')], [['Cancel', () => {}], ['Create', async () => {
+        await api('POST', 'studio/objects', { kind: 'group', name: name.value.trim(), description: about.value.trim() }); reload();
+      }, 'primary']]); name.focus();
+    }, 'primary')), table(['Group', 'Members', ''], l.map(g => [h('div', {}, h('strong', {}, g.name), h('div', { class: 'muted' }, g.description), (() => { const up = l.filter(p => p.members.some(m => m.group && m.id === g.uuid)); return up.length > 0 && h('div', { class: 'muted' }, 'Part of ', up.map(p => p.name).join(', ')); })()), h('div', { class: 'row' }, g.members.map(m => h('span', { class: 'chip' }, icon(m.group ? 'users' : 'user'), m.label, m.byRule && ' (rule)', m.direct && h('button', { type: 'button', 'aria-label': `Remove ${m.label}`, onclick: act(() => set(g.uuid, m.id, m.group, true)) }, icon('times'))))), h('div', { class: 'row' }, btn('Add', () => add(g), 'small'), btn('Rules (' + g.rules.length + ')', () => rules(g), 'small'))]))];
   },
   async signin(_, reload) {
     const [d, groups, sc, logins] = await Promise.all([api('GET', 'admin/idps'), api('GET', 'admin/groups'), api('GET', 'admin/scim'), historyList('logins', 'username or address', [['success', 'Success'], ['failed', 'Failed']], rows =>

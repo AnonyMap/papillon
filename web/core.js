@@ -566,7 +566,7 @@ function passwordForm(done) {
   const o = input('', { type: 'password', autocomplete: 'current-password', required: true }), p = input('', { type: 'password', autocomplete: 'new-password', required: true, minlength: 10 }), err = h('p', { class: 'error', role: 'alert' });
   return h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await api('POST', 'password', { old: o.value, new: p.value }); await done(); } catch (x) { err.textContent = x.message; } } }, field('Current password', o), field('New password', p, 'Avoid common passwords and your username.'), err, h('button', { class: 'btn primary' }, 'Change password'));
 }
-function passwordBox() { const d = dialog('Change password', passwordForm(() => { d.close(); toast('Password changed. Other devices were signed out'); })); }
+export function passwordBox() { const d = dialog('Change password', passwordForm(() => { d.close(); toast('Password changed. Other devices were signed out'); })); }
 function setup() {
   const p = input('', { type: 'password', autocomplete: 'current-password' });
   dialog('Two-step sign-in', [h('p', {}, 'Use an authenticator app with your Papillon password. Setup signs out other devices.'), field('Current password', p)], [
@@ -649,7 +649,7 @@ export async function route() {
       h('p', {}, 'Your Papillon session has ended.'), btn('Sign in again', () => go('/suite/', true)))), 'Signed out');
   }
   if (!session.user) return signIn();
-  if (session.user.must_change) return mount(h('main', { class: 'signin' }, h('div', {}, h('h1', {}, 'Choose a password'), h('p', {}, 'Your current password has expired or must be changed.'), passwordForm(async () => { session.user.must_change = false; route(); }))), 'Choose a password');
+  if (session.user.must_change) return mount(h('main', { class: 'signin' }, h('div', {}, h('h1', {}, 'Choose a password'), h('p', {}, 'Choose your own password to go on. A one-time password works only once, and an old one can expire.'), passwordForm(async () => { session.user.must_change = false; route(); }))), 'Choose a password');
   const seg = where();
   try {
     // Designer used to be called Studio

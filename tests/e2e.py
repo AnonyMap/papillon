@@ -2899,6 +2899,35 @@ def exercise_routine_cursors(adm, sql, sql_one):
     assert sql("""drop function appdata.list_rows, appdata.two_lists, appdata.named_list;
         drop procedure appdata.open_list; delete from appdata.call_log where note='both'""")
 
+def exercise_account_edits(adm, sql_one):
+    section("Two administrators, one account")
+    users = "/suite/api/admin/users"
+    code, made = adm("POST", users, dict(username="rae", firstName="Rae", lastName="Moss", email="rae@example.org", role="user", department="Finance"))
+    assert code == 200, made
+    def change(now, **was): return adm("PUT", users+"/rae", now | dict(was=was))
+    def read(): return next(u for u in adm("GET", users)[1] if u["username"] == "rae")
+    eq("one changes the department", change(dict(department="Legal"), department="Finance")[0], 200)
+    eq("the other changes the email", change(dict(email="rae.moss@example.org"), email="rae@example.org")[0], 200)
+    eq("both changes stay", (read()["department"], read()["email"]), ("Legal", "rae.moss@example.org"))
+    code, said = change(dict(department="Sales"), department="Finance")
+    check("a value somebody else changed isn't overwritten", code == 409 and "department of rae" in said["error"] and read()["department"] == "Legal", said)
+    eq("the same change twice is fine", change(dict(department="Legal"), department="Finance")[0], 200)
+    for bad in ("not-an-email", "a b@example.org", "@example.org", "rae@"):
+        eq("a mistyped email is refused", (adm("PUT", users+"/rae", dict(email=bad))[0], adm("POST", users, dict(username="rae2", role="user", email=bad))[0]), (400, 400))
+    eq("no address is fine", adm("PUT", users+"/rae", dict(email=""))[0], 200)
+    code, said = adm("POST", users+"/ADMIN/reset", {})
+    check("an administrator can't reset their own password away", code == 400 and "account" in said["error"], said)
+    eq("and stays signed in", adm("GET", "/suite/api/me")[0], 200)
+    ids = []
+    for name in ("Outer circle", "Middle circle", "Inner circle"):
+        code, g = adm("POST", "/suite/api/studio/objects", dict(kind="group", name=name)); assert code == 200, g
+        ids.append(g["uuid"])
+    def put(g, m): return adm("POST", f"/suite/api/admin/groups/{g}/members", dict(id=m, group=True))
+    eq("groups nest", (put(ids[0], ids[1])[0], put(ids[1], ids[2])[0]), (200, 200))
+    code, said = put(ids[2], ids[0])
+    eq("but never inside themselves", (code, said["error"]), (400, "Inner circle is already inside Outer circle, so it can't contain it"))
+    eq("nothing was added", sql_one(f"select count(*) from pp_group_member where grp='{ids[2]}' and is_group"), "0")
+
 def exercise_task_pages(adm, sql, sql_one):
     pid = sql_one("""insert into pp_process(model,model_version,name,status,pvs,state,initiator)
         values ('inbox-test',1,'Inbox%Desk','active','{}','{}','admin') returning id""").splitlines()[0]
@@ -8410,6 +8439,7 @@ def main():
     exercise_form_controls(Client(a,key=dk))
     exercise_row_identity(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
     exercise_late_answers(Client(a,key=dk))
+    exercise_account_edits(Client(a,key=dk), sql_one)
     exercise_rule_fields(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_grid_permissions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_grid_downloads(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql_one)

@@ -351,6 +351,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("POST", ["users"]) => {
             let j = r.json()?;
             let s = |k: &str| j[k].as_str().unwrap_or("").trim().to_string();
+            mailable(&s("email"))?;
             let pw = create_user(&mut c, &s("username"), &s("firstName"), &s("lastName"), &s("email"), &s("role"), None, &s("department"), &s("zone"), expiry(&j)?.filter(|d| !d.is_empty()).as_deref(), &[], &u.username)?;
             note("user-create", &s("username"));
             js(json!({ "password": pw }))
@@ -359,6 +360,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let j = r.json()?;
             if *n == u.username && (j["active"] == false || j["role"].as_str().is_some_and(|x| x != "admin")) { bail!("You can't remove your own administrator access") }
             if *n == u.username && expiry(&j)?.is_some_and(|d| !d.is_empty()) { bail!("You can't set an expiry date on your own account") }
+            if let Some(e) = j["email"].as_str() { mailable(e.trim())? }
             let mut t = c.transaction()?;
             let Some(changes) = edit_user(&mut t, n, &j)? else { return deny(404, "No such person") };
             if j["active"] == false { t.execute("delete from pp_session where username=$1", &[n])?; }
@@ -379,6 +381,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             note("user-unlock", &if addresses.is_empty() { n.to_string() } else { format!("{n}, clearing addresses {}", addresses.join(" ")) });
             ok()
         }
+        // Signing yourself out with a password only this page shows could lock the last administrator out
+        ("POST", ["users", n, "reset"]) if n.eq_ignore_ascii_case(&u.username) => deny(400, "Change your own password under your account, at the top right"),
         ("POST", ["users", n, "reset"]) => { let pw = reset(&mut c, n, None, &u.username)?; note("password-reset", n); js(json!({ "password": pw })) }
         ("GET", ["groups"]) => {
             let reg = app.store.fresh(&mut c)?;
@@ -429,7 +433,16 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 t.execute("delete from pp_group_member where grp=$1 and lower(member)=lower($2) and is_group=$3", &[g, &m, &is])?;
             }
             else {
-                if is { if reg.get(m).is_none_or(|o| o.kind != "group") || m == *g { bail!("Choose another group") } } else if t.query_opt("select 1 from pp_user where username=$1", &[&m])?.is_none() { bail!("There is no user named {m}") }
+                if is {
+                    if reg.get(m).is_none_or(|o| o.kind != "group") || m == *g { bail!("Choose another group") }
+                    // Groups inside each other would give everyone in either the access of both
+                    t.execute("select pg_advisory_xact_lock(7271006)", &[])?;
+                    if t.query_opt("with recursive sub(id) as (select $1::text union select x.member from pp_group_member x join sub on sub.id=x.grp where x.is_group)
+                        select 1 from sub where id=$2", &[&m, g])?.is_some() {
+                        let name = |id: &str| reg.get(id).map_or(id.to_string(), |o| o.name.clone());
+                        bail!("{} is already inside {}, so it can't contain it", name(g), name(m))
+                    }
+                } else if t.query_opt("select 1 from pp_user where username=$1", &[&m])?.is_none() { bail!("There is no user named {m}") }
                 t.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[g, &m, &is])?;
             }
             store::audit(&mut t,&u.username,"group-change",g,&detail)?;
@@ -698,6 +711,12 @@ fn expiry(j: &J) -> Result<Option<String>> {
     if date <= chrono::Utc::now().date_naive() { bail!("Choose an expiry date after today, or turn the account off") }
     Ok(Some(date.to_string()))
 }
+/// Catches slips of the pen. Whether mail arrives, only sending can tell
+fn mailable(e: &str) -> Result<()> {
+    let whole = e.split_once('@').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('@')) && !e.contains(|c: char| c.is_whitespace() || c.is_control());
+    if !e.is_empty() && !whole { bail!("Enter an email address like name@example.org") }
+    Ok(())
+}
 const TURNED_OFF: &str = "active true to false";
 /// Returns what changed, for the audit record: access in full, personal details by name only.
 pub fn edit_user(c: &mut impl postgres::GenericClient, n: &str, j: &J) -> Result<Option<String>> {
@@ -714,6 +733,11 @@ pub fn edit_user(c: &mut impl postgres::GenericClient, n: &str, j: &J) -> Result
     // Account edits take turns, so two administrators can't each take away the other's lasting access at once
     c.execute("select pg_advisory_xact_lock(7271003)", &[])?;
     let Some(before) = c.query_opt(read, &[&n])?.map(|r| r.get::<_, J>(0)) else { return Ok(None) };
+    // The form says what it was opened with. A value somebody else changed since then isn't put back unseen
+    if let Some(k) = j["was"].as_object().into_iter().flatten().find_map(|(k, v)| (before.get(k).is_some_and(|b| b.as_str().unwrap_or("") != v.as_str().unwrap_or("")) && before[k] != j[k]).then_some(k)) {
+        let what = match k.as_str() { "firstName" => "first name", "lastName" => "last name", "zone" => "time zone", "expires" => "expiry date", k => k };
+        return crate::http::deny(409, &format!("Somebody else changed the {what} of {n} in the meantime. Close this, open it again and make your change once more"))
+    }
     // The form sends the date back unchanged, and it may have passed
     let expires = if j["expires"] == before["expires"] { None } else { expiry(j)? };
     c.execute("update pp_user set first_name=coalesce($2,first_name), last_name=coalesce($3,last_name), email=coalesce($4,email), role=coalesce($5,role), active=coalesce($6,active), supervisor=case when $7::text is null then supervisor else nullif($7,'') end, department=coalesce($8,department), zone=coalesce($9,zone), expires_on=case when $10::text is null then expires_on else nullif($10,'')::date end where username=$1", &[&n, &s("firstName"), &s("lastName"), &s("email"), &s("role"), &j["active"].as_bool(), &s("supervisor"), &s("department"), &s("zone"), &expires])?;
