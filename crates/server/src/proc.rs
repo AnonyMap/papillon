@@ -339,6 +339,16 @@ fn quick_name(h: &PHost, e: &Engine, s: &State, pvs: &Fields, node: i64) -> Opti
     }).then_some(name)
 }
 
+/// The step a process that was just started has failed on, and why.
+pub fn stopped_at(h: &PHost, id: i64) -> Result<Option<(String, String)>> {
+    let row = h.c.borrow_mut().query_opt("select model,model_version,(select t from jsonb_array_elements(state->'tokens') t where t->>'state'='error' limit 1)
+        from pp_process where id=$1 and status='paused'", &[&id])?;
+    let Some(row) = row else { return Ok(None) };
+    let Some(token) = row.get::<_, Option<J>>(2) else { return Ok(None) };
+    let m = model(h, row.get(0), row.get(1))?;
+    let name = m.nodes.iter().find(|n| Some(n.id) == token["node"].as_i64()).map_or("a step", |n| &n.name).to_string();
+    Ok(Some((name, token["message"].as_str().unwrap_or_default().to_string())))
+}
 /// Whether any running process offers quick tasks, so Home leaves the button out where nobody uses them.
 pub fn has_quick_tasks(h: &PHost) -> Result<bool> {
     Ok(h.c.borrow_mut().query_one("select exists(select from pp_process where quick and status='active' and held_by='{}')", &[])?.get(0))
@@ -423,7 +433,11 @@ fn task_with(h: &PHost, id: i64, lock: bool) -> Result<Task> {
         coalesce(exists(select 1 from unnest(t.pool) p where p like 'user:%'),false),p.held_by<>'{}'
         from pp_task t join pp_process p on p.id=t.process where t.id=$1 and (exists(select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($2)) or (a.kind='group' and a.id=any($3)))) or $4)", &[&id, &h.user.username, &groups, &h.user.admin()])?;
     let Some(r) = r else { bail!("This task doesn't exist or isn't assigned to you") };
-    if !matches!(r.get::<_, String>(5).as_str(), "assigned" | "accepted") { return crate::http::deny(409, "This task is already finished") }
+    match r.get::<_, String>(5).as_str() {
+        "assigned" | "accepted" => {}
+        "cancelled" => return crate::http::deny(409, "This task was closed because its process was cancelled or went on without it"),
+        _ => return crate::http::deny(409, "This task is already finished"),
+    }
     if lock && r.get::<_,bool>(20) { return pause::stopped() }
     Ok(Task { held: r.get(20), can_go_back: r.get(17), restored: r.get(18), process_name: r.get(15), started: r.get::<_, chrono::DateTime<chrono::Utc>>(16).naive_utc(), priority: r.get(14), instance: r.get(13), types: r.get(12), version: r.get(7), shared: r.get(10), can_return: r.get(11), people: r.get(19), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
 }

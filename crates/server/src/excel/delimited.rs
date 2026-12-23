@@ -6,6 +6,7 @@ const SAVE: &str = "Open the original with the correct encoding in Excel and sav
 const SEPARATOR: &str = "Unclear CSV separator. Save as CSV UTF-8 with one separator and quote cells containing it";
 
 pub(crate) fn decode(bytes: &[u8], encoding: &str) -> Result<String> {
+    ensure!(!bytes.starts_with(b"PK\x03\x04"), "This is an Excel workbook or a ZIP file, not a CSV file. Open it in Excel and save it as CSV UTF-8");
     // Invalid UTF-8 alone cannot identify a Windows code page. Only use it
     // when the caller identifies it. A Unicode signature must agree.
     let text = match encoding.trim().to_ascii_lowercase().as_str() {

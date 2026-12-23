@@ -631,7 +631,10 @@ pub fn import(
     let mut add = |j: usize, label: String| -> Result<()> {
         let col = t.cols.iter().find(|c| c.calc.is_none() &&
             (c.name.eq_ignore_ascii_case(label.trim()) || c.column.eq_ignore_ascii_case(label.trim())))
-            .with_context(|| format!("Row {}, column {}: unknown import column {label}", offset+1, j+1))?;
+            .with_context(|| {
+                let names: Vec<_> = t.cols.iter().filter(|c| c.calc.is_none()).take(30).map(|c| c.name.as_str()).collect();
+                format!("Row {}, column {}: unknown import column {label}. Use one of these: {}", offset+1, j+1, names.join(", "))
+            })?;
         ensure!(!keys.iter().any(|(i,k)| *i == j || k.column == col.column),
             "Row {}, column {}: duplicate import column {}", offset+1, j+1, col.name);
         keys.push((j, col));

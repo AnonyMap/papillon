@@ -8525,6 +8525,7 @@ def main():
     exercise_crossing_uploads(Client(a,key=dk),b,sql,sql_one)
     exercise_random_writes(Client(a,key=dk),b,sql,sql_one)
     exercise_history_and_waits(Client(a,key=dk),Client(a,"ben",passwords["ben"]),sql,sql_one,Client(a,"dee",passwords["dee"]))
+    exercise_stopped_processes(Client(a,key=dk),Client(a,"ben",passwords["ben"]),sql,sql_one)
     exercise_process_leftovers(Client(a,key=dk),*(Client(a,n,passwords[n]) for n in ("ben","zed")),sql,sql_one)
     exercise_unused_files(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
     exercise_search_pages(Client(a,"dee",passwords["dee"]), sql)
@@ -10290,6 +10291,43 @@ def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
     eq("the download stays intact",adm.raw("GET",url)[1],data.getvalue())
     eq("slide preview checks the extension",adm("GET",docs+adm.upload("Review.txt",b"Text")+"?preview=slides")[0],400)
     check("broken deck suggests download","Download" in adm("GET",docs+adm.upload("Broken.pptx",b"bad")+"?preview=slides")[1]["note"])
+
+def exercise_stopped_processes(adm, ben, sql, sql_one):
+    section("Processes that stop or wait say so")
+    S = "/suite/api/studio/"
+    def step(i, kind, name, to, **k): return dict(dict(id=i,kind=kind,name=name,x=100*i+60,y=100,params=[],outputs=[],to=[dict(to=t) for t in to]),**k)
+    def model(name, nodes):
+        c, r = adm("POST", S+"objects", dict(kind="processModel", name=name)); assert c == 200, r
+        return r["uuid"], change(r["uuid"], nodes)
+    def change(uuid, nodes):
+        o = adm("GET", S+"objects/"+uuid)[1]
+        c, r = adm("PUT", S+"objects/"+uuid, dict(version=o["version"], model=dict(o["model"], nodes=nodes))); assert c == 200, r
+        return r["version"]
+    def nodes(expr): return [step(0,"core.0","Start",[1]), step(1,"internal.16","Load parts",[2],outputs=[dict(target="",expr=expr)]), step(2,"core.1","End",[])]
+    broken, first = model("Stops at once", nodes('error("No parts here")'))
+    c, run = adm("POST", f"{S}objects/{broken}/start", dict(inputs={})); assert c == 200, run
+    pid = run["id"]
+    eq("a process that fails at once is stopped", sql_one(f"select status from pp_process where id={pid}"), "paused")
+    second = change(broken, nodes('"fixed"'))
+    view = adm("GET", f"/suite/api/processes/{pid}/repair")[1]
+    eq("Repair knows both versions", (view["version"], view["latest"]), (first, second))
+    child, _ = model("Waiting child", [step(0,"core.0","Start",[1]), step(1,"internal.17","Check credit",[2],
+        assignees=[dict(kind="user",value="ben")],form=dict(expression='a!textField(label:"Note")',inputs=[])), step(2,"core.1","End",[])])
+    parent, _ = model("Waiting parent", [step(0,"core.0","Start",[1]), step(1,"internal.38","Ask",[2],sub=dict(model=child,wait=True,inputs=[],outputs=[])), step(2,"core.1","End",[])])
+    c, run = adm("POST", f"{S}objects/{parent}/start", dict(inputs={})); assert c == 200, run
+    kid = int(sql_one(f"select id from pp_process where parent={run['id']}"))
+    above, below = (adm("GET", f"{S}process/{i}")[1] for i in (run["id"], kid))
+    eq("a parent names the subprocess it waits for", above["steps"][-1]["child"], dict(id=kid, name="Waiting child"))
+    eq("and the subprocess its parent", below["parent"], run["id"])
+    who = sql_one("select coalesce(nullif(trim(first_name||' '||last_name),''),username) from pp_user where username='ben'")
+    eq("an open task says who has it", below["steps"][-1]["people"], [who])
+    task = int(sql_one(f"select id from pp_task where process={kid}"))
+    assert sql(f"update pp_task set deadline='2026-01-02 03:04Z' where id={task}")
+    check("its form knows the deadline", Screen(ben,kind="task",id=task).r["task"]["deadline"].startswith("2026-01-02T03:04"))
+    eq("cancel the subprocess", adm("POST", f"/suite/api/admin/processes/{kid}/cancel")[0], 200)
+    c, said = ben("POST", "/suite/api/screen", dict(kind="task", id=task))
+    check("a cancelled task isn't called finished", c == 409 and "cancelled" in said["error"], (c, said))
+
 
 def exercise_process_leftovers(adm, ben, zed, sql, sql_one):
     """What older nodes and other processes leave behind for a running process."""

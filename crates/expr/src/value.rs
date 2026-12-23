@@ -217,8 +217,8 @@ impl Value {
             "integer" | "int" | "long" | "number (integer)" => v.int().map_or(Value::Null, Value::Int),
             "decimal" | "double" | "float" | "number (decimal)" => v.num().map_or(Value::Null, Value::Dec),
             "boolean" => if blank { Value::Null } else { Value::Bool(v.truthy()) },
-            "date" => if blank { Value::Null } else { Value::Date(v.date().ok_or_else(|| ExprError::new(format!("Cannot read “{}” as a date", v.to_text())))?) },
-            "datetime" | "timestamp" | "date and time" => if blank { Value::Null } else { Value::DateTime(v.datetime().ok_or_else(|| ExprError::new(format!("Cannot read “{}” as a date and time", v.to_text())))?) },
+            "date" => if blank { Value::Null } else { Value::Date(v.date().ok_or_else(|| ExprError::new(format!("Cannot read “{}” as a date. Write it like 2026-01-31", v.to_text())))?) },
+            "datetime" | "timestamp" | "date and time" => if blank { Value::Null } else { Value::DateTime(v.datetime().ok_or_else(|| ExprError::new(format!("Cannot read “{}” as a date and time. Write it like 2026-01-31 14:30", v.to_text())))?) },
             "time" => match &v {
                 Value::Time(_) => v,
                 Value::DateTime(d) => Value::Time(d.time()),

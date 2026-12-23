@@ -55,7 +55,8 @@ pub fn repair_view(h: &PHost, id: i64) -> Result<J> {
         .iter()
         .map(|p| json!({"name":p.name,"type":p.ty,"required":p.required,"value":vars.get(&p.name).map(Value::to_plain_json)}))
         .collect();
-    Ok(json!({"revision":r.get::<_,&str>(4),"tokens":tokens,"variables":variables}))
+    let latest = h.reg.get(r.get(0)).filter(|o| o.data["published"] != false).map(|o| o.version);
+    Ok(json!({"version":r.get::<_,i32>(1),"latest":latest,"revision":r.get::<_,&str>(4),"tokens":tokens,"variables":variables}))
 }
 
 fn checked_value(host: Option<&PHost>, ty: &str, j: &J) -> Result<Value> {

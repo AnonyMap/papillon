@@ -428,7 +428,8 @@ function processActivity(box, app, data, filter) {
   const search = input(filter.q, { type: 'search', placeholder: 'Process, ID, model or initiator', 'aria-label': 'Filter processes', maxlength: 400, style: { width: 'min(320px, 100%)' } });
   const status = select([['', 'All statuses'], ...Object.entries(states)], filter.status || '', { 'aria-label': 'Process status' });
   const results = h('div', {}), summary = h('span', { role: 'status' }), picked = new Set();
-  const actions = { pause: 'Pause', resume: 'Resume', retry: 'Retry failed steps', cancel: 'Cancel processes' };
+  // One step at a time goes through Repair, which anyone who manages the model can use
+  const actions = { pause: 'Pause', resume: 'Resume', ...(admin() && { retry: 'Retry failed steps' }), cancel: 'Cancel processes' };
   const action = select(Object.entries(actions), 'pause', { 'aria-label': 'Bulk action' });
   const pending = new Map();
   const apply = btn('Apply', async () => {
@@ -538,8 +539,9 @@ function processDetails(opener, x, summary, label, columns, rows) {
 
 async function processBox(p, opener) {
   const x = await stay(api('GET', 'studio/process/' + p.id));
-  processDetails(opener, x, [h('p', { class: 'muted' }, `Process ${p.id}, ${processStatus(x)}`),
-    p.repair && pauseButton({ ...x, id: p.id }, () => { go(location.pathname, true); }),
+  const again = () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); go(location.pathname, true); };
+  processDetails(opener, x, [h('p', { class: 'muted' }, `Process ${p.id}, ${processStatus(x)}` + (x.parent ? `. Subprocess of process ${x.parent}` : '')),
+    p.repair && h('div', { class: 'row' }, pauseButton({ ...x, id: p.id }, again), repairButton({ ...x, id: p.id }, again)),
     x.status === 'active' && x.state.quick?.length && await quickTasks(p.id),
     x.status === 'active' && p.stuck && h('p', { class: 'down' }, p.stuck)],
     'Steps so far');

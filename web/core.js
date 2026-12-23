@@ -127,6 +127,12 @@ export function toast(m, bad) {
   const e = h('div', { class: 'toast' + (bad ? ' bad' : ''), role: bad ? 'alert' : 'status' }, m);
   t.append(e); setTimeout(() => e.remove(), bad ? 9000 : 3500);
 }
+/** A process can stop at its very first step. Whoever started it should hear that instead of “Started”. */
+export function stoppedNote(r) {
+  if (!r?.stopped) return false;
+  toast(`Started, but it stopped at “${r.stopped}”. ` + (r.reason || 'Ask the people who manage this app to look at it.'), true);
+  return true;
+}
 /** Runs an action from a button, showing any problem. */
 const running = new WeakMap();
 export const act = f => async ev => {
@@ -185,7 +191,7 @@ export async function quickTasks(process) {
 }
 export function pauseButton(p, reload) {
   if (!['active', 'paused'].includes(p.status)) return null;
-  if (p.parentPaused) return h('span', { class: 'muted' }, 'Resume the parent first');
+  if (p.parentPaused) return h('span', { class: 'muted' }, 'Resume the parent first' + (p.parent ? ' (process ' + p.parent + ')' : ''));
   return btn(p.held ? 'Resume' : 'Pause', async e => {
     const box = e.currentTarget.closest('dialog');
     await stay(api('POST', 'processes/' + p.id + (p.held ? '/resume' : '/pause'), {}));
@@ -325,8 +331,8 @@ export function listTable(heads, rows, empty, whole = false, place) {
   return box;
 }
 
-export function problemDetails(message, summary = 'Error details') {
-  return message && h('details', { class: 'problem-details' }, h('summary', { class: 'down' }, summary),
+export function problemDetails(message, summary = 'Error details', open = false) {
+  return message && h('details', { class: 'problem-details', open }, h('summary', { class: 'down' }, summary),
     h('pre', { class: 'out', tabindex: 0 }, message));
 }
 
@@ -731,14 +737,18 @@ export function repairButton(p, reload) {
       explain();
     }
     show();
-    dialog('Repair process ' + p.id, [h('h3', {}, p.name), x.tokens.length > 0 && field('Step', step), choices,
+    // Saving the model doesn't change processes that already run, so trying again fails the same way
+    const older = x.latest > x.version && h('p', { class: 'notice' }, `This process runs version ${x.version} of its model, and version ${x.latest} is published. Changes to the model don’t reach it until ${session.user.role === 'admin' ? 'you upgrade it with the Upgrade button.' : 'an administrator upgrades it.'}`);
+    dialog('Repair process ' + p.id, [h('h3', {}, p.name), older, x.tokens.length > 0 && field('Step', step), choices,
       h('h3', {}, 'Process variables'), h('p', { class: 'muted' }, 'Use JSON values such as 42, true, "text", "2026-12-17", [1,2] or null. Quote usernames and document, group or folder IDs. For a list use ["id1","id2"]. Changes apply before the selected action.'), inputs],
     [['Cancel', () => {}], ['Apply', async () => {
       const variables = Object.fromEntries([...edits].map(([k, raw]) => {
         try { return [k, JSON.parse(raw)]; } catch { throw new Error('Enter valid JSON for ' + k); }
       }));
       await api('POST', url, { revision: x.revision, variables, action: action.value, token: selected?.joinNode == null ? selected?.id : null, joinNode: selected?.joinNode, path: action.value === 'skip' && path.value ? +path.value : null });
-      toast('Process updated'); here(); reload();
+      const again = ['resume', 'restart'].includes(action.value) && (await api('GET', url).catch(() => null))?.tokens.find(t => t.state === 'error' && t.name === selected?.name);
+      if (again) toast(`Tried again, but “${again.name}” stopped again: ${again.error}`, true); else toast('Process updated');
+      here(); reload();
     }, 'primary']]);
   }, 'small');
 }
@@ -748,6 +758,9 @@ export function processSteps(x) {
   const format = new Intl.DateTimeFormat(undefined, { timeZone: timeZone(), dateStyle: 'short', timeStyle: 'medium' });
   const when = t => t != null && Number.isFinite(+new Date(t)) ? format.format(new Date(t)) : '–';
   const now = Date.now();
+  const waiting = s => s.finished != null ? s.result : ['assigned', 'accepted'].includes(s.result) && s.people?.length ? 'Waiting for ' + s.people.join(', ')
+    : s.child ? `Waiting for the subprocess ${s.child.name} (process ${s.child.id})`
+      : s.result === 'timer' ? 'Waiting' + (s.due ? ' until ' + when(s.due) : '') : s.result === 'message' ? 'Waiting for a message' : s.result;
   const rows = (x.steps || []).map(s => {
     const ms = s.started == null || (s.finished == null && s.result === 'error') ? null : Math.max(0, (s.finished ?? now) - s.started);
     const elapsed = ms == null ? '–' : ms < 1000 ? ms + ' ms' : ms < 60000 ? (ms / 1000).toFixed(2) + ' s' :
@@ -756,8 +769,8 @@ export function processSteps(x) {
     const handoffs = (s.handoffs || []).map(a => h('div', { class: 'muted' }, when(a.at), ' · ', a.by,
       a.action === 'task-return' ? ' returned it' : a.action === 'task-accept' ? ' accepted it' : ' passed it to ' + a.to));
     return [[s.name || 'Step ' + s.node, run && h('div', { class: 'muted' }, run)],
-      [s.detail ? problemDetails(s.detail, s.result === 'error' ? 'Step failed' : s.result) : s.result,
-        s.due && h('div', { class: 'muted' }, 'Due ' + when(s.due))],
+      [s.detail ? problemDetails(s.detail, s.result === 'error' ? 'Step failed' : s.result, s.result === 'error' && s.finished == null) : waiting(s),
+        s.due && s.result !== 'timer' && h('div', { class: 'muted' }, 'Due ' + when(s.due))],
       when(s.started), when(s.finished), elapsed, [s.actor || '–', ...handoffs]];
   });
   const log = x.state.log || [];

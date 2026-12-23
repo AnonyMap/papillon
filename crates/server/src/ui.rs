@@ -1364,7 +1364,11 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
     if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
     let hours: i32 = h.app.cfg.effective(&mut h.c.borrow_mut(), "cleanup.screen-hours")?.parse()?;
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &hours])?;
-    let mut result = json!({ "screen": id, "form": scr.task.is_some() || scr.start.is_some(), "gridDownloads": grid_downloads(&src), "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"id":t.id, "processPaused":t.held, "back":t.can_go_back, "shared":t.shared, "reassign":t.can_reassign(&h.user), "pool":t.handoff() == "pool", "return":t.can_give_back(), "returnAll":t.people})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src)? });
+    let deadline = match &scr.task {
+        Some(t) => h.c.borrow_mut().query_one("select deadline from pp_task where id=$1", &[&t.id])?.get::<_, Option<chrono::DateTime<chrono::Utc>>>(0),
+        None => None,
+    };
+    let mut result = json!({ "screen": id, "form": scr.task.is_some() || scr.start.is_some(), "gridDownloads": grid_downloads(&src), "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"id":t.id, "processPaused":t.held, "back":t.can_go_back, "shared":t.shared, "reassign":t.can_reassign(&h.user), "pool":t.handoff() == "pool", "return":t.can_give_back(), "returnAll":t.people, "deadline":deadline})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src)? });
     if let Some(profile) = performance { result["performance"] = profile }
     Ok(result)
 }
@@ -1641,6 +1645,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             proc::complete(h, t, saved(&ctx, "ac", &t.inputs))?;
             next = proc::follow(h, t)?;
         }
+        let mut stopped = None;
         if let Some((m, pv)) = &scr.start {
             let o = h.reg.get(m).context("This action isn't here")?;
             let values = saved(&ctx, "pv", pv);
@@ -1655,6 +1660,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
                 }
                 _ => proc::start(h, &o, &values, None)?,
             };
+            stopped = proc::stopped_at(h, started.id)?;
             // Commit the right to refresh together with the successful start.
             // Closing a dialog, a validation error or a cancelled form grants none.
             if let Some(parent) = src["#recordActionParent"].as_str().filter(|_| !cancelled) {
@@ -1675,6 +1681,11 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         if scr.task.is_some() || scr.start.is_some() {
             h.c.borrow_mut().execute("delete from pp_ui where id=$1", &[&id])?;
             let mut response = json!({ "done": true });
+            if let Some((step, reason)) = stopped {
+                response["stopped"] = json!(step);
+                // Workers can't open the process, and the reason can name things they don't know
+                if h.user.designer() { response["reason"] = json!(reason); }
+            }
             // Refresh a surviving record after an action, or return to the list after deletion.
             if let (Some(_), Some(rt), Some(_)) = (&scr.start, src["recordType"].as_str(), src["action"].as_str()) {
                 if !src["id"].is_null() && row(h, rt, &src["id"], vec![])?.is_none() {

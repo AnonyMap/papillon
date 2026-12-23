@@ -10,7 +10,7 @@ const SHOWN: usize = 2000;
 
 pub fn details(h: &PHost, id: i64) -> Result<J> {
     let row = h.c.borrow_mut().query_opt("select name,status,state,pvs,model,initiator,held_by<>'{}',
-        held_by<>array[id] and held_by<>'{}',model_version,(extract(epoch from ended_at)*1000)::bigint
+        held_by<>array[id] and held_by<>'{}',model_version,(extract(epoch from ended_at)*1000)::bigint,parent
         from pp_process where id=$1", &[&id])?;
     let Some(r) = row.filter(|r| super::can_repair(h, r.get(4)) || r.get::<_, &str>(5).eq_ignore_ascii_case(&h.user.username))
         else { return crate::http::deny(404, "This process doesn't exist, or someone else started it") };
@@ -53,7 +53,11 @@ pub fn details(h: &PHost, id: i64) -> Result<J> {
     let mut tasks = HashMap::new();
     for row in c.query("select token, jsonb_build_object('node',node,'token',token,'name',name,'result',status,
         'started',(extract(epoch from created_at)*1000)::bigint,'finished',(extract(epoch from completed_at)*1000)::bigint,
-        'actor',case when status in ('accepted','completed') then owner end,'handoffs',a.actions)
+        'actor',case when status in ('accepted','completed') then owner end,'handoffs',a.actions,
+        'people',case when status in ('assigned','accepted') then (select jsonb_agg(case when p.kind='user'
+            then coalesce((select nullif(trim(first_name||' '||last_name),'') from pp_user u where lower(u.username)=lower(p.id)),p.id)
+            else coalesce((select o.name from pp_object o where o.uuid=p.id and o.kind='group'),p.id) end)
+            from (select kind,id from pp_task_assignee where task=t.id order by kind,id limit 10) p) end)
         from (select * from pp_task where process=$1 and (completed_at is null or completed_at>=to_timestamp($2::bigint/1000.0))
             order by completed_at is not null, id desc limit 5000) t left join lateral (
             select jsonb_agg(jsonb_build_object('action',action,'by',username,'at',at,
@@ -72,6 +76,11 @@ pub fn details(h: &PHost, id: i64) -> Result<J> {
         where kind in ('delay','timer') and payload->>'process'=$1", &[&id.to_string()])? {
         timers.insert(job.get::<_,i64>(0), job.get::<_,J>(1));
     }
+    let mut children = HashMap::new();
+    for child in c.query("select parent_token,id,name from pp_process where parent=$1 and parent_token is not null
+        and status in ('active','paused') order by id desc limit 1000", &[&id])? {
+        children.insert(child.get::<_,i64>(0), json!({"id":child.get::<_,i64>(1),"name":child.get::<_,String>(2)}));
+    }
     let ended: Option<i64> = r.get(9);
     for t in state["tokens"].as_array().into_iter().flatten() {
         let Some(token) = t["id"].as_i64() else { continue };
@@ -89,6 +98,7 @@ pub fn details(h: &PHost, id: i64) -> Result<J> {
         step["batch"] = t["batch"].clone();
         step["round"] = json!(t["occurrence"].as_i64().unwrap_or_else(|| state["done"][node.to_string()].as_i64().unwrap_or(0)+1));
         step["due"] = json!(timers.get(&token));
+        if t["state"] == "sub" { step["child"] = json!(children.get(&token)); }
         steps.push(step);
     }
     // A partial join has arrivals but no live token until the other path arrives.
@@ -106,7 +116,7 @@ pub fn details(h: &PHost, id: i64) -> Result<J> {
     steps.sort_by_key(|x| x["finished"].as_i64().unwrap_or(i64::MAX));
     Ok(json!({"name":r.get::<_,String>(0),"status":r.get::<_,String>(1),"held":r.get::<_,bool>(6),
         "parentPaused":r.get::<_,bool>(7),"state":state,"variables":variables,"variableRows":rows,
-        "model":r.get::<_,String>(4),"steps":steps,"stepsTrimmed":trimmed}))
+        "model":r.get::<_,String>(4),"steps":steps,"stepsTrimmed":trimmed,"parent":r.get::<_,Option<i64>>(10)}))
 }
 
 fn variable_type(h: &PHost, declared: Option<&str>, v: &Value) -> String {
@@ -124,6 +134,7 @@ fn variable_type(h: &PHost, declared: Option<&str>, v: &Value) -> String {
             "dateTime" | "DateTime" => "Date and Time".into(),
             "date" => "Date".into(), "time" => "Time".into(),
             "string" => "Text".into(), "int" => "Integer".into(), "boolean" => "Boolean".into(),
+            "double" | "float" | "decimal" => "Decimal".into(), "Variant" => "Any type".into(),
             _ => short.to_string(),
         }
     };

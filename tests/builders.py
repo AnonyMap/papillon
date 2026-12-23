@@ -1524,7 +1524,7 @@ def daily_pages(g, url):
         page.get_by_role("button", name="Older", exact=True).click()
         expect(page.get_by_text("51–100", exact=True)).to_be_visible()
         search.fill("missing"); search.press("Enter")
-        expect(page.get_by_text("No matching tasks on this page.", exact=True)).to_be_visible()
+        expect(page.get_by_text("No tasks match.", exact=True)).to_be_visible()
         search.fill("299"); search.press("Enter")
         expect(page.get_by_role("link", name=long + "299")).to_be_visible()
         fits()

@@ -1,6 +1,6 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
 import { styledEditor, styledText, keepEditor } from './styled.js';
-import { btn, table, inUse, timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog, confirmBox, popMenu, field } from './core.js';
+import { stoppedNote, btn, table, inUse, timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog, confirmBox, popMenu, field } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
 /** Milliseconds as days and time, the way expressions show an interval: 1 02:03:04 */
@@ -2205,7 +2205,7 @@ export function runScreen(el, opened, o) {
     }
     if (e.code === 409 || opened.task && /isn.t assigned to you|no longer open/.test(e.message)) {
       if (!conflict) {
-        conflict = h('p', { class: 'notice bad', role: 'alert', tabindex: -1 }, e.message, opened.task
+        conflict = h('p', { class: 'notice bad', role: 'alert', tabindex: -1 }, e.message.replace(/([^.!?])$/, '$1.'), opened.task
           ? ' Copy any unsaved entries, then return Home and check your tasks.'
           : ' Copy any unsaved entries before reopening the form.');
         el.prepend(conflict);
@@ -2373,7 +2373,7 @@ export function runScreen(el, opened, o) {
             return;
           }
           const d = dialog(r.start.title, box, [], 'big');
-          const child = runScreen(box, r.start, { go: o.go, chain: t => { d.el.querySelector('h2').textContent = t; }, done: () => { d.close(); if (r.recordAction) toast('Started'); else if (r.bannerMessage) toast(r.bannerMessage); refresh(); } });
+          const child = runScreen(box, r.start, { go: o.go, chain: t => { d.el.querySelector('h2').textContent = t; }, done: (_, sent) => { d.close(); if (stoppedNote(sent)); else if (r.recordAction) toast('Started'); else if (r.bannerMessage) toast(r.bannerMessage); refresh(); } });
           d.el.addEventListener('close', () => child.stop());
           return;
         }

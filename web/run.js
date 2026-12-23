@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Where people use apps: home, sites, records, tasks and start forms.
-import { canLeave, setGuard, quickTasks, act, visit, stay, where, listTable, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { stoppedNote, canLeave, setGuard, quickTasks, act, visit, stay, where, listTable, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
 import { plain, runScreen, historyPages, downloads } from './render.js';
 
 let live = null;
@@ -42,6 +42,7 @@ function taskPanel(d, state) {
     const order = select('Sort tasks', sort, [['newest', 'Newest first'], ['deadline', 'Earliest deadline'], ['priority', 'High priority first']]);
     const late = h('input', { type: 'checkbox', checked: overdue });
     const apply = () => show({ user: current.user, q: search.value, priority: level.value, overdue: late.checked, sort: order.value });
+    level.onchange = order.onchange = late.onchange = act(apply);
     const page = delta => show({ ...current, offset: offset + delta });
     const filtered = offset || q || priority || overdue, whole = !filtered && !data.moreTasks;
     // A list that fits on the screen needs no search
@@ -53,12 +54,12 @@ function taskPanel(d, state) {
         btn('Newer', () => page(-taskSize), 'small', { disabled: !offset }),
         data.tasks.length ? `${offset + 1}–${offset + data.tasks.length}` : 'No more tasks',
         btn('Older', () => page(taskSize), 'small', { disabled: !data.moreTasks })) : null,
-      taskList(data.tasks, filtered));
+      taskList(data.tasks, filtered && (offset ? 'No more tasks.' : 'No tasks match.')));
   }
   render(d, state);
   return panel;
 }
-function taskList(tasks, filtered = false) {
+function taskList(tasks, none) {
   const due = tasks.some(x => x.deadline);
   const deadline = x => {
     if (!x) return '–';
@@ -67,9 +68,9 @@ function taskList(tasks, filtered = false) {
       date.toLocaleString(undefined, { timeZone: timeZone(), dateStyle: 'medium', timeStyle: 'short' }));
   };
   return listTable(['Task', 'From', 'Waiting since', ...(due ? ['Due'] : [])], tasks.map(x => [
-    [link('/suite/tasks/' + x.id, x.name), x.priority === 1 ? null : h('span', { class: 'badge' + (x.priority === 0 ? ' warn' : ''), style: { marginLeft: '8px' } }, x.priority === 0 ? 'High priority' : 'Low priority')],
+    [link('/suite/tasks/' + x.id, x.name), x.priority === 1 ? null : h('span', { class: 'pill' + (x.priority === 0 ? ' bad' : ''), style: { marginLeft: '8px' } }, x.priority === 0 ? 'High priority' : 'Low priority')],
     x.processPaused ? x.process + ' · Process paused' : x.process, ago(x.at), ...(due ? [deadline(x.deadline)] : [])
-  ]), filtered ? 'No matching tasks on this page.' : 'Nothing is waiting for you.');
+  ]), none || 'Nothing is waiting for you.');
 }
 function processAlerts(d) {
   return (d.processAlerts || []).map(a => h('div', { class: 'row block' }, h('strong', {}, a.message),
@@ -222,6 +223,10 @@ function listDownloads(o) {
 }
 /** Leaving a form with entries that weren't sent asks first, as in Appian. */
 function guardForm() { const form = live; setGuard(() => form?.unsent); }
+const dueNote = t => {
+  const at = new Date(t), late = at < new Date();
+  return h('time', { datetime: t, class: late ? 'overdue' : 'muted' }, (late ? 'Overdue · ' : 'Due ') + at.toLocaleString(undefined, { timeZone: timeZone(), dateStyle: 'medium', timeStyle: 'short' }));
+};
 async function lone(src, active, done) {
   const box = h('div', { class: 'screen' });
   const here = visit(), o = await api('POST', 'screen', src);
@@ -245,15 +250,16 @@ async function lone(src, active, done) {
   const actions = src.kind === 'recordList' ? actionBar(o.record?.actions, { recordType: src.type }, () => go(location.pathname, true)) : o.task && h('div', { class: 'head' }, h('h1', {}, o.title),
     !o.task.processPaused && o.task.shared && btn('Accept task', () => change('accept')),
     !o.task.processPaused && o.task.reassign && btn('Reassign', reassign),
-    !o.task.processPaused && o.task.return && btn(o.task.returnAll ? 'Return to everyone' : 'Return to group', () => change('return')));
+    !o.task.processPaused && o.task.return && btn(o.task.returnAll ? 'Return to everyone' : 'Return to group', () => change('return')),
+    o.task.deadline && dueNote(o.task.deadline));
   shell(active, [src.kind === 'recordList' ? h('div', { class: 'btn-row' }, actions, listDownloads(o)) : actions, box], o.title);
-  live = runScreen(box, o, { go: nav('/suite/records'), done: next => { toast(done); go(next ? '/suite/tasks/' + next : '/suite/'); } });
+  live = runScreen(box, o, { go: nav('/suite/records'), done: (next, r) => { if (!stoppedNote(r)) toast(done); go(next ? '/suite/tasks/' + next : '/suite/'); } });
   guardForm();
 }
 function actionBar(list, src, after) {
   return list?.length ? h('div', { class: 'btn-row' }, list.map(a => btn(a.title, async () => {
     const box = h('div', { class: 'screen' }), o = await stay(api('POST', 'screen', { kind: 'start', model: a.target, action: a.uuid, ...src }));
-    const d = dialog(a.title, box, [], 'big'), s = runScreen(box, o, { go: nav('/suite/records'), chain: t => { d.el.querySelector('h2').textContent = t; }, done: (_, result) => { d.close(); toast(`${a.title}: done`); after(result); } });
+    const d = dialog(a.title, box, [], 'big'), s = runScreen(box, o, { go: nav('/suite/records'), chain: t => { d.el.querySelector('h2').textContent = t; }, done: (_, result) => { d.close(); if (!stoppedNote(result)) toast(`${a.title}: done`); after(result); } });
     d.el.addEventListener('close', () => s.stop());
   }, 'primary'))) : null;
 }
