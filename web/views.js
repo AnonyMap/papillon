@@ -1,7 +1,8 @@
+import { processVariables } from './render.js';
 import { describe } from './plan.js';
 import { product, term } from './terms.js';
 // Designer's own pages: applications, Explore, Build, Packages, Deploy, Monitor, and application settings.
-import { pauseButton, processStatus, quickTasks, timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, listTable, loadProblem, problemDetails, visit, onPage, stay, confirmBox, upgradeButton, repairButton, session, popMenu, bytes } from './core.js';
+import { processSteps, pauseButton, processStatus, quickTasks, timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, listTable, loadProblem, problemDetails, visit, onPage, stay, confirmBox, upgradeButton, repairButton, session, popMenu, bytes } from './core.js';
 import { KIND, MAKE, enc, objects, kindIcon, canCopy, pathOf, openObj, objLink, frame, createBox, duplicateBox, importBox, removeBox, usesBox, propertiesBox, securityBox, versionsBox, tagChooser } from './studio.js';
 import { reportPage, insightsTitle } from './insights.js';
 import { forgetNames } from './expr.js';
@@ -511,7 +512,7 @@ function processActivity(box, app, data, filter) {
 }
 
 function processDetails(opener, x, summary, label, columns, rows) {
-  const history = table(columns, rows);
+  const history = rows ? table(columns, rows) : processSteps(x);
   const region = (el, name) => {
     el.tabIndex = 0;
     el.setAttribute('role', 'region');
@@ -519,14 +520,14 @@ function processDetails(opener, x, summary, label, columns, rows) {
     Object.assign(el.style, { maxHeight: '32vh', overflow: 'auto', overflowWrap: 'anywhere', scrollMarginTop: '20vh' });
     return el;
   };
-  if (rows.length) {
-    region(history, label);
+  if (!rows || rows.length) region(history, label);
+  if (rows?.length) {
     history.querySelector('table').style.tableLayout = 'fixed';
     for (const th of history.querySelectorAll('th')) th.style.whiteSpace = 'normal';
   }
   const vars = 'Process variables';
   const { el } = dialog(x.name, [summary, h('h3', { class: 'menu-h' }, label), history,
-    h('h3', { class: 'menu-h' }, vars), region(h('pre', { class: 'out' }, JSON.stringify(x.variables, null, 2)), vars)], [], 'big');
+    h('h3', { class: 'menu-h' }, vars), region(processVariables(x), vars)], [], 'big');
   el.addEventListener('close', () => opener.focus(), { once: true });
   el.style.overflowWrap = 'anywhere';
   const title = el.querySelector('header h2');
@@ -540,9 +541,7 @@ async function processBox(p, opener) {
     p.repair && pauseButton({ ...x, id: p.id }, () => { go(location.pathname, true); }),
     x.status === 'active' && x.state.quick?.length && await quickTasks(p.id),
     x.status === 'active' && p.stuck && h('p', { class: 'down' }, p.stuck)],
-    'Steps so far', ['Step', 'Result'], (x.state.log || []).map(l => [
-      String(l[2]).split(':')[0], l[1] === 'error' ? problemDetails(String(l[2]), 'Step failed') : l[1]
-    ]));
+    'Steps so far');
 }
 
 // ---- Tags and deleted objects ----

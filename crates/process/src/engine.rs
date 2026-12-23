@@ -53,6 +53,8 @@ pub struct Token {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct State {
+    /// Flushed in the same transaction as the process. Never grow the engine snapshot.
+    #[serde(skip)] pub events: Vec<StepEvent>,
     /// Calendar waits must not follow changes of assignee or run-as account.
     #[serde(default)] pub zone: String,
     /// Quick tasks reached by this process. Open copies are separate tokens.
@@ -69,6 +71,13 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub visits_trimmed: Option<bool>,
     #[serde(default)] pub paths: BTreeMap<i64, BTreeMap<i64, i64>>,
     pub next: i64, pub tokens: Vec<Token>, #[serde(default)] pub arrived: BTreeMap<i64, Vec<i64>>, #[serde(default)] pub done: BTreeMap<i64, i64>, #[serde(default)] pub log: Vec<(i64, String, String)> }
+#[derive(Debug, Clone, Serialize)]
+pub struct StepEvent {
+    pub node: i64, pub token: i64, pub name: String, pub result: String,
+    pub started: Option<i64>, pub finished: i64, pub actor: String,
+    pub round: i64, pub instance: Option<(i64,i64)>, pub batch: Option<i64>,
+    #[serde(skip_serializing_if = "String::is_empty")] pub detail: String,
+}
 impl State {
     /// Retire all routes, including partial joins. Keep history and token numbers.
     pub fn cancel(&mut self) {
@@ -166,6 +175,7 @@ impl<'a> Engine<'a> {
             }
             s.visits.push_back((n.id, elapsed + join, blocked + join));
         }
+        self.event(s, t, "completed", "");
         *s.done.entry(n.id).or_default() += 1;
         self.log(s, n.id, "completed", &n.name);
     }
@@ -209,7 +219,7 @@ impl<'a> Engine<'a> {
             let Some(i) = s.tokens.iter().position(|t| t.state == "ready") else {
                 let waiting = s.arrived.iter().any(|(id,a)| !a.is_empty() && self.node(*id).is_ok_and(|n| n.join == Join::All || matches!(n.kind.as_str(), "core.2" | "core.5")));
                 if !waiting && s.tokens.iter().all(|t| t.quick_by.is_some()) {
-                    s.cancel();
+                    self.end(s);
                     return Flow::Completed
                 }
                 return if s.tokens.iter().any(|t| t.state == "error") { Flow::Failed } else { Flow::Active };
@@ -217,19 +227,53 @@ impl<'a> Engine<'a> {
             if steps == MAX_STEPS { break }
             if !self.admit(s, i) { continue }
             let t = s.tokens[i].clone();
-            match self.host.run_node(&self.model.uuid, t.node, &mut || self.as_actor(t.node, |e| e.step(s, pvs, &t))) {
+            let mut actor = None;
+            match self.host.run_node(&self.model.uuid, t.node, &mut || self.as_actor(t.node, |e| {
+                let result = e.step(s, pvs, &t);
+                if result.is_err() { actor = Some(e.host.user()); }
+                result
+            })) {
                 Ok(true) => return Flow::Completed,
                 Ok(false) => self.host.checkpoint(s, pvs),
                 Err(e) => {
                     let name = self.node(t.node).map(|n| n.name.clone()).unwrap_or_default();
                     if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.waiting.get_or_insert_with(|| self.millis()); x.state = "error".into(); x.message = e.message.clone(); }
+                    self.event(s, &t, "error", &e.message);
+                    if let Some(actor) = actor { s.events.last_mut().unwrap().actor = actor; }
                     self.log(s, t.node, "error", &format!("{name}: {}", e.message));
                     self.host.checkpoint(s, pvs);
                 }
             }
         }
-        for t in &mut s.tokens { if t.state == "ready" { t.state = "error".into(); t.message = "Stopped after 10,000 steps without pausing. The flow may loop forever".into(); } }
+        for i in 0..s.tokens.len() {
+            if s.tokens[i].state != "ready" { continue }
+            let why = "Stopped after 10,000 steps without pausing. The flow may loop forever";
+            s.tokens[i].state = "error".into();
+            s.tokens[i].message = why.into();
+            self.event(s, &s.tokens[i].clone(), "error", why);
+        }
         Flow::Failed
+    }
+    fn event(&self, s: &mut State, t: &Token, result: &str, detail: &str) {
+        let name = self.node(t.node).map(|n| n.name.clone()).unwrap_or_default();
+        s.events.push(StepEvent {
+            node: t.node, token: t.id, name, result: result.into(), actor: self.host.user(),
+            started: t.join_started.filter(|&a| a > 0).or(t.entered), finished: self.millis(),
+            round: s.done.get(&t.node).copied().unwrap_or(0) + 1, instance: t.instance,
+            batch: t.batch, detail: detail.into(),
+        });
+    }
+    // Record the interrupted waits with their own identities, not the
+    // token that replaced them. Ready paths have not begun execution.
+    fn interrupt(&self, s: &mut State, close: impl Fn(&Token) -> bool, result: &str) {
+        for t in std::mem::take(&mut s.tokens) {
+            if !close(&t) { s.tokens.push(t); }
+            else if !matches!(t.state.as_str(), "ready" | "queued" | "error") { self.event(s, &t, result, ""); }
+        }
+    }
+    fn end(&self, s: &mut State) {
+        self.interrupt(s, |_| true, "cancelled");
+        s.cancel();
     }
     fn log(&self, s: &mut State, node: i64, what: &str, msg: &str) { s.log.push((node, what.into(), msg.into())); if s.log.len() > 500 { s.log.remove(0); } }
     fn incoming(&self, id: i64) -> Vec<i64> { self.model.nodes.iter().filter(|n| n.to.iter().any(|c| c.to == id)).map(|n| n.id).collect() }
@@ -272,6 +316,7 @@ impl<'a> Engine<'a> {
         let ctx = Ctx::new(self.host);
         if n.quick_task && t.quick_by.is_none() {
             if !s.quick.contains(&n.id) { s.quick.push(n.id); }
+            self.event(s, t, "available", "");
             self.log(s, n.id, "available", &n.name);
             return self.depart(s, t, n, true)
         }
@@ -281,10 +326,11 @@ impl<'a> Engine<'a> {
             if s.tokens.iter().any(open) {
                 if n.reentry == "keep" {
                     s.tokens.retain(|x| x.id != t.id);
+                    self.event(s, t, "not started again", "");
                     self.log(s, n.id, "not started again", &n.name);
                     return Ok(false)
                 }
-                s.tokens.retain(|x| !open(x));
+                self.interrupt(s, open, "replaced");
                 self.log(s, n.id, "replaced", &n.name);
             }
         }
@@ -349,11 +395,12 @@ impl<'a> Engine<'a> {
             }
             if left > 0 && n.reentry == "keep" {
                 s.tokens.retain(|x| x.id != t.id);
+                self.event(s, t, "not started again", "");
                 self.log(s, n.id, "not started again", &n.name);
                 return Ok(false)
             }
             if left > 0 && n.reentry == "replace" {
-                s.tokens.retain(|x| !open(x));
+                self.interrupt(s, open, "replaced");
                 self.log(s, n.id, "replaced", &n.name);
             }
             s.tokens.iter_mut().find(|x| x.id == t.id).unwrap().occurrence = None;
@@ -400,7 +447,7 @@ impl<'a> Engine<'a> {
             "core.1" => {
                 s.tokens.retain(|x| x.id != t.id);
                 self.completed(s, n, t);
-                if n.terminate { s.cancel(); return Ok(true) }
+                if n.terminate { self.end(s); return Ok(true) }
                 return Ok(false);
             }
             "core.2" | "core.5" => {
@@ -507,6 +554,7 @@ impl<'a> Engine<'a> {
             let error = results.get("Error").unwrap_or(&Value::Null);
             let detail = |key| error.field(key).map(Value::to_text).unwrap_or_default();
             let reason = format!("Integration failed: {} {}", detail("title"), detail("message"));
+            self.event(s, t, "warning", &reason);
             self.log(s, n.id, "warning", &reason);
         }
         let mut ac = inputs;
@@ -668,7 +716,9 @@ impl<'a> Engine<'a> {
                 let value = match ac.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
                     Some((_, v)) => v.clone(),
                     None => {
-                        self.log(s, n.id, "warning", &format!("The subprocess has no output named {key}. Used null."));
+                        let warning = format!("The subprocess has no output named {key}. Used null.");
+                        self.event(s, t, "warning", &warning);
+                        self.log(s, n.id, "warning", &warning);
                         Value::Null
                     }
                 };
@@ -715,7 +765,8 @@ impl<'a> Engine<'a> {
         let i = s.tokens.iter().position(|t| t.id == id && t.state == "task").ok_or_else(|| ExprError::new("This task is no longer open"))?;
         let single = |n: &Node| n.kind == "internal.17" && n.multi.is_none();
         if !to.allows_back || s.tokens[i].merged || !single(to) || !single(self.node(s.tokens[i].node)?) { return Err(ExprError::new("You can't go back from this task")) }
-        s.tokens.remove(i);
+        let old = s.tokens.remove(i);
+        self.event(s, &old, "back", &to.name);
         self.push(s, node, to.id);
         let t = s.tokens.last_mut().unwrap();
         t.joined = true;
@@ -771,6 +822,7 @@ impl<'a> Engine<'a> {
             }
             _ => return Err(ExprError::new("Choose a repair action")),
         }
+        self.event(s, &t, action, "");
         self.log(s, t.node, action, &n.name);
         Ok(())
     }
@@ -790,7 +842,10 @@ impl<'a> Engine<'a> {
                 left += 1;
             }
             let total = t.instance.map_or(1, |i| i.1);
-            if !match t.quota { None => left == 0, Some(0) => true, Some(n) => total - left == n.min(total) } { return Ok(false) }
+            if !match t.quota { None => left == 0, Some(0) => true, Some(n) => total - left == n.min(total) } {
+                if !skipped { self.event(s, t, "completed", ""); }
+                return Ok(false)
+            }
         }
         if skipped {
             for c in &n.to { self.push(s, c.to, n.id) }
@@ -828,7 +883,11 @@ impl<'a> Engine<'a> {
     }
     fn timeout(&self, s: &mut State, t: &Token, n: &Node, to: i64) {
         // An exception interrupts this execution of the activity, including queued instances.
-        s.tokens.retain(|x| x.id != t.id && !(t.instance.is_some() && x.node == t.node && x.batch == t.batch && x.instance.is_some()));
+        s.tokens.retain(|x| x.id != t.id);
+        if t.instance.is_some() {
+            self.interrupt(s, |x| x.node == t.node && x.batch == t.batch && x.instance.is_some(), "cancelled");
+        }
+        self.event(s, t, "timed out", "");
         self.log(s, n.id, "timed out", &n.name);
         self.push(s, to, n.id);
     }
@@ -841,6 +900,7 @@ impl<'a> Engine<'a> {
             *pvs = before;
             s.tokens.retain(|x| x.id != t.id);
             s.tokens.push(Token { state: "error".into(), message: e.message.clone(), results: Some(Value::map(ac).to_storage()), ..t.clone() });
+            self.event(s, t, "error", &e.message);
             self.log(s, t.node, "error", &format!("{}: {}", n.name, e.message));
         }
         Ok(())
@@ -870,6 +930,8 @@ impl<'a> Engine<'a> {
         let Some(t) = s.tokens.iter_mut().find(|t| t.id == token && t.state == waiting) else { return false };
         t.state = "error".into(); t.message = why.into();
         let node = t.node;
+        let failed = t.clone();
+        self.event(s, &failed, "error", why);
         self.log(s, node, "error", why);
         true
     }
@@ -900,7 +962,12 @@ impl<'a> Engine<'a> {
             if priority.is_some() { x.priority = priority }
             if e.send.is_some() { x.sent.push(index) }
         }
-        if let Err(e) = sent { self.log(s, n.id, "error", &format!("{}: the escalation's message wasn't sent. {e}", n.name)); }
+        if let Err(e) = sent {
+            let message = format!("{}: the escalation's message wasn't sent. {e}", n.name);
+            self.event(s, t, "error", &message);
+            self.log(s, n.id, "error", &message);
+        }
+        self.event(s, t, "escalated", "");
         self.log(s, n.id, "escalated", &n.name);
         Ok(true)
     }

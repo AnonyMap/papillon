@@ -1,5 +1,6 @@
 //! Read cached cell text from an XLSX. Never evaluate formulas or fetch external resources.
 mod display;
+pub(crate) mod delimited;
 mod combine;
 pub use combine::{merge, fill};
 use display::Styles;
@@ -43,6 +44,11 @@ fn workbook_checks_still_require_xlsx() {
 
 pub fn read(h: &PHost, args: &[Value], paged: bool) -> Result<Value> {
     let (ext, bytes) = office::input(h, args.first().context("Choose an Excel document")?)?;
+    if matches!(ext.as_str(), "csv" | "tsv") {
+        let text = delimited::decode(&bytes,"")?;
+        ensure!(integer(args.get(1),0)? == 0, "A CSV or TSV file has only sheet 0");
+        return page(args,paged,None,|columns,stop,start,batch| delimited::rows(&text,ext == "tsv",columns,stop,start,batch))
+    }
     sheet(&open_workbook(&ext, &bytes)?, args, paged, args.get(6).is_some_and(Value::truthy))
 }
 
@@ -63,7 +69,7 @@ const SHOWN: (usize, usize) = (200, 50);
 /// The first cells of one sheet of a workbook, CSV or TSV file, as text for the document viewer. Hidden sheets aren't
 /// listed, as when the file is opened. A file that can't be shown gives a note that says why.
 pub fn preview(ext: &str, bytes: &[u8], tab: usize) -> serde_json::Value {
-    let shown = if ext == "xlsx" || ext == "xls" { sheet_preview(ext, bytes, tab) } else { Ok(text_preview(ext, bytes)) };
+    let shown = if ext == "xlsx" || ext == "xls" { sheet_preview(ext, bytes, tab) } else { text_preview(ext, bytes) };
     shown.unwrap_or_else(|e| serde_json::json!({ "note": format!("{e}. Download the file to open it.") }))
 }
 
@@ -77,18 +83,12 @@ fn table_preview(sheets: Vec<String>, tab: usize, mut rows: Vec<Vec<String>>, to
     serde_json::json!({ "sheets": sheets, "tab": tab, "rows": rows, "total": total, "more": more, "wide": wide })
 }
 
-fn text_preview(ext: &str, bytes: &[u8]) -> serde_json::Value {
-    let text = crate::host::decode_text(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned());
-    let mut reader = csv::ReaderBuilder::new().has_headers(false).flexible(true).delimiter(if ext == "tsv" { b'\t' } else { separator(&text) }).from_reader(text.as_bytes());
-    let rows = reader.records().take(SHOWN.0 + 1).map_while(|r| r.ok())
-        .map(|r| r.iter().take(SHOWN.1 + 1).map(short).collect()).collect();
-    table_preview(vec![], 0, rows, None)
-}
-
-/// Excel writes semicolons where the comma is the decimal sign, and tabs in its Unicode text files. The first line tells.
-fn separator(text: &str) -> u8 {
-    let head = text.lines().next().unwrap_or("");
-    if head.contains(',') { b',' } else if head.contains(';') { b';' } else if head.contains('\t') { b'\t' } else { b',' }
+fn text_preview(ext: &str, bytes: &[u8]) -> Result<serde_json::Value> {
+    let text = delimited::decode(bytes,"")?;
+    let (_,mut reader) = delimited::reader(&text,ext == "tsv")?;
+    let rows = reader.records().take(SHOWN.0 + 1)
+        .map(|r| Ok(r?.iter().take(SHOWN.1 + 1).map(short).collect())).collect::<Result<_>>()?;
+    Ok(table_preview(vec![], 0, rows, None))
 }
 
 /// A preview cell. A very long one is cut, because the whole answer goes to the page at once.
@@ -135,7 +135,9 @@ fn previews_show_the_first_cells() {
     let long = preview("csv", format!("{}\n", vec!["x"; 60].join(",")).repeat(300).as_bytes(), 0);
     assert_eq!((long["rows"].as_array().unwrap().len(), long["rows"][0].as_array().unwrap().len()), SHOWN);
     assert_eq!((long["more"].clone(), long["wide"].clone()), (true.into(), true.into()));
-    assert_eq!([separator("a;b,c"), separator("a;b"), separator("a\tb"), separator("a\nb;c"), separator("")], *b",;\t,,");
+    assert!(preview("csv", b"a;b,c", 0)["note"].as_str().unwrap().contains("separator"));
+    let separator = |s: &str| delimited::reader(s,false).unwrap().0;
+    assert_eq!([separator("a,b"), separator("a;b"), separator("a\tb"), separator("a\nb;c"), separator("")], *b",;\t,,");
     assert_eq!(preview("csv", b"", 0)["rows"], serde_json::json!([]));
 }
 
@@ -377,7 +379,18 @@ fn sheet(files: &Parts, args: &[Value], paged: bool, raw: bool) -> Result<Value>
     read_sheet(files, args, paged, raw, None)
 }
 
-fn read_sheet(files: &Parts, args: &[Value], paged: bool, raw: bool, mut numeric: Option<&mut Vec<Vec<Option<usize>>>>) -> Result<Value> {
+fn read_sheet(files: &Parts, args: &[Value], paged: bool, raw: bool, numeric: Option<&mut Vec<Vec<Option<usize>>>>) -> Result<Value> {
+    page(args,paged,numeric,|columns,stop,start,batch| {
+        let data = worksheet(files,args.get(1).unwrap_or(&Value::Null))?;
+        let strings = files.get("xl/sharedStrings.xml").map(|part| shared_strings(part)).transpose()?.unwrap_or_default();
+        // Unreadable styles leave the cached text, as an unknown format does
+        let styles = if raw { Styles::default() } else { Styles::read(files).unwrap_or_default() };
+        rows(data,&strings,&styles,columns,stop,start,batch)
+    })
+}
+
+fn page(args: &[Value], paged: bool, mut numeric: Option<&mut Vec<Vec<Option<usize>>>>,
+    read: impl FnOnce(usize,bool,usize,i64) -> Result<(usize,usize,Page)>) -> Result<Value> {
     let third = args.get(2).unwrap_or(&Value::Null);
     let (offset, batch) = if paged {
         ensure!(third.fields().is_some() && third.field("sort").is_none_or(Value::is_empty), "Choose pagingInfo without sorting");
@@ -389,12 +402,8 @@ fn read_sheet(files: &Parts, args: &[Value], paged: bool, raw: bool, mut numeric
     ensure!((0..=1_048_576).contains(&offset) && (batch == -1 || batch > 0) && (0..=16384).contains(&columns), "Invalid worksheet range");
     ensure!(args.get(4).is_none_or(Value::is_empty), "Password-protected workbooks aren't supported");
     let stop = args.get(5).is_some_and(Value::truthy);
-    let data = worksheet(files,args.get(1).unwrap_or(&Value::Null))?;
-    let strings = files.get("xl/sharedStrings.xml").map(|part| shared_strings(part)).transpose()?.unwrap_or_default();
     let start = offset as usize + 1;
-    // Unreadable styles leave the cached text, as an unknown format does
-    let styles = if raw { Styles::default() } else { Styles::read(files).unwrap_or_default() };
-    let (total,width,mut rows) = rows(data,&strings,&styles,columns as usize,stop,start,batch)?;
+    let (total,width,mut rows) = read(columns as usize,stop,start,batch)?;
     let count = total.saturating_sub(start-1).min(if batch < 0 {usize::MAX} else {usize::try_from(batch)?});
     check_page(count,width)?;
     let mut out = vec![];
@@ -480,14 +489,20 @@ fn matrix(files: &Parts, tab: Value, start: Value, numeric: Option<&mut Vec<Vec<
 }
 
 // Import only. Expression casts intentionally accept much looser input.
-fn import_number(s: &str) -> Result<f64> {
+fn number_syntax(s: &str) -> bool {
     static NUMBER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let pattern = NUMBER.get_or_init(|| regex::Regex::new(
         r"^[+-]?(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$"
     ).unwrap());
     let negative = s.strip_prefix('(').and_then(|n| n.strip_suffix(')'));
     let s = negative.unwrap_or(s);
-    ensure!(pattern.is_match(s) && !(negative.is_some() && s.starts_with(['+', '-'])), "Expected a number");
+    pattern.is_match(s) && !(negative.is_some() && s.starts_with(['+', '-']))
+}
+
+fn import_number(s: &str) -> Result<f64> {
+    ensure!(number_syntax(s), "Expected a number");
+    let negative = s.strip_prefix('(').and_then(|n| n.strip_suffix(')'));
+    let s = negative.unwrap_or(s);
     let n: f64 = s.replace(',', "").parse()?;
     // Excel keeps 15 significant digits. Remove binary noise before checking integrality.
     let n: f64 = format!("{n:.14e}").parse()?;
@@ -575,7 +590,7 @@ pub fn import(
     h: &PHost,
     t: &crate::records::Table,
     doc: &Value,
-    csv: bool,
+    csv_encoding: Option<String>,
     tab: Value,
     start: Value,
     columns: &Value,
@@ -585,10 +600,12 @@ pub fn import(
     let mut numeric = vec![];
     let mut mac = None;
     let mut styles = Styles::default();
-    let rows = if csv {
+    let mut delimiter = None;
+    let rows = if let Some(encoding) = csv_encoding {
         ensure!(ext == "csv", "Choose a CSV document");
-        let text = crate::host::decode_text(&bytes).context("This CSV file isn't UTF-8 text. In Excel, save it as “CSV UTF-8” and upload it again")?;
-        let mut reader = csv::ReaderBuilder::new().has_headers(false).delimiter(separator(&text)).from_reader(text.as_bytes());
+        let text = delimited::decode(&bytes,&encoding)?;
+        let (sep,mut reader) = delimited::reader(&text,false)?;
+        delimiter = Some(sep);
         let mut rows = vec![];
         for row in reader.records().skip(offset) {
             let row = row?;
@@ -638,7 +655,7 @@ pub fn import(
     let mut numbers = vec![];
     for (i, row) in rows {
         let number = offset + i + 1;
-        ensure!(row.len() == header.len(), "Row {number}, column {}: wrong number of columns", row.len().min(header.len())+1);
+        ensure!(row.len() == header.len(), "Row {number}, column {}: wrong number of columns. Quote values containing the separator or save as XLSX", row.len().min(header.len())+1);
         if keys.iter().all(|(j,_)| row[*j].is_empty()) { continue }
         let mut fields = papillon_expr::value::Fields::new();
         for &(j, col) in &keys {
@@ -647,7 +664,11 @@ pub fn import(
             if matches!(crate::records::short(&col.ty).to_lowercase().as_str(), "text" | "string") {
                 if let Some(s) = style.and_then(|id| styles.text(id, &raw.to_text())) { raw = Value::text(s); }
             }
-            let v = import_cell(raw, &col.ty, mac.filter(|_| style.is_some())).map_err(|e| anyhow::anyhow!("Row {number}, column {} ({}): {e}", j+1, col.name))?;
+            let parsed = match delimiter {
+                Some(sep) => delimited::cell(raw,&col.ty,sep),
+                None => import_cell(raw, &col.ty, mac.filter(|_| style.is_some())),
+            };
+            let v = parsed.map_err(|e| anyhow::anyhow!("Row {number}, column {} ({}): {e}", j+1, col.name))?;
             fields.insert(col.name.clone(), v);
         }
         numbers.push(number);

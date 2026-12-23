@@ -1,6 +1,6 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
 import { styledEditor, styledText, keepEditor } from './styled.js';
-import { inUse, timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog, confirmBox, popMenu, field } from './core.js';
+import { btn, table, inUse, timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog, confirmBox, popMenu, field } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
 /** Milliseconds as days and time, the way expressions show an interval: 1 02:03:04 */
@@ -21,6 +21,35 @@ export function text(v) {
   }
   return v === true ? 'Yes' : v === false ? 'No' : String(v);
 }
+/** Process snapshots are already masked on the server, including the raw view. */
+export function processVariables(x) {
+  function value(v) {
+    if (v == null) return '—';
+    if (v === '') return '“”';
+    if (Array.isArray(v)) {
+      if (!v.length) return 'Empty list';
+      const items = () => h('ol', {}, v.map(item => h('li', {}, value(item))));
+      if (v.length <= 5) return items();
+      const fold = h('details', {}, h('summary', {}, v.length + ' items'));
+      fold.addEventListener('toggle', () => { if (fold.open && fold.childElementCount === 1) fold.append(items()); });
+      return fold;
+    }
+    if (typeof v !== 'object' || plain(v) !== v) return text(v);
+    if (typeof v.$title === 'string' && v.$v) return h('details', {}, h('summary', {}, v.$title), value(v.$v));
+    const fields = Object.entries(v.$type && v.$v || v);
+    return fields.length ? h('dl', {}, fields.map(([k, item]) => [h('dt', {}, k), h('dd', {}, value(item))])) : 'Empty map';
+  }
+  const rows = x.variableRows || Object.entries(x.variables || {}).map(([name, value]) => ({ name, value }));
+  const raw = h('pre', { class: 'out', hidden: true, tabindex: 0 });
+  const toggle = btn('Show raw JSON', () => {
+    raw.hidden = !raw.hidden;
+    raw.textContent = raw.hidden ? '' : JSON.stringify(x.variables, null, 2);
+    toggle.textContent = raw.hidden ? 'Show raw JSON' : 'Hide raw JSON';
+    toggle.setAttribute('aria-expanded', String(!raw.hidden));
+  }, 'small', { 'aria-expanded': 'false' });
+  return h('div', {}, table(['Name', 'Type', 'Value'], rows.map(r => [r.name, r.type || '—', value(r.value)]), 'No process variables.'), toggle, raw);
+}
+
 function eventAvatar(v, actor) {
   if (!actor || v.displayUser === 'NONE' || !v.displayUser && !v.eventStyle) return null;
   const custom = list(v.displayUserColorScheme?.colors).map(color).filter(Boolean);

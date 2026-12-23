@@ -414,7 +414,13 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             if r.q("preview").as_deref() == Some("1") {
                 if e.eq_ignore_ascii_case("pdf") && bytes.starts_with(b"%PDF-") { return Ok(Resp::bytes("application/pdf", bytes)) }
                 let ext = e.to_ascii_lowercase();
-                if matches!(ext.as_str(), "txt" | "md" | "csv" | "tsv" | "json" | "log") {
+                if matches!(ext.as_str(), "csv" | "tsv") {
+                    return match crate::excel::delimited::decode(&bytes,"") {
+                        Ok(text) => Ok(Resp::bytes("text/plain; charset=utf-8",text.into_bytes())),
+                        Err(e) => deny(400,&e.to_string()),
+                    }
+                }
+                if matches!(ext.as_str(), "txt" | "md" | "json" | "log") {
                     return Ok(Resp::bytes("text/plain; charset=utf-8", bytes))
                 }
                 if let Some(text) = crate::documents::excerpt(&ext, &bytes) {

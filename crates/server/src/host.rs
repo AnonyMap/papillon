@@ -2174,13 +2174,14 @@ impl Host for PHost<'_> {
             "readtextfromfile" | "hashdocument" | "documenttobase64" | "encodebase64document" => (|| {
                 use base64::Engine;
                 use sha2::{Digest, Sha256, Sha512};
-                let (_, bytes) = crate::office::input(self, &g(0)).map_err(x)?;
+                let (ext, bytes) = crate::office::input(self, &g(0)).map_err(x)?;
                 Ok(Value::text(match name {
                     "hashdocument" => match g(1).to_text().to_lowercase().replace('-', "").as_str() {
                         "" | "sha256" => format!("{:x}", Sha256::digest(&bytes)),
                         "sha512" => format!("{:x}", Sha512::digest(&bytes)),
                         _ => return err("Choose SHA-256 or SHA-512"),
                     },
+                    "readtextfromfile" if matches!(ext.as_str(),"csv"|"tsv") => crate::excel::delimited::decode(&bytes,"").map_err(x)?,
                     "readtextfromfile" => {
                         decode_text(&bytes).ok_or_else(|| ExprError::new("Expected UTF-8 text, or UTF-16 with a byte order mark"))?
                     }
@@ -2290,11 +2291,13 @@ fn update_named_attributes_only() {
     assert!(merge_attributes(&mut attrs,&[],&changes).is_err());
 }
 
-/// Text files: UTF-8, or UTF-16 when a byte order mark says so, as Windows tools often write.
 /// A response's text in the encoding it declares. Many older systems still send Latin-1.
 fn response_text(b: &[u8], charset: &str) -> String {
     if let Some(t) = decode_text(b) { return t }
     if !matches!(charset, "iso-8859-1" | "latin1" | "us-ascii" | "windows-1252") { return String::from_utf8_lossy(b).into_owned() }
+    windows_1252(b)
+}
+pub(crate) fn windows_1252(b: &[u8]) -> String {
     // Browsers read all of these as Windows-1252, which has printable characters where Latin-1 has control codes
     const HIGH: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
     b.iter().map(|&x| if (0x80..0xA0).contains(&x) { HIGH.chars().nth(x as usize - 0x80).unwrap_or('\u{fffd}') } else { x as char }).collect()
@@ -2847,7 +2850,7 @@ impl ProcHost for PHost<'_> {
                         if tables.next().is_some() { return err("Choose the record type explicitly") }
                         t
                     };
-                let count = crate::excel::import(self,&table,pick(&["Document","CSVDocument","ExcelDocument","File"]),csv,arg(a,"SheetNumber").clone(),arg(a,"StartRow").clone(),pick(&["ColumnMapping","ColumnMappings","Columns","ColumnNames"])).map_err(x)?;
+                let count = crate::excel::import(self,&table,pick(&["Document","CSVDocument","ExcelDocument","File"]),csv.then(|| arg(a,"Encoding").to_text()),arg(a,"SheetNumber").clone(),arg(a,"StartRow").clone(),pick(&["ColumnMapping","ColumnMappings","Columns","ColumnNames"])).map_err(x)?;
                 f(vec![("RowsImported",count.clone()),("NumberOfRowsImported",count)])
             }
             "MergeExcelDocuments" => {

@@ -109,6 +109,10 @@ create index if not exists pp_archive_model on pp_process_archive(model,ended_at
 create index if not exists pp_process_ended on pp_process(ended_at) where status in ('completed','cancelled');
 create index if not exists pp_process_running_model on pp_process(model,model_version) where status in ('active','paused');
 create index if not exists pp_object_version_at on pp_object_version(at);
+-- One batch per advance, independent of the rolling log older nodes rewrite.
+create table if not exists pp_process_steps (
+  process bigint not null references pp_process on delete cascade,
+  seq bigserial, events jsonb not null, primary key(process,seq));
 create table if not exists pp_task (id bigserial primary key, process bigint not null references pp_process on delete cascade, token bigint not null, node bigint not null, name text not null, status text not null default 'assigned',
   owner text, inputs jsonb not null, created_at timestamptz not null default now(), completed_at timestamptz);
 create index if not exists pp_task_process on pp_task(process);
