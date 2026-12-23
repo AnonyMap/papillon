@@ -323,7 +323,7 @@ impl Source<'_> {
         // Rewrite references to renamed sheets, skipping quoted Excel strings.
         // An external workbook or DDE reference cannot travel with this file.
         static TOKENS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        let tokens = TOKENS.get_or_init(|| regex::Regex::new(r#""(?:[^"]|"")*"|'(?:[^']|'')*'!|[\w.]+!|[\[\]|]|(?i:\b(?:WEBSERVICE|DDE|RTD|CALL|REGISTER\.ID|HYPERLINK)\s*\()"#).unwrap());
+        let tokens = TOKENS.get_or_init(|| regex::Regex::new(r#""(?:[^"]|"")*"|'(?:[^']|'')*'!|[\w.]+!|[\[\]|]|(?i:\b(?:WEBSERVICE|DDE|RTD|CALL|REGISTER\.ID|HYPERLINK|IMAGE|COPILOT|IMPORT(?:DATA|XML|HTML|FEED|RANGE))\s*\()"#).unwrap());
         ensure!(text.len() <= 32768, "Formula too long");
         let mut out = String::new();
         let mut at = 0;
@@ -371,7 +371,7 @@ mod tests {
             names: [("a's".into(),"A's (2)".into()),("sum".into(),"Sum (2)".into())].into() };
         assert_eq!(source.formula(r#"IF(Sum!A1,"Sum!A1",'A''s'!B3)"#).unwrap(),
             r#"IF('Sum (2)'!A1,"Sum!A1",'A''s (2)'!B3)"#);
-        for text in ["[Book.xlsx]Sum!D1","WEBSERVICE(A2)","'name'|'topic'!B1"] {
+        for text in ["[Book.xlsx]Sum!D1","WEBSERVICE(A2)",r#"_xlfn.IMAGE("https://x/"&A1)"#,"'name'|'topic'!B1"] {
             assert!(source.formula(text).is_err());
         }
         assert_eq!([letters(0),letters(26),letters(16383)], ["A","AA","XFD"]);
