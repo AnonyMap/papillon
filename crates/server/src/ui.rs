@@ -845,7 +845,12 @@ fn view(h: &PHost, v: &Value, interactive: bool) -> Result<J> {
                 "document" => papillon_expr::Host::system(h, "document", &[v.clone(), Value::text("name")]).and_then(|r| r.ok()).map(|x| x.to_text()).unwrap_or_default(),
                 _ => h.reg.get(&o.id).map(|x| x.name.clone()).unwrap_or_else(|| o.id.clone()),
             };
-            json!({ "$obj": o.kind, "id": o.id, "label": label })
+            let mut out = json!({ "$obj": o.kind, "id": o.id, "label": label });
+            if o.kind == "document" {
+                let ext = papillon_expr::Host::system(h, "document", &[v.clone(), Value::text("extension")]).and_then(|r| r.ok()).map(|x| x.to_text()).unwrap_or_default();
+                if !ext.is_empty() { out["ext"] = json!(ext) }
+            }
+            out
         }
         v => v.to_json(),
     })

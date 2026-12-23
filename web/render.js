@@ -435,16 +435,17 @@ function fileButton(v, label, onclick, input) {
 function upload(v, cx) {
   const id = v['#id'], pending = cx.uploads?.get(id);
   const cur = list(v.value), actions = list(v.documentActions);
+  const named = d => (d.label || 'Document') + (d.ext ? '.' + d.ext : '');
   const file = d => {
     if (cx.go?.portalPage) return 'Uploaded file';
-    const label = d.label || 'Document';
+    const label = named(d);
     const download = v.documentActions == null || actions.includes('DOWNLOAD');
     return [download ? h('a', { href: imageSource(d) }, label) : label,
       actions.includes('PREVIEW') && h('button', { type: 'button', class: 'linkish', disabled: v.disabled,
         onclick: () => dialog(label, viewer({ document: d, height: 'EXTRA_TALL', hideDownload: !download }, cx), [], 'big') }, 'Preview')];
   };
   const names = h('ul', { class: 'files', style: cur.length && v.showBorder !== false ? { border: '1px solid var(--line)', padding: '8px' } : null }, cur.map((d, i) => h('li', { title: v.fileDescriptions?.[i] }, icon('file'), file(d),
-    !v.readOnly && !v.disabled && (!cx.go?.portalPage || cx.go.upload) && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + (d.label || 'file'), title: 'Remove', onclick: () => cx.uploads?.has(id) ? toast('Wait for the upload to finish', true) : change(v, cx, cur.filter(x => x !== d).map(x => x.id)) }, icon('times')))));
+    !v.readOnly && !v.disabled && (!cx.go?.portalPage || cx.go.upload) && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + named(d), title: 'Remove', onclick: () => cx.uploads?.has(id) ? toast('Wait for the upload to finish', true) : change(v, cx, cur.filter(x => x !== d).map(x => x.id)) }, icon('times')))));
   if (v.readOnly || cx.go?.portalPage && !cx.go.upload) return wrap(v, cx, names);
   const expanded = v.dropZoneStyle === 'EXPANDED';
   const e = h('input', { type: 'file', 'aria-label': text(v.label) || 'Upload', accept: cx.go?.portalPage ? '.pdf,.png,.jpg,.jpeg' : null, multiple: v.maxSelections !== 1, disabled: v.disabled, onchange: () => send([...e.files]) });
