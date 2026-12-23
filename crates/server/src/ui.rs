@@ -864,6 +864,9 @@ fn find(v: &Value, id: &str) -> Option<Value> {
 /// `only` limits it to these document IDs. Returns the documents filed.
 pub(crate) fn file_uploads(h: &PHost, fields: &[(Value, Vec<Value>)], only: Option<&[String]>) -> Result<Vec<String>> {
     let mut done = vec![];
+    // Documents to replace, in one order everywhere, or two forms that replace the same ones can block each other
+    let replaced: Vec<&str> = fields.iter().filter(|(_, docs)| docs.iter().any(|d| !d.is_empty())).filter_map(|(t, _)| match t { Value::Obj(o) if o.kind == "document" => Some(&*o.id), _ => None }).collect();
+    if replaced.len() > 1 { h.c.borrow_mut().query("select 1 from pp_document where id=any($1) order by id for update", &[&replaced])?; }
     for (target, docs) in fields {
         // Documents that come with an application are part of the design and never move
         let ids: Vec<String> = docs.iter().filter_map(|d| match d { Value::Obj(o) if o.kind == "document" && h.reg.get(&o.id).is_none() => Some(o.id.clone()), _ => None })

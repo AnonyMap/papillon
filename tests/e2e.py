@@ -8107,6 +8107,7 @@ def main():
     exercise_model_functions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql, sql_one)
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_grid_parameters(Client(a,key=dk), sql)
+    exercise_crossing_uploads(Client(a,key=dk),b,sql,sql_one)
     exercise_process_leftovers(Client(a,key=dk),*(Client(a,n,passwords[n]) for n in ("ben","zed")),sql,sql_one)
     exercise_unused_files(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
     exercise_search_pages(Client(a,"dee",passwords["dee"]), sql)
@@ -9151,6 +9152,24 @@ def process_priority(adm, app):
         eq("save process priority", adm("PUT", path, dict(version=obj["version"], model=obj["model"]))[0], 200)
         obj = adm("GET", path)[1]
         eq("reopen process priority", obj["model"].get("priority"), priority)
+
+def exercise_crossing_uploads(adm, b, sql, sql_one):
+    section("Two forms that replace the same two documents")
+    one, two = [adm.upload(n+".txt",b"first") for n in ("cross-one","cross-two")]
+    def form(x, y):
+        s = Screen(adm,kind="preview",expression=f"""a!localVariables(local!x: null, local!y: null, {{
+            a!fileUploadField(label: "X", target: todocument("{x}"), value: local!x, saveInto: local!x),
+            a!fileUploadField(label: "Y", target: todocument("{y}"), value: local!y, saveInto: local!y),
+            a!buttonWidget(label: "Keep", saveInto: a!submitUploadedFiles())}})""")
+        for label in "XY": assert s.send(label,[adm.upload("new.txt",b"new")])[0] == 200
+        return s
+    codes = []
+    for _ in range(8):
+        forms = [form(one,two),form(two,one)]
+        codes += race(0,1,lambda i: forms[i].send("Keep",node=(adm.node,b)[i])[0])
+    eq("both go through, in whatever order they name them",codes,[200]*16)
+    eq("and every file became a version",sql_one(f"select string_agg(version::text,',') from pp_document where id in ('{one}','{two}')"),"17,17")
+    assert sql(f"delete from pp_document where id in ('{one}','{two}')")
 
 def exercise_process_leftovers(adm, ben, zed, sql, sql_one):
     """What older nodes and other processes leave behind for a running process."""
