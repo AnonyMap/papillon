@@ -109,17 +109,26 @@ impl Env {
         }
         None
     }
-    fn update_target(&self, t: &Target, f: &dyn Fn(&Value) -> Result<Value>) -> Result<()> {
+    fn update_target(&self, t: &Target, new: &Value) {
         let mut e = Some(self.clone());
         while let Some(x) = e {
-            for b in x.0.vars.lock().unwrap().values_mut() {
-                if let Some(bt) = &b.target {
-                    if bt.scope == t.scope && bt.name == t.name && bt.path.is_empty() { b.value = f(&b.value)?; }
+            for ((domain, name), b) in x.0.vars.lock().unwrap().iter_mut() {
+                let Some(bt) = &b.target else { continue };
+                if bt.scope != t.scope || bt.name != t.name { continue }
+                if bt.path.is_empty() { b.value = new.clone() }
+                // A later save in this list can read the item just edited. Keep
+                // the loop snapshot when a save replaces or removes whole rows.
+                else if domain == "fv" && name == "item" && t.path.starts_with(&bt.path) {
+                    let item = bt.path.iter().try_fold(new, |v, key| match (v, key) {
+                        (_, Value::Text(k)) => v.field(k),
+                        (Value::List(rows), Value::Int(i)) => rows.get(usize::try_from(*i).ok()?.checked_sub(1)?),
+                        _ => None,
+                    });
+                    if let Some(item) = item { b.value = item.clone() }
                 }
             }
             e = x.0.parent.clone();
         }
-        Ok(())
     }
 }
 
@@ -2098,7 +2107,8 @@ impl<'h> Ctx<'h> {
         let slot = ui.vars.entry(t.scope.clone()).or_default().entry(t.name.clone()).or_insert((Value::Null, 1));
         slot.0 = new.clone();
         drop(ui);
-        env.update_target(t, &|_| Ok(new.clone()))
+        env.update_target(t, &new);
+        Ok(())
     }
 
     /// Runs a saveInto expression. `value` becomes save!value.

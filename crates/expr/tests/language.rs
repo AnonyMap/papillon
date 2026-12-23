@@ -396,6 +396,41 @@ fn explicit_refresh_only_when_selected_value_changes() {
 }
 
 #[test]
+fn nested_rows_after_removal() {
+    let src = r#"a!localVariables(local!groups:{
+        a!map(name:"A",nums:{1,2}),a!map(name:"B",nums:{3,4,5}),a!map(name:"C",nums:{6,7})},
+        {a!buttonWidget(label:"Drop",saveInto:a!save(local!groups,remove(local!groups,1))),
+         a!buttonWidget(label:"Bump",saveInto:a!forEach(local!groups,
+            a!forEach(fv!item.nums,a!save(fv!item,fv!item+fv!index)))),
+         a!forEach(local!groups,a!localVariables(local!outer:fv!item.name & fv!index,
+            {a!forEach(fv!item.nums,a!integerField(label:local!outer & "/" & fv!index,
+                value:fv!item,saveInto:fv!item,validations:if(fv!item<0,"Fix " & fv!index,null))),
+             a!textField(label:"Group" & fv!index,value:fv!item.name)}))})"#;
+    let ctx = Ctx::new(&NullHost);
+    let env = Env::root();
+    let ui = act(&ctx, src, &env, "Drop", Value::Null);
+    assert_eq!(find(&ui,"Group1").unwrap().field("value"), Some(&Value::text("B")));
+    let ui = act(&ctx, src, &env, "B1/2", Value::Int(-8));
+    assert_eq!(find(&ui,"B1/2").unwrap().field("validations"), Some(&Value::text("Fix 2")));
+    let ui = act(&ctx, src, &env, "Bump", Value::Null);
+    for (label, value) in [("B1/1",4),("B1/2",-6),("B1/3",8),("C2/1",7),("C2/2",9)] {
+        assert_eq!(find(&ui,label).unwrap().field("value"), Some(&Value::Int(value)), "{label}");
+    }
+}
+
+#[test]
+fn later_saves_read_the_edited_item() {
+    let src = r#"a!localVariables(local!rows:{a!map(n:1),a!map(n:2)},local!seen:0,
+        {a!forEach(local!rows,a!integerField(label:"Row"&fv!index,value:fv!item.n,
+          saveInto:{fv!item.n,a!save(local!seen,fv!item.n)})),
+         a!integerField(label:"Seen",value:local!seen)})"#;
+    let ui = act(&Ctx::new(&NullHost), src, &Env::root(), "Row2", Value::Int(9));
+    assert_eq!(find(&ui,"Row1").unwrap().field("value"), Some(&Value::Int(1)));
+    assert_eq!(find(&ui,"Row2").unwrap().field("value"), Some(&Value::Int(9)));
+    assert_eq!(find(&ui,"Seen").unwrap().field("value"), Some(&Value::Int(9)));
+}
+
+#[test]
 fn subset_identifiers_and_row_saves() {
     let src = r#"a!localVariables(local!page:a!dataSubset(data:{10,20},identifiers:{42,91},totalCount:-1,startIndex:6),
         {a!buttonWidget(label:"Add",saveInto:a!forEach(local!page,a!save(fv!item,fv!item+fv!identifier))),

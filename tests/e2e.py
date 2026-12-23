@@ -8113,6 +8113,7 @@ def main():
     exercise_search_pages(Client(a,"dee",passwords["dee"]), sql)
     exercise_export_text(Client(a,key=dk), sql)
     exercise_chart_formats(Client(a,key=dk))
+    exercise_screens(Client(a,key=dk), Client(a,"ben",passwords["ben"]), a, b)
     exercise_form_controls(Client(a,key=dk))
     exercise_row_identity(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
     exercise_late_answers(Client(a,key=dk))
@@ -8692,6 +8693,61 @@ def exercise_chart_formats(adm):
         eq(kind + " links keep their numeric values", sorted(points, key=lambda p:p[1]), [({"$dec":n}, f"{n} kg", {"$dec":n}) for n in (1, 2, 3)])
         if kind != "pie":
             eq(kind + " axis", chart["tickDisplay"], ["0 kg", "1 kg", "2 kg", "3 kg"])
+
+def exercise_screens(adm, ben, a, b):
+    import screen_walk
+    section("Generated forms on two nodes")
+    saved, blocked = screen_walk.walk(adm, a, b, race, find, labelled)
+    check(f"{saved} saves and {blocked} blocked presses agree with the model", saved > 0 and blocked > 0)
+
+    section("Word document preview")
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr("word/header1.xml", '<hdr><p><r><t>TEST ONLY</t></r></p></hdr>')
+        z.writestr("word/document.xml", """<w:document xmlns:w="urn:w"><w:body>
+          <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Stock</w:t></w:r></w:p>
+          <w:p><w:r><w:rPr><w:b/><w:i/></w:rPr><w:t>&lt;img&gt;</w:t><w:br w:type="page"/></w:r></w:p>
+          <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Desk</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        </w:body></w:document>""")
+    base = "/suite/api/documents/"
+    path = base + adm.upload("stock.DOCX",data.getvalue())
+    code, page = adm("GET",path+"?preview=word",node=b)
+    assert code == 200 and "blocks" in page, page
+    title, line, split, table = page["blocks"]
+    eq("header above heading", (page["header"],title["heading"]), ("TEST ONLY",2))
+    eq("literal text and formatting",line["runs"],[dict(text="<img>",bold=True,italic=True)])
+    eq("page break then table",(split["page"],table["rows"][0][0][0]["runs"][0]["text"]),(True,"Desk"))
+    eq("preview checks download permission",ben("GET",path+"?preview=word")[0],403)
+    eq("download still has the original bytes",adm.raw("GET",path)[1],data.getvalue())
+    eq("only DOCX has a Word preview",adm("GET",base+adm.upload("stock.txt",b"abc")+"?preview=word")[0],400)
+    check("broken Word file offers download","Download the file" in adm("GET",base+adm.upload("bad.docx",b"no")+"?preview=word")[1]["note"])
+
+    section("Editing a nested row after removal")
+    ui = Screen(adm,kind="preview",expression="""a!localVariables(
+        local!page:a!dataSubset(data:{a!map(nums:{1,2}),a!map(nums:{3,4}),a!map(nums:{5,6})},
+            identifiers:{11,22,33},startIndex:7,totalCount:9),local!seen:0,{
+        a!buttonWidget(label:"Remove",saveInto:{
+            a!save(local!page.data,remove(local!page.data,1)),
+            a!save(local!page.identifiers,remove(local!page.identifiers,1))}),
+        a!forEach(local!page,a!localVariables(local!key:fv!identifier & "/" & fv!index,
+            a!forEach(fv!item.nums,a!integerField(label:local!key & "/" & fv!index,
+                value:fv!item,saveInto:{fv!item,a!save(local!seen,fv!item)},
+                validations:if(fv!item<0,"Check " & local!key & "/" & fv!index,null))))),
+        a!buttonWidget(label:"Validate",validate:true)})""")
+    assert ui.status == 200, ui.r
+    before = find(ui.ui,labelled("22/2/2"))["#id"]
+    eq("remove first group",ui.send("Remove")[0],200)
+    eq("identifier stays with group",find(ui.ui,labelled("22/1/2"))["#id"],before)
+    code, result = ui.send("22/1/2",-8,node=b)
+    assert code == 200, result
+    state = result["vars"]["local"]
+    eq("save reads new inner item",state["seen"],-8)
+    eq("only the selected row changes",state["page"]["data"],[dict(nums=[3,-8]),dict(nums=[5,6])])
+    code, result = ui.send("Validate")
+    assert code == 200, result
+    eq("validation uses both current indexes",[p["message"] for p in result["problems"]],["Check 22/1/2"])
+    ui.send("22/1/2",8)
+    eq("corrected row validates",ui.send("Validate")[1].get("problems",[]),[])
 
 def exercise_form_controls(adm):
     section("Form controls after a redraw")

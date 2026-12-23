@@ -8,7 +8,7 @@ const source = name => readFileSync(new URL('../web/' + name + '.js', import.met
 const core = source('core').split('// Line icons drawn')[1].split('export const PAGE_ICONS')[0];
 const rich = source('render').split('// Additional rich text symbols')[1].split('function rich(v, cx)')[0];
 const draw = runInNewContext('//' + core.replace('export function icon', 'function icon') + '\n//' + rich + '\nrichIcon', {
-  h: (tag, attrs, child) => ({ ...attrs, querySelector: () => child, setAttribute(k, v) { this[k] = v; } }),
+  h: (tag, attrs, child) => ({ ...attrs, querySelector: () => child, getAttribute(k) { return this[k]; }, setAttribute(k, v) { this[k] = v; } }),
 });
 const path = key => draw(key).querySelector('path').d;
 const fallback = path('missing-symbol');
@@ -42,6 +42,21 @@ if (process.argv.includes('--list')) {
       assert.notEqual(path(name), fallback);
       assert.equal(path(name), path(base));
     }
+  });
+
+  test('rich text variants reuse existing symbols and preserve the meaning of a slash', () => {
+    for (const [name, base] of [['ethernet', 'network-wired'], ['icons', 'shapes'], ['language', 'globe'],
+      ['ruler-combined', 'ruler'], ['glass-whiskey', 'glass'], ['hand-holding-water', 'tint'],
+      ['hand-peace', 'peace'], ['hand-peace-o', 'peace'], ['hand-scissors', 'scissors'], ['hand-scissors-o', 'scissors']]) {
+      assert.notEqual(path(name), fallback, name);
+      assert.equal(path(name), path(base), name);
+    }
+    for (const [name, base] of [['comment-slash', 'comment'], ['phone-alt-slash', 'phone']]) {
+      assert.notEqual(path(base), fallback);
+      assert.equal(path(name), path(base) + path('slash'));
+      assert.equal(draw(name, 'Off')['aria-label'], 'Off');
+    }
+    for (const name of ['virus-slash', 'toilet-paper-slash', 'unknown-slash']) assert.equal(path(name), fallback);
   });
 
   test('rich text recognizes variants and keeps shared icons and unknown names safe', () => {
