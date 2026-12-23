@@ -751,7 +751,8 @@ with sync_playwright() as p:
     # A slow page must not replace the one opened after it
     slow = []
     def hold(route): slow.append(route) if not slow else route.continue_()
-    kept.route("**/suite/api/home", hold); kept.evaluate("async () => { const c = await import('/suite/static/core.js'); c.go('/suite/'); }"); kept.wait_for_timeout(200)
+    kept.route(re.compile(r"/suite/api/home(\?|$)"), hold)
+    with kept.expect_request(re.compile(r"/suite/api/home(\?|$)")): kept.evaluate("async () => { const c = await import('/suite/static/core.js'); c.go('/suite/'); }")
     kept.evaluate("async () => { const c = await import('/suite/static/core.js'); c.go('/suite/admin/users'); }"); expect(kept.get_by_role("heading", name="Users", exact=True)).to_be_visible()
     slow[0].continue_(); kept.wait_for_timeout(500); expect(kept.get_by_role("heading", name="Users", exact=True)).to_be_visible()
     done("a page that loads late doesn't replace the one opened after it")

@@ -1,5 +1,6 @@
 """Exercise the same evaluated screens, saves and renderer as Designer preview."""
-import time
+import re, time
+from urllib.parse import parse_qs, urlsplit
 from terms import defaults
 from playwright.sync_api import expect
 
@@ -1500,8 +1501,11 @@ def daily_pages(g, url):
     def fits():
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), page.url
     def home(route):
-        tasks = [dict(id=i, name=long + str(i), process="Review", at=at, priority=1) for i in range(300)]
-        route.fulfill(json=dict(tasks=tasks, sites=[], reports=[], mentions=[]))
+        # Searching and paging happen on the server
+        asked = parse_qs(urlsplit(route.request.url).query)
+        q, start = asked.get("q", [""])[0], int(asked.get("offset", ["0"])[0])
+        tasks = [dict(id=i, name=long + str(i), process="Review", at=at, priority=1) for i in range(300) if q in long + str(i)]
+        route.fulfill(json=dict(tasks=tasks[start:start + 50], moreTasks=len(tasks) > start + 50, sites=[], reports=[], mentions=[]))
     def news(route):
         items = [dict(id=1, message=long, author=long, feed=long, at=at, tags=[], comments=[])]
         route.fulfill(json=dict(feeds=[dict(uuid="one", name=long), dict(uuid="two", name="Other")], entries=items))
@@ -1509,15 +1513,19 @@ def daily_pages(g, url):
         views = [dict(name=long, url="first"), dict(name="Details", url="details")]
         route.fulfill(json=dict(screen="test", title=long, record=dict(type="trial", views=views, actions=[]), ui=[]))
     try:
-        page.route("**/suite/api/home", home)
+        page.route(re.compile(r"/suite/api/home(\?|$)"), home)
         page.route("**/suite/api/news?*", news)
         page.route("**/suite/api/news", news)
         page.route("**/suite/api/screen", record)
         page.goto(url + "/suite/")
-        search = page.get_by_placeholder("Filter rows")
-        search.fill("missing")
-        expect(page.get_by_text("0 results", exact=True)).to_be_visible()
-        search.fill("299")
+        search = page.get_by_role("searchbox", name="Task, process or ID")
+        expect(page.get_by_text("1–50", exact=True)).to_be_visible()
+        fits()
+        page.get_by_role("button", name="Older", exact=True).click()
+        expect(page.get_by_text("51–100", exact=True)).to_be_visible()
+        search.fill("missing"); search.press("Enter")
+        expect(page.get_by_text("No matching tasks on this page.", exact=True)).to_be_visible()
+        search.fill("299"); search.press("Enter")
         expect(page.get_by_role("link", name=long + "299")).to_be_visible()
         fits()
         page.goto(url + "/suite/news")
