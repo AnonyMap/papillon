@@ -937,6 +937,68 @@ impl<'a> PHost<'a> {
         Ok(if name.starts_with("average") { row.get::<_, Option<f64>>(0).map_or(Value::Null, Value::Dec) } else { Value::Int(row.get(0)) })
     }
 
+    fn group_members(&self, grp: &str, direct: bool, kind: &str, page: Value) -> R<Value> {
+        let start = page.field("startIndex").and_then(Value::int).unwrap_or(1);
+        let batch = page.field("batchSize").and_then(Value::int).unwrap_or(-1);
+        if start < 1 || batch < -1 || batch == 0 { return err("Use a positive start index and batch size, or -1 for all members") }
+        let sort = page.field("sort").cloned().unwrap_or(Value::Null);
+        let mut keys = vec![];
+        for item in sort.items() {
+            let field = item.field("field").map(Value::to_text).unwrap_or_default().to_lowercase();
+            if !matches!(field.as_str(), "username" | "name" | "type") {
+                return err("Sort group members by username, name or type")
+            }
+            if !keys.iter().any(|(k, _)| k == &field) {
+                keys.push((field, item.field("ascending").is_none_or(Value::truthy)));
+            }
+        }
+        let members = if direct {
+            "select member, is_group from pp_members where grp=$1"
+        } else {
+            "with recursive s(id, is_group) as (select $1::text, true union select m.member, m.is_group from pp_members m join s on m.grp=s.id and s.is_group) select id as member, is_group from s where id <> $1"
+        };
+        // Only the display-name sort needs profiles. Missing or blank
+        // names fall back to the identifier without dropping members.
+        let names = keys.iter().any(|(k, _)| k == "name");
+        let sql = if names {
+            format!("select m.member, m.is_group, coalesce(nullif(trim(u.first_name || ' ' || u.last_name),''), m.member)
+                from ({members}) m left join pp_user u on not m.is_group and lower(u.username)=lower(m.member)")
+        } else { members.to_owned() };
+        let rows = self.c.borrow_mut().query(&sql, &[&grp]).map_err(records::db)?;
+        struct Member { group: bool, id: String, lower: String, name: String }
+        let mut out = vec![];
+        for row in rows {
+            let group: bool = row.get(1);
+            let include = match kind { "GROUP" => group, "ALL" => true, _ => !group };
+            if !include { continue }
+            let member: String = row.get(0);
+            let label = if !names { String::new() } else if group {
+                self.reg.get(&member).map(|o| o.name.to_lowercase()).unwrap_or_else(|| member.to_lowercase())
+            } else { row.get::<_,String>(2).to_lowercase() };
+            out.push(Member { group, lower: member.to_lowercase(), id: member, name: label });
+        }
+        // Default order breaks ties after all requested fields.
+        out.sort_by(|a,b| (a.group,&a.lower,&a.id).cmp(&(b.group,&b.lower,&b.id)));
+        out.dedup_by(|a,b| a.group == b.group && a.id.eq_ignore_ascii_case(&b.id));
+        for (field, asc) in keys.iter().rev() {
+            out.sort_by(|a,b| {
+                let order = match field.as_str() {
+                    "type" => b.group.cmp(&a.group), // GROUP before USER
+                    "name" => a.name.cmp(&b.name),
+                    // Groups have no username and tie after the users.
+                    _ if a.group || b.group => a.group.cmp(&b.group),
+                    _ => a.lower.cmp(&b.lower),
+                };
+                if *asc { order } else { order.reverse() }
+            });
+        }
+        let total = out.len() as i64;
+        let rows = out.into_iter().skip((start-1) as usize).take(if batch == -1 { usize::MAX } else { batch as usize })
+            .map(|m| Value::obj(if m.group { "group" } else { "user" }, &m.id)).collect();
+        if page.is_null() { return Ok(Value::list(rows)) }
+        Ok(papillon_expr::eval::subset(QueryResult { columns: vec![], rows, start, batch, total, ids: vec![], sort }))
+    }
+
     fn groups_by_type(&self, ty: &str, page: Value) -> R<Value> {
         let Some(kind) = self.reg.get(ty).filter(|o| o.kind == "groupType") else { return err("Choose a group type") };
         let start = page.field("startIndex").and_then(Value::int).unwrap_or(1);
@@ -1913,30 +1975,7 @@ impl Host for PHost<'_> {
                 Ok(Value::Bool(if g(2).truthy() { n == groups.len() && n > 0 } else { n > 0 }))
             })(),
             // Users (the default), groups or both; direct members only, or everyone through nested groups
-            "a!groupmembers" => (|| {
-                let grp = id(&g(0));
-                let direct = matches!(g(1), Value::Bool(true));
-                let kind = g(2).to_text().to_uppercase();
-                let rows = self.c.borrow_mut().query(if direct {
-                    "select member, is_group from pp_members where grp=$1"
-                } else {
-                    "with recursive s(id, is_group) as (select $1::text, true union select m.member, m.is_group from pp_members m join s on m.grp=s.id and s.is_group) select id, is_group from s where id <> $1"
-                }, &[&grp]).map_err(records::db)?;
-                let mut out: Vec<(bool, String)> = rows.iter().map(|r| (r.get::<_, bool>(1), r.get::<_, String>(0)))
-                    .filter(|(is_group, _)| match kind.as_str() { "GROUP" => *is_group, "ALL" => true, _ => !*is_group }).collect();
-                out.sort_by(|a, b| (a.0, a.1.to_lowercase()).cmp(&(b.0, b.1.to_lowercase())));
-                out.dedup_by(|a, b| a.0 == b.0 && a.1.eq_ignore_ascii_case(&b.1));
-                let page = g(3);
-                let start = page.field("startIndex").and_then(Value::int).unwrap_or(1);
-                let batch = page.field("batchSize").and_then(Value::int).unwrap_or(-1);
-                if start < 1 || batch < -1 || batch == 0 { return err("Use a positive start index and batch size, or -1 for all members") }
-                if page.field("sort").is_some_and(|s| !s.is_empty()) { return err("Group members use name order. Omit the paging sort") }
-                let total = out.len() as i64;
-                let rows = out.into_iter().skip((start-1) as usize).take(if batch == -1 { usize::MAX } else { batch as usize })
-                    .map(|(is_group, m)| Value::obj(if is_group { "group" } else { "user" }, &m)).collect();
-                if page.is_null() { return Ok(Value::list(rows)) }
-                Ok(papillon_expr::eval::subset(QueryResult { columns: vec![], rows, start, batch, total, ids: vec![], sort: Value::Null }))
-            })(),
+            "a!groupmembers" => self.group_members(&id(&g(0)), matches!(g(1), Value::Bool(true)), &g(2).to_text().to_uppercase(), g(3)),
             "getdistinctusers" => (|| { let mut v = vec![]; for x in g(0).flattened()? { match &x { Value::Obj(o) if o.kind == "group" => v.extend(self.members(&o.id)?), v2 => v.push(id(v2)) } } v.sort(); v.dedup(); Ok(Value::list(v.iter().map(|u| Value::obj("user", u)).collect())) })(),
             "a!groupsforuser" => if g(1).truthy() { (|| {
                 let user = id(&g(0));

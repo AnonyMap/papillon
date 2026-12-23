@@ -2,7 +2,7 @@
 //! The host wraps the call in a savepoint so callbacks can recover after an error.
 use crate::db::{ident, Conn};
 use papillon_expr::{value::Fields, ExprError, Result, Value};
-use postgres::types::{FromSql, Type};
+use postgres::types::{FromSql, Kind, Type};
 use serde_json::Value as J;
 use std::collections::HashSet;
 
@@ -36,7 +36,13 @@ fn supported(ty: &str) -> bool {
 fn preference(value: &Value, ty: &str) -> i32 {
     if let (Value::List(items), Some(element)) = (value, ty.strip_prefix('_')) {
         // Count an array as one argument. Empty and all-null lists give no element type.
-        return items.iter().filter(|v| !v.is_null()).map(|v| preference(v, element)).min().unwrap_or(0) + 1
+        fn best(items: &[Value], element: &str, depth: usize) -> Option<i32> {
+            items.iter().filter(|v| !v.is_null()).filter_map(|v| match v {
+                Value::List(xs) if depth < 6 && !matches!(element, "json"|"jsonb") => best(xs, element, depth+1),
+                _ => Some(preference(v, element)),
+            }).min()
+        }
+        return best(items, element, 1).unwrap_or(0) + 1
     }
     match (value, ty) {
         (Value::Int(_), "int8") | (Value::Dec(_), "float8") | (Value::Text(_), "text")
@@ -50,50 +56,83 @@ fn preference(value: &Value, ty: &str) -> i32 {
     }
 }
 
-// Let the driver encode array elements separately. In particular, an empty
-// string, the text "NULL" and a SQL null are three different values.
-enum Input {
-    Scalar(Option<String>),
-    Array(Option<Vec<Option<String>>>),
-}
-impl Input {
-    fn bind(&self) -> &(dyn postgres::types::ToSql + Sync) {
-        match self { Self::Scalar(v) => v, Self::Array(v) => v }
-    }
-    fn source(&self) -> &str {
-        match self { Self::Scalar(_) => "text", Self::Array(_) => "text[]" }
+// Catalog types only. In particular a user type named like a built-in
+// must never inherit its binary decoder.
+fn usable(ty: &Type, depth: usize) -> bool {
+    if depth > 12 { return false }
+    match ty.kind() {
+        Kind::Array(element) => ty.name().starts_with('_') && usable(element, depth+1),
+        Kind::Composite(fields) if ty.schema() == "appdata" => {
+            let mut names = HashSet::new();
+            fields.iter().all(|f| names.insert(f.name().to_ascii_lowercase()) && usable(f.type_(), depth+1))
+        }
+        _ => Type::from_oid(ty.oid()).is_some() && supported(ty.name()),
     }
 }
 
-fn input(key: &str, ty: &str, value: &Value) -> Result<Input> {
-    let element = ty.strip_prefix('_');
-    let scalar = |v: &Value| -> Result<Option<String>> {
-        if v.is_null() { return Ok(None) }
-        let ty = element.unwrap_or(ty);
-        let text = match (v, ty) {
-            (Value::Text(s), "json"|"jsonb") => s.to_string(),
-            (_, "json"|"jsonb") => v.to_plain_json().to_string(),
-            (Value::List(_) | Value::Map(_) | Value::Typed(..), _) =>
-                return Err(ExprError::new(format!("Expected a single {ty} value for {key}"))),
-            (Value::Bool(b), _) => b.to_string(),
-            (Value::Date(d), _) => d.to_string(),
-            (Value::DateTime(d), "timestamptz") => format!("{d}+00"),
-            (Value::Time(t), "timetz") => format!("{t}+00"),
-            (Value::DateTime(d), _) => d.to_string(),
-            (Value::Time(t), _) => t.to_string(),
-            (Value::Dec(d), _) => d.to_string(),
-            (Value::Interval(_), _) => v.num().unwrap_or(0.0).to_string(),
-            _ => v.to_text(),
-        };
-        if text.contains('\0') { return Err(ExprError::new(format!("Invalid text for {key}"))) }
-        Ok(Some(text))
-    };
-    match (element, value) {
-        (None, v) => Ok(Input::Scalar(scalar(v)?)),
-        (Some(_), Value::Null) => Ok(Input::Array(None)),
-        (Some(_), Value::List(items)) => Ok(Input::Array(Some(items.iter().map(scalar).collect::<Result<_>>()?))),
-        (Some(_), _) => Err(ExprError::new(format!("Expected a list for {key}"))),
+// Bind one text parameter. Quote each value at its own level of the
+// PostgreSQL array or record literal, including empty strings and "NULL".
+fn quoted(s: String) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn input(key: &str, ty: &Type, v: &Value) -> Result<Option<String>> {
+    if v.is_null() { return Ok(None) }
+    match ty.kind() {
+        Kind::Array(element) => return array(key, element, v, 0).map(Some),
+        Kind::Composite(fields) => {
+            let bad = || ExprError::new(format!("Expected a map with matching fields for {key}"));
+            let map = v.fields().ok_or_else(bad)?;
+            let mut seen = HashSet::new();
+            for name in map.keys() {
+                if !seen.insert(name.to_ascii_lowercase()) || !fields.iter().any(|f| f.name().eq_ignore_ascii_case(name)) {
+                    return Err(bad())
+                }
+            }
+            let mut values = vec![];
+            for f in fields {
+                let item = v.field(f.name()).unwrap_or(&Value::Null);
+                values.push(input(key, f.type_(), item)?.map(quoted).unwrap_or_default());
+            }
+            return Ok(Some(format!("({})", values.join(","))))
+        }
+        _ => {}
     }
+    let ty = ty.name();
+    let text = match (v, ty) {
+        (Value::Text(s), "json"|"jsonb") => s.to_string(),
+        (_, "json"|"jsonb") => v.to_plain_json().to_string(),
+        (Value::List(_) | Value::Map(_) | Value::Typed(..), _) =>
+            return Err(ExprError::new(format!("Expected a single {ty} value for {key}"))),
+        (Value::Bool(b), _) => b.to_string(),
+        (Value::Date(d), _) => d.to_string(),
+        (Value::DateTime(d), "timestamptz") => format!("{d}+00"),
+        (Value::Time(t), "timetz") => format!("{t}+00"),
+        (Value::DateTime(d), _) => d.to_string(),
+        (Value::Time(t), _) => t.to_string(),
+        (Value::Dec(d), _) => d.to_string(),
+        (Value::Interval(_), _) => v.num().unwrap_or(0.0).to_string(),
+        _ => v.to_text(),
+    };
+    if text.contains('\0') { return Err(ExprError::new(format!("Invalid text for {key}"))) }
+    Ok(Some(text))
+}
+
+fn array(key: &str, element: &Type, v: &Value, depth: usize) -> Result<String> {
+    let bad = || ExprError::new(format!("Expected a rectangular list for {key}"));
+    let Value::List(items) = v else { return Err(bad()) };
+    if depth >= 6 || depth > 0 && items.is_empty() { return Err(bad()) }
+    let mut parts = vec![];
+    for item in items.iter() {
+        // Preserve lists used as individual JSON documents in json[].
+        if matches!(item, Value::List(_)) && !matches!(*element, Type::JSON | Type::JSONB) {
+            parts.push(array(key, element, item, depth+1)?);
+        } else {
+            parts.push(input(key, element, item)?.map(quoted).unwrap_or_else(|| "NULL".into()));
+        }
+    }
+    // PostgreSQL checks equal dimensions in the preflight cast.
+    Ok(format!("{{{}}}",parts.join(",")))
 }
 
 fn sqlstate(e: &postgres::Error) -> &str {
@@ -124,10 +163,12 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     // a caller-provided parameter name, value or type into the statement.
     let rows = c.query("select p.prokind::text, p.provolatile::text, p.provariadic <> 0,
         coalesce((select jsonb_agg(jsonb_build_array(p.proargnames[i], coalesce(p.proargmodes[i]::text,'i'), t.typname,
-          t.typnamespace = 'pg_catalog'::regnamespace) order by i)
+          t.typnamespace = 'pg_catalog'::regnamespace, t.oid::bigint,
+          t.typnamespace = 'appdata'::regnamespace and (t.typtype='c' or e.typtype='c')) order by i)
           from unnest(coalesce(p.proallargtypes,p.proargtypes::oid[])) with ordinality a(oid,i)
-          join pg_type t on t.oid=a.oid), '[]'::jsonb),
-        case when r.typnamespace='pg_catalog'::regnamespace then r.typname::text end
+          join pg_type t on t.oid=a.oid left join pg_type e on e.oid=t.typelem), '[]'::jsonb),
+        case when r.typnamespace='pg_catalog'::regnamespace then r.typname::text end,
+        r.typnamespace='appdata'::regnamespace and exists(select 1 from pg_type e where e.oid=r.typelem and e.typtype='c')
         from pg_proc p join pg_type r on r.oid=p.prorettype where p.pronamespace='appdata'::regnamespace and p.proname=$1", &[&name]).map_err(error)?;
     let mut inputs = Fields::new();
     for input in arg("inputs").items() {
@@ -187,31 +228,49 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     if cursor_function && !outputs.iter().all(is_cursor) {
         return Err(ExprError::new("Return cursor and ordinary columns separately from a function"))
     }
-    let typed = if outputs.is_empty() { result_type.as_deref().is_some_and(supported) }
-        else { outputs.iter().all(|p| p[3] == true && p[2].as_str().is_some_and(supported)) };
+    let typed = if outputs.is_empty() { result_type.as_deref().is_some_and(supported) || routine.get::<_,bool>(5) }
+        else { outputs.iter().all(|p| p[3] == true && p[2].as_str().is_some_and(supported) || p[5] == true) };
+    // The driver remembers the shape of a composite type, which someone may have altered since
+    #[cfg(not(target_arch = "wasm32"))]
+    if routine.get::<_, bool>(5) || signature.as_array().into_iter().flatten().any(|p| p[5] == true) { c.clear_type_cache() }
     let mut output_names = HashSet::new();
     for p in signature.as_array().unwrap() {
         let key = p[0].as_str().unwrap_or("");
         let mode = p[1].as_str().unwrap_or("");
         if !procedure && matches!(mode, "t" | "o") { continue }
         let ty = p[2].as_str().unwrap_or("");
-        let cursor = matches!(mode, "o"|"b") && ty == "refcursor";
-        if p[3] != true || !cursor && !supported(ty) {
-            return Err(ExprError::new(format!("Unsupported type for procedure parameter {key}")))
-        }
+        let cursor = p[3] == true && matches!(mode, "o"|"b") && ty == "refcursor";
+        let unsupported = || ExprError::new(format!("Unsupported type for procedure parameter {key}"));
+        let oid = p[4].as_u64().ok_or_else(unsupported)? as u32;
+        let (sql_type, datatype) = if p[3] == true {
+            (format!("pg_catalog.{}", ident(ty)), Type::from_oid(oid).ok_or_else(unsupported)?)
+        } else {
+            #[cfg(target_arch = "wasm32")]
+            return Err(unsupported());
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if p[5] != true { return Err(unsupported()) }
+                let sql = format!("appdata.{}", ident(ty));
+                let stmt = c.prepare(&format!("select null::{sql}")).map_err(error)?;
+                let dt = stmt.columns()[0].type_().clone();
+                if dt.oid() != oid { return Err(unsupported()) }
+                (sql, dt)
+            }
+        };
+        if !cursor && !usable(&datatype, 0) { return Err(unsupported()) }
         if procedure && matches!(mode, "o" | "b") {
             if key.is_empty() || !output_names.insert(key.to_ascii_lowercase()) {
                 return Err(ExprError::new("Procedure outputs need unique names"))
             }
         }
-        if mode == "o" { params.push(format!("null::pg_catalog.{ty}")); continue }
+        if mode == "o" { params.push(format!("null::{sql_type}")); continue }
         let v = inputs.shift_remove(&key.to_lowercase()).ok_or_else(|| ExprError::new(format!("Missing procedure input {key}")))?;
         if cursor && !matches!(v, Value::Null | Value::Text(_)) {
             return Err(ExprError::new(format!("Use null or a new cursor name for {key}")))
         }
-        let value = input(key, ty, &v)?;
-        params.push(format!("${}::{}::pg_catalog.{ty}", values.len() + 1, value.source()));
-        values.push((key, ty, value));
+        let value = input(key, &datatype, &v)?;
+        params.push(format!("${}::text::{sql_type}", values.len() + 1));
+        values.push((key, sql_type, datatype, value));
     }
     let call = format!("appdata.{}({})", ident(&name), params.join(","));
     let old: String = c.query_one("select current_setting('statement_timeout')", &[]).map_err(error)?.get(0);
@@ -225,17 +284,15 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     // Check casts before calling the routine. A bad argument can then be named
     // without exposing database errors or mistaking an error inside the routine for one.
     let mut args = vec![];
-    for (key, ty, value) in &values {
-        let source = value.source();
-        if !matches!(value, Input::Scalar(None) | Input::Array(None))
-            && !matches!(*ty, "text"|"varchar"|"_text"|"_varchar"|"refcursor") {
-            c.query_one(&format!("select $1::{source}::pg_catalog.{ty} is null"), &[value.bind()]).map_err(|e| {
+    for (key, ty, datatype, value) in &values {
+        if value.is_some() && !matches!(*datatype, Type::TEXT | Type::VARCHAR | Type::REFCURSOR) {
+            c.query_one(&format!("select $1::text::{ty} is null"), &[value]).map_err(|e| {
                 if !sqlstate(&e).starts_with("22") { return error(e) }
                 error(e);
                 ExprError::new(format!("Invalid value for procedure input {key}"))
             })?;
         }
-        args.push(value.bind());
+        args.push(value as &(dyn postgres::types::ToSql + Sync));
     }
 
     let mut keep = HashSet::new();
@@ -245,8 +302,8 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
             keep.insert(row.get::<_, String>(0));
         }
         let mut requested = HashSet::new();
-        for (key, ty, value) in &values {
-            if let ("refcursor", Input::Scalar(Some(name))) = (*ty, value) {
+        for (key, _, datatype, value) in &values {
+            if let (&Type::REFCURSOR, Some(name)) = (datatype, value) {
                 check_cursor_name(key, name)?;
                 if keep.contains(name) || !requested.insert(name) {
                     return Err(ExprError::new(format!("Choose a new cursor name for {key}")))
@@ -316,11 +373,11 @@ fn read_outputs(c: &mut Conn, rows: &[postgres::Row], mut keep: HashSet<String>,
     let mut cursors = vec![];
     for row in rows {
         for (i, (key, ty)) in columns(row).enumerate() {
-            if ty != "refcursor" {
-                out.insert(key.into(), output(row, i, key, ty)?);
+            if *ty != Type::REFCURSOR {
+                out.insert(key.into(), output(row, i, key)?);
                 continue
             }
-            let cursor = match output(row, i, key, ty)? {
+            let cursor = match output(row, i, key)? {
                 Value::Null => None,
                 Value::Text(name) if keep.insert(name.to_string()) => {
                     check_cursor_name(key, &name)?;
@@ -384,21 +441,20 @@ fn quoted_cursor_names() {
     assert!(check_cursor_name("items", "").is_err());
 }
 
-fn columns(row: &postgres::Row) -> impl Iterator<Item = (&str, &str)> {
+fn columns(row: &postgres::Row) -> impl Iterator<Item = (&str, &Type)> {
     #[cfg(not(target_arch = "wasm32"))]
-    return row.columns().iter().map(|c| (c.name(), c.type_().name()));
+    return row.columns().iter().map(|c| (c.name(), c.type_()));
     #[cfg(target_arch = "wasm32")]
-    return row.columns().iter().map(|c| (c.0.as_str(), c.1.name()));
+    return row.columns().iter().map(|c| (c.0.as_str(), &c.1));
 }
 
 fn row_value(row: &postgres::Row) -> Result<Value> {
     let mut fields = Fields::new();
-    for (i, (key, ty)) in columns(row).enumerate() {
+    for (i, (key, _)) in columns(row).enumerate() {
         if fields.keys().any(|k| k.eq_ignore_ascii_case(key)) {
             return Err(ExprError::new(format!("Duplicate result column {key}")))
         }
-        if !supported(ty) { return Err(ExprError::new(format!("Unsupported type for result column {key}"))) }
-        fields.insert(key.into(), output(row, i, key, ty)?);
+        fields.insert(key.into(), output(row, i, key)?);
     }
     Ok(Value::map(fields))
 }
@@ -408,9 +464,36 @@ fn row_value(row: &postgres::Row) -> Result<Value> {
 struct Scalar(Value);
 impl<'a> FromSql<'a> for Scalar {
     fn accepts(ty: &Type) -> bool {
-        *ty == Type::REFCURSOR || !ty.name().starts_with('_') && supported(ty.name()) && Type::from_oid(ty.oid()).is_some()
+        *ty == Type::REFCURSOR || usable(ty, 0)
     }
     fn from_sql(ty: &Type, raw: &'a [u8]) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        let mut data = raw;
+        match ty.kind() {
+            Kind::Array(element) => {
+                let n = word(&mut data)?;
+                let _flags = word(&mut data)?;
+                if n > 6 || word(&mut data)? != element.oid() { return Err("Invalid array header".into()) }
+                let mut shape = vec![];
+                for _ in 0..n {
+                    shape.push(word(&mut data)?);
+                    let _lower = word(&mut data)?;
+                }
+                let value = if n == 0 { Value::list(vec![]) } else { dimension(element, &shape, &mut data)? };
+                if !data.is_empty() { return Err("Extra array data".into()) }
+                return Ok(Self(value))
+            }
+            Kind::Composite(fields) => {
+                if word(&mut data)? as usize != fields.len() { return Err("Composite field count changed".into()) }
+                let mut map = Fields::new();
+                for f in fields {
+                    if word(&mut data)? != f.type_().oid() { return Err("Composite field type changed".into()) }
+                    map.insert(f.name().into(), member(f.type_(), &mut data)?);
+                }
+                if !data.is_empty() { return Err("Extra composite data".into()) }
+                return Ok(Self(Value::map(map)))
+            }
+            _ => {}
+        }
         Ok(Self(match *ty {
             Type::NUMERIC => decimal(raw)?,
             Type::UUID => Value::text(uuid::Uuid::from_slice(raw)?.to_string()),
@@ -438,12 +521,33 @@ impl<'a> FromSql<'a> for Scalar {
     }
 }
 
-fn output(row: &postgres::Row, i: usize, key: &str, ty: &str) -> Result<Value> {
+// Both formats prefix nullable values with a signed four-byte length.
+// A composite also sends the type OID before each length.
+type Decode<T> = std::result::Result<T, Box<dyn std::error::Error + Sync + Send>>;
+
+fn word(data: &mut &[u8]) -> Decode<u32> {
+    let (head, tail) = data.split_at_checked(4).ok_or("Truncated length")?;
+    *data = tail;
+    Ok(u32::from_be_bytes(head.try_into()?))
+}
+
+fn member(ty: &Type, data: &mut &[u8]) -> Decode<Value> {
+    let n = word(data)?;
+    if n == u32::MAX { return Ok(Value::Null) }
+    let (raw, rest) = data.split_at_checked(n as usize).ok_or("Truncated value")?;
+    *data = rest;
+    Ok(Scalar::from_sql(ty, raw)?.0)
+}
+
+fn dimension(ty: &Type, shape: &[u32], data: &mut &[u8]) -> Decode<Value> {
+    let Some((&n, tail)) = shape.split_first() else { return member(ty, data) };
+    if n == 0 || n as usize > data.len()/4 { return Err("Invalid array dimension".into()) }
+    let mut values = vec![];
+    for _ in 0..n { values.push(dimension(ty, tail, data)?) }
+    Ok(Value::list(values))
+}
+
+fn output(row: &postgres::Row, i: usize, key: &str) -> Result<Value> {
     let bad = |_| ExprError::new(format!("Unsupported output value for {key}"));
-    if ty.starts_with('_') {
-        let items = row.try_get::<_, Option<Vec<Option<Scalar>>>>(i).map_err(bad)?;
-        Ok(items.map_or(Value::Null, |items| Value::list(items.into_iter().map(|v| v.map_or(Value::Null, |v| v.0)).collect())))
-    } else {
-        Ok(row.try_get::<_, Option<Scalar>>(i).map_err(bad)?.map_or(Value::Null, |v| v.0))
-    }
+    Ok(row.try_get::<_, Option<Scalar>>(i).map_err(bad)?.map_or(Value::Null, |v| v.0))
 }

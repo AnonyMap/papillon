@@ -500,6 +500,15 @@ def fake_ai():
                     text = json.dumps(dict(name="Wrong", prefix="XX", personas=[], pages=[], processes=[],
                         records=[dict(name="Log", fields=[dict(name="title", type="Text"),
                             dict(name="areaId", type="Integer", references="WDX Area" if "WDX Job" in user else "RDX Area")])], questions=[], assumptions=[]))
+                if "Track a shipment" in user:
+                    text = json.dumps(dict(name="Shipping",prefix="SHP",personas=[],questions=[],assumptions=[],
+                        records=[dict(name="Shipment",fields=[
+                            dict(name="bay",type="Text",references="SHP Bay"),
+                            dict(name="item",type="Text",references="SHP Item"),
+                            dict(name="dock",type="Integer",references="SHP Dock")])],
+                        processes=[dict(name="Dispatch",record="Shipment",steps=[
+                            dict(name="Start",type="start"),dict(name="Store",type="write")])],
+                        pages=[dict(name="Dispatch",type="form",target="Dispatch")]))
                 if "Route part orders" in user:
                     text = json.dumps(dict(name="Wrong", prefix="XX", personas=[], pages=[], questions=[], assumptions=[],
                         records=[dict(name="Order", fields=[dict(name="partId", type="Integer", references="DP Catalog")])],
@@ -2323,11 +2332,113 @@ def exercise_plan(adm, ben, ai, sql, sql_one, pr=None, designer=None):
         eq("editor can summarize",designer("GET",ep)[0],200)
         eq("punctuation skipped in initials", designer("GET",ep)[1]["prefix"], "PT")
         change=dict(add,name="Parts & Tools",prefix="PT",records=[dict(name="Part",fields=[dict(name="title",type="Text")])])
+        for kind,target in [("form","RDX Request Repair"),("list","RDX Ticket"),("dashboard","RDX Area")]:
+            foreign = dict(change,records=[],pages=[dict(name="Outside",type=kind,target=target)])
+            eq("foreign "+kind+" page refused",designer("POST",ep+"/build",foreign)[0],400)
         eq("foreign reference refused",designer("POST",ep+"/build",dict(change,records=add["records"]))[0],400)
         c,r=designer("POST",ep+"/build",change)
         check("editor adds objects without default folders",c==200,r)
         grant("readers")
         eq("revoked editor cannot build",designer("POST",ep+"/build",change)[0],403)
+
+def exercise_member_sorts(adm):
+    section("Ordering paged group members")
+    for user,first in [("sorta","Zoe"),("sortb","Ada"),("sortc","Ada")]:
+        c,r = adm("POST","/suite/api/admin/users",dict(username=user,firstName=first,lastName="Lane",
+                    email=user+"@example.com",role="user"))
+        assert c==200,r
+    def group(name,users,groups=()):
+        members = [dict(id=u,group=False) for u in users]+[dict(id=g,group=True) for g in groups]
+        c,r = adm("POST","/suite/api/studio/objects",dict(kind="group",name=name,members=members))
+        assert c==200,r
+        return r["uuid"]
+    late = group("Yellow team",["sortb","sorta"])
+    early = group("Blue team",["sortc"])
+    root = group("Picker teams",["sorta"],[late,early])
+    def query(sort="",kind="ALL",direct=False,start=1,size=-1):
+        extra = ","+sort if sort else ""
+        expr = f'a!groupMembers(togroup("{root}"),{str(direct).lower()},"{kind}",a!pagingInfo({start},{size}{extra}))'
+        return adm("POST","/suite/api/studio/test",dict(expression=expr))
+    def page(*args,**kw):
+        c,r=query(*args,**kw)
+        assert c==200,r
+        return r["value"]
+    names = 'a!sortInfo("name",true)'
+    users = 'a!sortInfo("USERNAME",false)'
+    types = 'a!sortInfo("type",true)'
+    eq("default sort and recursive deduplication",page()["data"],["sorta","sortb","sortc"]+sorted([late,early]))
+    result = page(users,"USER",start=2,size=1)
+    eq("descending username before paging",(result["data"],result["totalCount"]),(["sortb"],3))
+    eq("sort metadata returned",result["sort"]["field"],"USERNAME")
+    eq("display names and stable ties",page(names)["data"],["sortb","sortc",early,late,"sorta"])
+    eq("direct members only",page(names,direct=True)["data"],[early,late,"sorta"])
+    eq("subgroups by descending name",page('a!sortInfo("name",false)',"GROUP")["data"],[late,early])
+    eq("type then name",page("{"+types+","+names+"}")["data"],[early,late,"sortb","sortc","sorta"])
+    eq("name then descending username",page("{"+names+","+users+"}","USER")["data"],["sortc","sortb","sorta"])
+    eq("descending type past last user",page('a!sortInfo("type",false)',start=4)["data"],sorted([late,early]))
+    eq("empty late page counts all members",page(names,start=8)["totalCount"],5)
+    eq("unsupported member sort refused",query('a!sortInfo("email",true)')[0],400)
+    eq("invalid member paging refused",query(names,size=0)[0],400)
+
+
+def exercise_plan_keys(adm, ai, sql, sql_one):
+    section("Existing keys and page targets in an application plan")
+    studio = "/suite/api/studio/"
+    c,app = adm("POST",studio+"apps",dict(name="Shipping",prefix="SHP",generate=True))
+    assert c==200,app
+    uid = app["uuid"]
+    endpoint = studio+"plans/"+uid
+    token = "8f7c1921-4dd4-4830-bdf3-54642aa51e82"
+    assert sql(f"""create table appdata.shp_bay(code text primary key,title text);
+        create table appdata.shp_item(token uuid primary key,title text);
+        create table appdata.shp_dock(number int primary key,title text);
+        insert into appdata.shp_bay values('B-3','North bay');
+        insert into appdata.shp_item values('{token}','Blue crate');
+        insert into appdata.shp_dock values(17,'Pier seventeen')""")
+    for name in ["Bay","Item","Dock"]:
+        c,r = adm("POST",studio+"objects",dict(kind="recordType",name="SHP "+name,app=uid,
+                    table="shp_"+name.lower(),importTable=True))
+        assert c==200,r
+    assert sql("delete from pp_audit where username='admin' and action='ai skill'")
+    c,r = adm("POST",studio+"ai/draft",dict(mode="plan",app=uid,prompt="Track a shipment"),node=ai)
+    assert c==200,r
+    context = AI_SEEN[-1]["messages"][-1]["content"]
+    check("prompt gives key types without row data",all(t+" key" in context for t in ("Text","UUID","Integer"))
+          and token not in context and "North bay" not in context,context)
+    plan = r["plan"]
+    def build(p): return adm("POST",endpoint+"/build",p)
+    wrong = json.loads(json.dumps(plan))
+    wrong["records"][0]["fields"][0]["type"] = "Integer"
+    eq("mismatched reference type",build(wrong)[0],400)
+    c,r = build(plan)
+    assert c==200,r
+    form = Screen(adm,kind="page",site="shp_dispatch",page="page1")
+    check("choices show labels for all three keys",all(t in form.text() for t in ["North bay","Blue crate","Pier seventeen"]),form.r)
+    for name,key in [("bay","B-3"),("item",token),("dock",17)]:
+        c,r = form.send(name,{"recordChoice":key})
+        assert c==200,r
+    eq("submit with three key types",form.send("Submit")[0],200)
+    eq("stored foreign keys",sql_one("select bay,item,dock from appdata.shp_shipment"),f"B-3|{token}|17")
+    expr = """a!queryRecordType(recordType:'recordType!SHP Shipment',
+        fields:'recordType!SHP Shipment.relationships.itemRecord.fields.title',
+        filters:a!queryFilter('recordType!SHP Shipment.relationships.bayRecord.fields.title',"=","North bay"),
+        pagingInfo:a!pagingInfo(1,5)).data.itemRecord.title"""
+    c,r=adm("POST",studio+"test",dict(expression=expr))
+    eq("follow both relationships",r.get("value"),["Blue crate"])
+    pages = dict(plan,records=[],processes=[],pages=[
+        dict(name="Inventory",type="list",target="SHP Item"),
+        dict(name="Summary",type="dashboard",target="SHP Bay"),
+        dict(name="Send",type="form",target="SHP Dispatch")])
+    for kind,target in [("list","SHP Dispatch"),("form","SHP Item"),("dashboard","Other Bay")]:
+        eq("reject wrong or absent "+kind+" target",build(dict(pages,pages=[dict(name="Bad",type=kind,target=target)]))[0],400)
+    versions = "select string_agg(uuid||':'||version,',' order by uuid) from pp_object where name in ('SHP Dispatch Site','SHP Dispatch','SHP Bay','SHP Item','SHP Dock','SHP Shipment')"
+    before = sql_one(versions)
+    c,r = build(pages)
+    assert c==200,r
+    eq("page-only addition leaves previous versions alone",sql_one(versions),before)
+    for i,text in enumerate(["Blue crate","North bay","Pier seventeen"],1):
+        screen = Screen(adm,kind="page",site="shp_inventory",page=f"page{i}")
+        check("existing target on page "+str(i),screen.status==200 and text in screen.text(),screen.r)
 
 def routes(name):
     """Every (method, path parts) a route file answers. A part that isn't fixed text comes back as None."""
@@ -2378,12 +2489,17 @@ def odd_requests(admin):
 
 def exercise_procedure_types(adm, sql):
     assert sql("""
-        create procedure appdata.round_trip(inout labels text[], inout ids uuid[], inout days date[],
+        create type appdata."Trip Stop" as (label text, days date[], units int);
+        create procedure appdata.round_trip(inout matrix integer[], inout stop appdata."Trip Stop",
+            inout route appdata."Trip Stop"[], out last_stop appdata."Trip Stop",
+            inout labels text[], inout ids uuid[], inout days date[],
             inout stamp timestamptz, inout clock timetz, inout times time[], inout moment timestamp,
             inout payload jsonb, inout docs json[], inout amounts numeric[], inout missing boolean[],
             inout empty_values int[], inout absent uuid, out ok boolean)
         language plpgsql as $$ begin
-            ok := labels[2]='NULL' and labels[3] is null and ids[2] is null and days[2] is null
+            last_stop := route[3];
+            ok := matrix[1][2] is null and matrix[2][1]=3 and (stop).units=7 and (route[1]).label='NULL'
+                and route[2] is null and labels[2]='NULL' and labels[3] is null and ids[2] is null and days[2] is null
                 and stamp = timestamptz '2026-02-03 04:05:06+00' and clock = timetz '01:02:03+00'
                 and payload->'values' = '[1.25,null,true]'::jsonb and docs[2] is null
                 and missing is null and cardinality(empty_values)=0 and absent is null;
@@ -2393,7 +2509,7 @@ def exercise_procedure_types(adm, sql):
         create function appdata.schedule_rows(token uuid, options json, at_time timestamptz[])
             returns table(id uuid, settings jsonb, slots timestamptz[], offsets timetz[], days date[])
             language sql stable as $$ select token, options::jsonb, at_time, array[timetz '23:15-02',null],
-                case when token is null then array[[current_date]] else array[date '2025-12-31',null] end $$;
+                case when token is null then array[[date '2030-01-02',null]] else array[date '2025-12-31',null] end $$;
         create function appdata.pick_list(items bigint[]) returns text language sql stable as $$ select 'numbers'::text $$;
         create function appdata.pick_list(items text[]) returns text language sql stable as $$ select 'words'::text $$;
     """)
@@ -2402,7 +2518,9 @@ def exercise_procedure_types(adm, sql):
         days='{date(2024,2,29),null}', stamp='datetime(2026,2,3,4,5,6)',clock='time(1,2,3)',
         times='{time(4,5,6),null}', moment='datetime(2026,1,2,3,4,5)',
         payload='a!map(values:{1.25,null,true()})',docs='{a!map(x:1),null}',amounts='{-2.5,null,7}',
-        missing='null',empty_values='{}',absent='null')
+        missing='null',empty_values='{}',absent='null',matrix='a!fromJson("[[1,null],[3,4]]")',
+        stop=r'a!map(units:7,label:"a,b""c\d()",days:{date(2024,2,29),null})',
+        route='{a!map(label:"NULL"),null,a!map(label:"",units:0)}')
     def save(**change):
         args = ','.join(f'a!storedProcedureInput("{k}",{v})' for k,v in {**inputs,**change}.items())
         screen = Screen(adm,kind="preview",expression=f'''a!localVariables(local!result,
@@ -2418,14 +2536,19 @@ def exercise_procedure_types(adm, sql):
         stamp={"$dt":"2025-12-31T21:30:00.000Z"},clock={"$time":"21:30:00.000"},
         times=[{"$time":"04:05:06.000"},None],moment={"$dt":"2026-01-02T03:04:05.000Z"},
         payload={"values":[{"$dec":1.25},None,True]},docs=[{"x":1},None],amounts=[{"$dec":-2.5},None,{"$dec":7}],
-        missing=None,empty_values=[],absent=None))
-    for key, bad in [('ids','{"secret"}'),('payload','"secret"'),('days','{"2026-02-29"}'),('times','4'),('absent','"secret"')]:
+        matrix=[[1,None],[3,4]],stop=dict(label=r'a,b"c\d()',days=[{"$date":"2024-02-29"},None],units=7),
+        route=[dict(label="NULL",days=None,units=None),None,dict(label="",days=None,units=0)],
+        last_stop=dict(label="",days=None,units=0),missing=None,empty_values=[],absent=None))
+    for key, bad in [('matrix','a!fromJson("[[1,2],[3]]")'),('route','{1}'),('stop','a!map(unknown:"secret")'),
+                     ('stop','a!map(units:"secret")'),('ids','{"secret"}'),('payload','"secret"'),
+                     ('days','{"2026-02-29"}'),('times','4'),('absent','"secret"')]:
         message = save(**{key:bad})
         check("bad input names "+key,isinstance(message,str) and key in message and 'secret' not in message,message)
     def pick(items):
         expr = f'a!executeStoredProcedureForQuery(dataSource:"appdata",procedureName:"pick_list",inputs:a!storedProcedureInput("items",{items}))'
         return adm("POST","/suite/api/studio/test",{"expression":expr})[1]["value"]
     eq("numeric list overload",pick('{null,2}')["results"],[[{"pick_list":"numbers"}]])
+    eq("matrix overload",pick('a!fromJson("[[1,2],[null,3]]")')["results"],[[{"pick_list":"numbers"}]])
     eq("text list overload",pick('{"2"}')["results"],[[{"pick_list":"words"}]])
     eq("all-null list cannot choose an overload",pick('{null,null}')["success"],False)
     def schedule(*args):
@@ -2437,11 +2560,12 @@ def exercise_procedure_types(adm, sql):
     key = ('token',f'"{token}"')
     eq("typed function columns",schedule(key,options,slots)["results"],[[dict(id=token,settings=dict(limit=2),
         slots=["2026-01-02T03:04:05Z",None],offsets=["01:15:00",None],days=["2025-12-31",None])]])
-    check("multidimensional output names the column","days" in schedule(('token','null'),options,slots)["error"])
+    eq("multidimensional output",schedule(('token','null'),options,slots)["results"][0][0]["days"],[["2030-01-02",None]])
     check("missing input named","at_time" in schedule(key,options)["error"])
     check("duplicate input named","token" in schedule(key,key,slots,options)["error"])
     check("extra input named","unknown" in schedule(key,slots,options,("unknown","1"))["error"])
     assert sql("drop procedure appdata.round_trip; drop function appdata.schedule_rows, appdata.pick_list(bigint[]), appdata.pick_list(text[])")
+    assert sql('drop type appdata."Trip Stop"')
 
 def exercise_routine_cursors(adm, sql, sql_one):
     assert sql("""
@@ -7162,6 +7286,8 @@ def main():
     exercise_catalog(adm)
     exercise_record_edges(adm, dee, sql)
     exercise_typed_filters(adm, dee, sql)
+    import record_queries
+    record_queries.exercise(adm, dee, made, sql, check)
     exercise_cast_store(adm)
     exercise_upload_versions(adm)
     exercise_grid_actions(adm,sql)
@@ -8001,6 +8127,8 @@ def main():
     exercise_generated(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one, Client(a, "dee", passwords["dee"]))
     exercise_exported(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_plan(Client(a, key=dk), Client(a, "ben", passwords["ben"]), b, sql, sql_one, pr, Client(a,"dee",passwords["dee"]))
+    exercise_plan_keys(Client(a,key=dk),b,sql,sql_one)
+    exercise_member_sorts(Client(a,key=dk))
 
     exercise_starter(a, b, sql, sql_one, designer)
     eq("designers cannot check lab progress", Client(a,"dee",passwords["dee"])("GET", S + "starter/check")[0], 403)

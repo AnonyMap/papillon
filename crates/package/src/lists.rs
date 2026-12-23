@@ -64,14 +64,14 @@ fn record_source(name: &str, plural: &str, description: &str, source: &str, kind
 fn field(f: &J) -> String {
     let t = or(s(f, "type"), "Text");
     let t = t.rsplit('}').next().unwrap_or(t);
-    let sql = match t { "Integer" => "INTEGER", "Decimal" => "DOUBLE", "Boolean" => "BOOLEAN", "Date" => "DATE", "Datetime" | "DateTime" => "TIMESTAMP", "Time" => "TIME", _ => "VARCHAR(255)" };
+    let sql = match t { "UUID" => "UUID", "Integer" => "INTEGER", "Decimal" => "DOUBLE", "Boolean" => "BOOLEAN", "Date" => "DATE", "Datetime" | "DateTime" => "TIMESTAMP", "Time" => "TIME", _ => "VARCHAR(255)" };
     let custom = f["custom"] == true;
     let key = f["key"] == true && !custom;
     // A custom record field is worked out from the record when it's written, as Appian's WRITE_TIME fields are
     let (col, sql, expr, calc) = if custom { (String::new(), "", esc(s(f, "expr")), "WRITE_TIME") } else { (esc(or(s(f, "column"), s(f, "name"))), sql, String::new(), "NA") };
     format!("<field>
         <uuid>{}</uuid>
-        <type>{{http://www.appian.com/ae/types/2009}}{}</type>
+        <type>{{http://www.appian.com/ae/types/2009}}{}</type>{}
         <sourceFieldName>{col}</sourceFieldName>
         <sourceFieldType>{sql}</sourceFieldType>
         <fieldName>{}</fieldName>
@@ -86,7 +86,9 @@ fn field(f: &J) -> String {
         <displayNameSource>STATIC</displayNameSource>
         <descriptionSource>STATIC</descriptionSource>
         <isHidden>false</isHidden>
-      </field>", s(f, "uuid"), esc(if t == "DateTime" { "Datetime" } else { t }), esc(s(f, "name")), esc(or(s(f, "label"), s(f, "name"))))
+      </field>", s(f, "uuid"), esc(match t { "DateTime" => "Datetime", "UUID" => "Text", t => t }),
+        // Appian has no UUID type for a record field and reads such a column as text
+        if t == "UUID" { "<?papillon-type UUID?>" } else { "" }, esc(s(f, "name")), esc(or(s(f, "label"), s(f, "name"))))
 }
 fn relationship(r: &J) -> String {
     let d = serde_json::json!({ "sourceRecordTypeFieldUuid": r["from"], "targetRecordTypeFieldUuid": r["to"] });
@@ -446,8 +448,8 @@ pub fn update(kind: &str, xml: &str, c: &J) -> Result<String> {
         // An unknown type would quietly become a text column
         for i in &f {
             let t = or(s(i, "type"), "Text"); let t = t.rsplit('}').next().unwrap_or(t);
-            if !matches!(t, "Text" | "Integer" | "Decimal" | "Boolean" | "Date" | "Datetime" | "DateTime" | "Time" | "User" | "Group" | "Document" | "Any Type" | "string" | "int" | "double" | "boolean" | "date" | "dateTime" | "time")
-                { bail!("The field {} has a type Papillon doesn't know: {t}. Use Text, Integer, Decimal, Boolean, Date, DateTime, Time, User, Group or Document", s(i, "name")) }
+            if !matches!(t, "UUID" | "Text" | "Integer" | "Decimal" | "Boolean" | "Date" | "Datetime" | "DateTime" | "Time" | "User" | "Group" | "Document" | "Any Type" | "string" | "int" | "double" | "boolean" | "date" | "dateTime" | "time")
+                { bail!("The field {} has a type Papillon doesn't know: {t}. Use Text, UUID, Integer, Decimal, Boolean, Date, DateTime, Time, User, Group or Document", s(i, "name")) }
         }
         if f.iter().filter(|i| i["key"] == true && i["custom"] != true).count() != 1 { bail!("Choose exactly one field as the primary key") }
         x = sync(&x, &["recordType", "sourceConfiguration"], "field", "uuid", &f, &[("name", "fieldName"), ("label", "displayName"), ("expr", "customFieldExpr")], &field, &["uuid"])?;
@@ -572,5 +574,17 @@ mod tests {
         assert!(z.contains("<a:visibilityExpr>true</a:visibilityExpr>") && z.contains("<a:isExclusiveFacet>false<"), "{z}");
         assert_eq!((o.data["filters"][0]["name"].as_str(), o.data["filters"][0]["default"].as_str(), o.data["filters"][1]["name"].as_str()), (Some("Owned & \"by\""), Some("\"ana\""), Some("Other")));
         assert!(update("recordType", &x, &json!({ "fields": [f("f1", "id", false)] })).unwrap_err().to_string().contains("primary key"));
+    }
+    #[test] fn a_uuid_field_reads_as_text_in_appian() {
+        let fields = json!([{ "uuid": "f1", "name": "token", "type": "UUID", "key": true }, { "uuid": "f2", "name": "title", "type": "Text" }]);
+        let xml = field(&fields[0]) + &field(&fields[1]);
+        assert!(xml.contains("}Text</type><?papillon-type UUID?>") && !xml.contains("}UUID<"), "{xml}");
+        let (_, p, x) = record_type("Token", "Tokens", "", "token");
+        let x = update("recordType", &x, &json!({ "fields": fields })).unwrap();
+        let o = crate::parse_object(&p, &x).unwrap();
+        assert_eq!((o.data["fields"][0]["type"].as_str(), o.data["fields"][1]["type"].as_str().map(|t| t.ends_with("}Text"))), (Some("UUID"), Some(true)));
+        // Saving what was read keeps it
+        let y = update("recordType", &x, &json!({ "fields": o.data["fields"] })).unwrap();
+        assert_eq!(crate::parse_object(&p, &y).unwrap().data["fields"], o.data["fields"]);
     }
 }
