@@ -914,7 +914,9 @@ impl<'a> Q<'a> {
                 // A concurrent insert or update cannot get through a null
                 // test on a value calculated for an older row.
                 // Nor can a row whose own value couldn't be worked out.
-                if let Some(l) = self.live.iter().find(|l| l.security() && l.table.id == full.id) {
+                if let Some(l) = self.live.iter_mut().find(|l| l.security() && l.table.id == full.id) {
+                    // The rows a measure reads aren't the ones the query was narrowed to, so only the first use may be
+                    l.wide |= std::mem::replace(&mut l.guarded, true);
                     format!("(case when (select ${}::text::jsonb) ? md5(t0::text) then ({rule}) else false end)", l.index + 1)
                 } else { format!("({rule})") }
             }
@@ -1250,6 +1252,8 @@ struct Live {
     used: std::collections::HashSet<String>,
     /// Asked for through a relationship too, so any row of the table may be needed
     wide: bool,
+    /// A row rule on this table has been written out already
+    guarded: bool,
 }
 
 impl Q<'_> {
@@ -1266,7 +1270,7 @@ impl Q<'_> {
             .unwrap_or_else(|| {
                 let index = self.args.len();
                 self.args.push(None);
-                self.live.push(Live { table: t.clone(), index, required: Default::default(), used: Default::default(), wide });
+                self.live.push(Live { table: t.clone(), index, required: Default::default(), used: Default::default(), wide, guarded: false });
                 self.live.len()-1
             });
         let lookup = &mut self.live[i];

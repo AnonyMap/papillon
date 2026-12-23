@@ -1612,15 +1612,20 @@ def exercise_generated(adm, ben, sql, sql_one, dee):
     eq("thread order across screens",[m["actor"] for m in timeline(adm).ui["events"][0]["replies"]],["admin","dee","admin"])
     assert sql("update appdata.flx_journal set title='Replaced' where id=1")
     eq("old comment cannot receive new replies",reply(first,"Stale")[0],403)
-    eq("replacement starts empty",timeline(adm).ui["events"][0]["replies"],[])
+    eq("an edited comment keeps its replies",[m["comment"] for m in timeline(adm).ui["events"][0]["replies"]],["Welcome","Thanks","Done"])
     c,r=adm("PUT",path+log,dict(version=obj(log)["version"],lists={"rowSecurity":[]}))
     assert c==200,r
     replacement=timeline(adm)
     eq("reply to replacement",reply(replacement,"New discussion")[0],200)
+    eq("which joins the same discussion",[m["comment"] for m in timeline(dee).ui["events"][0]["replies"]],["Welcome","Thanks","Done","New discussion"])
+    eq("alerts outlive an edit too",[m["comment"] for m in alerts(dee)],["New discussion"])
     other_comments=comments.replace("value:1","value:2")
     second=timeline(adm,other_comments)
+    # A node from before discussions had a time keeps replies under the comment's text
+    assert sql(f"""insert into pp_event_reply(thread,author,message) values ('{second.ui["events"][0]["thread"]}','admin','Legacy')""")
+    eq("older replies still show",[m["comment"] for m in timeline(adm,other_comments).ui["events"][0]["replies"]],["Legacy"])
     eq("reply to another record",reply(second,"Keep me")[0],200)
-    assert sql(f"""insert into pp_event_reply(thread,author,message) values ('{second.ui["events"][0]["thread"]}','admin','Legacy');
+    assert sql(f"""
         create table flx_hold (journal bigint references appdata.flx_journal(id));
         insert into flx_hold values (2)""")
     def remove_journal(*ids):
@@ -1628,18 +1633,22 @@ def exercise_generated(adm, ben, sql, sql_one, dee):
         x=Screen(adm,kind="preview",expression=f'a!buttonWidget(label:"Delete",saveInto:a!deleteRecords(records:{{{records}}}))')
         return x.send("Delete")[0]
     def discussion():
-        return sql_one(f"""select count(*),count(a.reply) from pp_event_reply r left join pp_reply_alert a on a.reply=r.id
-            where r.thread in ('{first.ui["events"][0]["thread"]}','{replacement.ui["events"][0]["thread"]}')""")
+        return sql_one(f"""select count(distinct r.id),count(a.reply) from pp_event_reply r left join pp_reply_alert a on a.reply=r.id
+            where r.rt='{log}' and r.record_id='1'""")
     eq("second delete blocked",remove_journal(1,2),400)
-    eq("rollback keeps both discussions and alert",discussion(),"4|1")
+    eq("rollback keeps the discussion and its alerts",discussion(),"4|2")
     eq("delete event record",remove_journal(1),200)
     eq("delete clears all comments' replies and alerts",discussion(),"0|0")
     assert sql("insert into appdata.flx_journal(id,title,stamp,author) values (1,'Arrived','2025-01-02','ben')")
     eq("reused key and comment start empty",timeline(adm).ui["events"][0]["replies"],[])
-    eq("other record and legacy replies survive",[m["comment"] for m in timeline(adm,other_comments).ui["events"][0]["replies"]],["Keep me","Legacy"])
+    eq("other record and legacy replies survive",[m["comment"] for m in timeline(adm,other_comments).ui["events"][0]["replies"]],["Legacy","Keep me"])
     assert sql("drop table flx_hold; delete from appdata.flx_journal where id=2")
     eq("delete missing event",remove_journal(2),200)
-    eq("no cleanup for a direct SQL delete",sql_one(f"""select count(*) from pp_event_reply where thread='{second.ui["events"][0]["thread"]}'"""),"2")
+    eq("no cleanup for a direct SQL delete",sql_one(f"select count(*) from pp_event_reply where rt='{log}' and record_id='2'"),"1")
+    title=second.ui["events"][0]["comment"].replace("'","''")
+    assert sql(f"insert into appdata.flx_journal(id,title,stamp,author) values (2,'{title}','2025-03-04','ben')")
+    eq("a later record with that key and comment starts empty",timeline(adm,other_comments).ui["events"][0]["replies"],[])
+    assert sql("delete from appdata.flx_journal where id=2")
     assert sql("create table appdata.flx_country(code text primary key, title text, rate numeric, day date)")
     fields = adm("GET",studio+"tables/flx_country")[1]
     c,country=adm("POST",studio+"objects",dict(app=app["uuid"],kind="recordType",name="FLX Country",table="flx_country",fields=fields,importTable=True))
@@ -8830,6 +8839,18 @@ def exercise_live_fields(adm, dee, made, sql, sql_one):
     full = dict(name="full",type="Text",custom=True,expr=f"if(and(year(today())>1,rv!record['{B}fields.held']>0),\"Full\",\"Empty\")")
     update(box,rowSecurity=[],fields=box["data"]["fields"]+[count,full]); ready(box["uuid"])
     eq("a field that counts related records keeps the count in filters", ids(dee,"Box",f"filters:a!queryFilter('{B}fields.full',\"=\",\"Full\"),"+every % (B+"fields.id")), [1,2])
+
+    staff = made("RTC Staff","rtc_staff",[key,dict(name="boss",type="Integer")])
+    at = [f["uuid"] for f in staff["data"]["fields"]]; S = "recordType!RTC Staff."
+    update(staff,relationships=[{"name":"team","type":"ONE_TO_MANY","target":staff["uuid"],"from":at[0],"to":at[1]}])
+    update(staff,fields=staff["data"]["fields"]+[dict(name="thisYear",type="Integer",custom=True,expr="year(today())"),
+        dict(name="reports",type="Integer",custom=True,expr=f"a!measure(function:\"COUNT\",field:'{S}relationships.team.fields.id')")]); ready(staff["uuid"])
+    update(staff,rowSecurity=[dict(everyone=True,expr=f"a!queryFilter('{S}fields.thisYear',\"=\",{year})")]); ready(staff["uuid"])
+    assert sql("insert into appdata.rtc_staff(id,boss) values (1,null),(2,1),(3,1)")
+    def reports(extra): return dee("POST",studio+"test",dict(expression=f"a!queryRecordType(recordType:'recordType!RTC Staff',{extra}).data.reports"))[1].get("value")
+    one = f"filters:a!queryFilter('{S}fields.id',\"=\",1),pagingInfo:a!pagingInfo(1,5"
+    eq("a count of the same record type doesn't depend on the filter", (reports("pagingInfo:a!pagingInfo(1,1)"),reports(one+")")), ([2],[2]))
+    eq("nor when sorted by it", reports(one+f",a!sortInfo('{S}fields.reports',false))"), [2])
 
 def exercise_mapped_excel(adm, plugin_step, sql, sql_one):
     section("Import a workbook by header name")

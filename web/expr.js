@@ -6,6 +6,8 @@ import { PARAMS } from './components.js';
 import * as S from './source.js';
 
 let nameCache = null, cat = null;
+// The next person to sign in on this page can see other objects
+addEventListener('papillon-cleared', () => { nameCache = null; });
 /** Rules, constants and record types, with their inputs and fields. Forgotten whenever something is saved. */
 export const allNames = () => nameCache ??= api('GET', 'studio/names').catch(e => { nameCache = null; throw e; });
 export const forgetNames = () => { nameCache = null; };

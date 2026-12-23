@@ -24,7 +24,7 @@ export function fill(el, ...kids) { el.replaceChildren(...kids.flat(9).filter(k 
 export const session = { user: null, csrf: null, version: '' };
 // When this session ends, as far as this page knows: without use (`due`), and in any case (`limit`)
 const timers = {};
-let warning, told = false, ended = false, due = Infinity, limit = Infinity;
+let warning, told = false, ended = false, due = Infinity, limit = Infinity, since = 0;
 function later(name, at, f) {
   clearTimeout(timers[name]);
   if (!Number.isFinite(at)) return;
@@ -37,7 +37,7 @@ function keepTime(idle, ends) {
   warning?.close(); warning = null;
   if (!idle) { due = limit = Infinity; told = false; later('warn', due); later('end', due); return; }
   if (ends != null) limit = Date.now() + ends * 1000;
-  due = Math.min(Date.now() + idle * 1000, limit);
+  since = Date.now(); due = Math.min(since + idle * 1000, limit);
   // For short idle limits, warn halfway through the session.
   const lead = (session.idleMinutes > 5 ? 5 : session.idleMinutes / 2) * 60000;
   if (due < limit) later('warn', due - lead, () => {
@@ -63,32 +63,51 @@ async function stillIn(tries = 0) {
   if (me || r?.status === 401 || tries >= 4) endSession();
   else later('end', Date.now() + 15000, () => stillIn(tries + 1));
 }
-// Timers stand still while a computer sleeps
-for (const [on, name] of [[document, 'visibilitychange'], [window, 'pageshow']]) on.addEventListener(name, () => { if (!document.hidden && session.user && Date.now() > due) stillIn(); });
-/** Clears what the person was doing, sent or not, and shows the sign-in page. */
-function endSession() {
-  keepTime(); session.user = null; session.csrf = null; guard = null; ended = true;
+// Timers stand still while a computer sleeps, and Back can bring a whole page back as it was
+for (const [on, name] of [[document, 'visibilitychange'], [window, 'pageshow']]) on.addEventListener(name, e => { if (!document.hidden && session.user && (e.persisted || Date.now() > due)) stillIn(); });
+// Signing out in one tab ends the session of the others. Each asks the server before it clears itself
+const tabs = window.BroadcastChannel && new BroadcastChannel('papillon-session');
+if (tabs) tabs.onmessage = () => stillIn();
+let sessions = 0;
+/** Takes everything the person saw or did off the page, sent or not. */
+function clearPage() {
+  sessions++; keepTime(); session.user = null; session.csrf = null; session.signIn = null; guard = null;
+  // Screens stop, and close the tabs they opened
+  dispatchEvent(new Event('papillon-cleared'));
   // Dialogs, menus and messages sit outside the page and may show its data
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   document.querySelector('.ctx')?._close(); $('#toasts')?.replaceChildren(); $('#app').replaceChildren();
   // Drafts and copied parts kept for this tab
   try { sessionStorage.clear(); } catch { /* storage disabled */ }
-  route();
+  tabs?.postMessage('ended');
 }
-let used = Date.now();
-for (const k of ['pointerdown', 'keydown', 'input']) addEventListener(k, () => { used = Date.now(); }, true);
+/** The session is over: clears the page and shows the sign-in page. */
+function endSession() { clearPage(); ended = true; route(); }
+let used = Date.now(), asked = 0;
+/** The person is doing something here, or in a tab this page runs. */
+export function inUse(e) {
+  // Not an event a redraw sends itself
+  if (!e.isTrusted) return;
+  used = Date.now();
+  // Typing in a long field sends nothing, but the person is at work: tell the server, at most once a minute
+  if (!session.user || used - Math.max(since, asked) < Math.min(session.idleMinutes * 15000, 60000)) return;
+  asked = used; api('GET', 'me').catch(() => {});
+}
+for (const k of ['pointerdown', 'keydown', 'input']) addEventListener(k, inUse, true);
 /** When the person last did something here. */
 export const lastUse = () => used;
 export class ApiError extends Error { constructor(m, code, at) { super(m); this.code = code; this.at = at; } }
 /** `idle` marks a request the page makes by itself. It doesn't keep the session alive. */
 export async function api(method, path, body, idle) {
   if (path === 'screen' && body) body = { ...body, pageWidth: document.documentElement.clientWidth };
-  const form = body instanceof FormData;
+  const form = body instanceof FormData, mine = sessions;
   let r;
   try {
     r = await fetch('/suite/api/' + path, { method, headers: { ...(body && !form && { 'content-type': 'application/json' }), ...(session.csrf && { 'x-csrf': session.csrf }), ...(idle && { 'x-idle': '1' }) }, body: form ? body : body && JSON.stringify(body) });
   } catch { throw new ApiError('Papillon isn’t answering. Check your connection and try again.', 0); }
   const t = await r.text();
+  // The answer belongs to someone who has signed out since
+  if (mine !== sessions) throw new Left('Your session ended');
   let j; try { j = JSON.parse(t); } catch { j = t; }
   if (r.status === 401 && path !== 'login' && session.user) {
     endSession();
@@ -514,7 +533,7 @@ export function account(options = {}) {
   }) }, 'Task emails'), options.showSettings !== false && h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), options.showSettings !== false && session.twoStep && h('button', { type: 'button', onclick: setup }, 'Two-step sign-in'), h('button', { type: 'button', onclick: act(async () => {
     if (!await confirmBox('Sign out of other devices?', 'Only this browser session will stay signed in to Papillon.', 'Sign out others')) return;
     await api('POST', 'logout/others'); toast('Signed out of other devices');
-  }) }, 'Sign out of other devices'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; session.signIn = null; sessionStorage.removeItem('papillonLogin'); $('#toasts')?.replaceChildren(); if (r.redirect) { sessionStorage.setItem('papillonSignedOut', '1'); location.href = r.redirect; } else go('/suite/signed-out', true); }) }, 'Sign out')));
+  }) }, 'Sign out of other devices'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); clearPage(); if (r.redirect) { sessionStorage.setItem('papillonSignedOut', '1'); location.href = r.redirect; } else go('/suite/signed-out', true); }) }, 'Sign out')));
 }
 document.addEventListener('click', e => document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.menu-list')) d.open = false; }));
 

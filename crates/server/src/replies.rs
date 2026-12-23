@@ -7,13 +7,21 @@ use serde_json::{json, Value as J};
 fn thread(source: &J, comment: &str) -> String {
     auth::sha(&json!([source["type"], source["id"], source["field"], comment]).to_string())
 }
+/// Where the replies are kept. They stay when the comment is edited. The time of the event keeps them away from
+/// another record that gets the same key after a delete outside Papillon.
+fn discussion(source: &J) -> String {
+    auth::sha(&json!([source["type"], source["id"], source["field"], source["timestamp"], source["at"]]).to_string())
+}
 
 pub fn identify(event: &mut J, source: &Value, id: &Value, page: i64) {
     let Some(Value::Obj(field)) = source.field("comment") else { return };
     let Some(Value::Obj(rt)) = source.field("recordType") else { return };
+    let Some(Value::Obj(timestamp)) = source.field("timestamp") else { return };
     let comment = event["comment"].as_str().unwrap_or("");
     if field.kind != "recordField" || comment.trim().is_empty() || id.is_empty() { return }
-    let key = json!({"type":rt.id, "id":id.to_json(), "field":field.id});
+    let key = json!({"type":rt.id, "id":id.to_json(), "field":field.id, "timestamp":timestamp.id, "at":event["at"]});
+    // The text people see is part of what they reply to, so a reply to an older text is refused.
+    // Replies from before 23 December 2026, and from nodes that still run that version, are kept under it.
     event["thread"] = json!(thread(&key, comment));
     event["source"] = key;
     event["canReply"] = json!(source.field("allowUsersToReply").is_none_or(Value::truthy));
@@ -22,28 +30,39 @@ pub fn identify(event: &mut J, source: &Value, id: &Value, page: i64) {
 
 // Read all threads for the visible page in one round trip, including read-only lists.
 pub fn attach(h: &PHost, events: &mut [J]) -> Result<()> {
-    let keys: Vec<String> = events.iter().filter_map(|e| e["thread"].as_str().map(String::from)).collect();
+    let keys: Vec<String> = events.iter().filter(|e| e["thread"].is_string())
+        .flat_map(|e| [discussion(&e["source"]), e["thread"].as_str().unwrap_or("").into()]).collect();
     if keys.is_empty() { return Ok(()) }
-    let mut replies = std::collections::HashMap::<String, Vec<J>>::new();
-    for row in h.c.borrow_mut().query("select thread, author, message, (at at time zone 'UTC')::text
+    let mut replies = std::collections::HashMap::<String, Vec<(i64, J)>>::new();
+    for row in h.c.borrow_mut().query("select thread, author, message, (at at time zone 'UTC')::text, id
         from pp_event_reply where thread=any($1) order by id", &[&keys])? {
-        replies.entry(row.get(0)).or_default().push(json!({"actor":row.get::<_,String>(1),
-            "comment":row.get::<_,String>(2), "at":row.get::<_,String>(3)}));
+        replies.entry(row.get(0)).or_default().push((row.get(4), json!({"actor":row.get::<_,String>(1),
+            "comment":row.get::<_,String>(2), "at":row.get::<_,String>(3)})));
     }
     for e in events {
         // Keep the record identifiers used for notification checks on the server.
-        if let Some(obj) = e.as_object_mut() { obj.remove("source"); }
-        if let Some(key) = e["thread"].as_str() { e["replies"] = json!(replies.get(key).map_or(&[][..], Vec::as_slice)); }
+        let source = e.as_object_mut().and_then(|obj| obj.remove("source")).unwrap_or(J::Null);
+        if let Some(key) = e["thread"].as_str() {
+            let mut all: Vec<_> = [discussion(&source).as_str(), key].iter().filter_map(|k| replies.get(*k)).flatten().collect();
+            all.sort_by_key(|r| r.0);
+            e["replies"] = all.into_iter().map(|r| r.1.clone()).collect();
+        }
     }
     Ok(())
 }
 
-// Recheck the field as well as the row. A replaced comment starts a different thread.
+// Recheck the fields as well as the row. Alerts from before discussions had a time name the comment's text.
 fn visible(h: &PHost, source: &J, key: &str) -> Result<bool> {
     let field = Value::obj("recordField", source["field"].as_str().unwrap_or(""));
-    let Some(row) = ui::row(h, source["type"].as_str().unwrap_or(""), &source["id"], vec![field.clone()])? else { return Ok(false) };
-    let v = Ctx::new(h).index(&row, &field)?;
-    Ok(!v.is_empty() && thread(source, &v.to_text()) == key)
+    let timestamp = source["timestamp"].as_str().map(|f| Value::obj("recordField", f));
+    let fields = [Some(field.clone()), timestamp.clone()].into_iter().flatten().collect();
+    let Some(row) = ui::row(h, source["type"].as_str().unwrap_or(""), &source["id"], fields)? else { return Ok(false) };
+    let ctx = Ctx::new(h);
+    let v = ctx.index(&row, &field)?;
+    if v.to_text().trim().is_empty() { return Ok(false) }
+    let Some(timestamp) = timestamp else { return Ok(thread(source, &v.to_text()) == key) };
+    let Value::DateTime(at) = ctx.index(&row, &timestamp)? else { return Ok(false) };
+    Ok(source["at"] == at.to_string() && discussion(source) == key)
 }
 
 pub fn post(h: &PHost, page: &J, request: &J) -> Result<J> {
@@ -52,8 +71,9 @@ pub fn post(h: &PHost, page: &J, request: &J) -> Result<J> {
     let Some(event) = page["events"].as_array().and_then(|a| a.iter().find(|e| e["canReply"] == true && e["thread"] == request["thread"])) else {
         return deny(403, "This comment is unavailable. Refresh the history.")
     };
-    let key = event["thread"].as_str().unwrap();
     let source = &event["source"];
+    let (key, older) = (discussion(source), event["thread"].as_str().unwrap());
+    let key = key.as_str();
     // A delete must either see this reply or finish before we try to post it.
     let rt = h.readable_record(&Value::obj("recordType", source["type"].as_str().unwrap_or("")))?;
     if Table::source_rule(&rt).is_none() {
@@ -65,6 +85,10 @@ pub fn post(h: &PHost, page: &J, request: &J) -> Result<J> {
     let me = &h.user.username;
     // Order simultaneous replies, so the second writer sees the first participant.
     h.c.borrow_mut().execute("select pg_advisory_xact_lock(hashtextextended($1, 7312))", &[&key])?;
+    // Everyone else in the discussion is told about this reply below, so their alerts for older ones can go
+    if h.c.borrow_mut().execute("update pp_event_reply set thread=$1 where thread=$2", &[&key, &older])? > 0 {
+        h.c.borrow_mut().execute("delete from pp_reply_alert where thread=$1", &[&older])?;
+    }
     let participants = h.c.borrow_mut().query("select author from pp_event_reply where thread=$1 order by id", &[&key])?;
     // The answer to the first press may have been lost.
     let press = request["key"].as_str().filter(|k| k.len() <= 64 && !k.contains('\0'));

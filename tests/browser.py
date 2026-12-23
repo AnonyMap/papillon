@@ -291,6 +291,15 @@ with sync_playwright() as p:
     idle.clock.fast_forward(int(delay) + 1000)
     expect(stay).to_be_visible()
     done("idle warning renews the session and warns again")
+    # Someone who types without sending anything is at work
+    with idle.expect_response("**/suite/api/me"): stay.click()
+    expect(stay).to_have_count(0)
+    idle.evaluate("document.body.append(document.createElement('textarea'))"); idle.clock.fast_forward(int(delay / 2))
+    with idle.expect_response("**/suite/api/me") as renewed: idle.locator("body > textarea").press_sequentially("a long letter")
+    assert renewed.value.ok and "x-idle" not in renewed.value.request.headers
+    idle.clock.fast_forward(int(delay / 2) + 1000); expect(stay).to_have_count(0)
+    idle.clock.fast_forward(int(delay / 2)); expect(stay).to_be_visible()
+    done("typing keeps the session, and an untouched page warns again")
     # Another tab may have kept the session alive. The page asks, without extending it
     lead = minutes * 60000 - delay
     with idle.expect_response("**/suite/api/me") as asked: idle.clock.fast_forward(int(lead) + 2000)
@@ -302,6 +311,20 @@ with sync_playwright() as p:
     expect(idle.get_by_label("Username")).to_be_visible(); expect(idle.get_by_text("Your session ended, so the page was cleared")).to_be_visible()
     expect(idle.locator("dialog[open]")).to_have_count(0); expect(idle.get_by_role("heading", name="Home")).to_have_count(0)
     done("an unattended page clears itself when its session ends")
+    # Signing out clears every tab at once, with what they kept, and the tabs they opened
+    idle.context.close(); idle = person("ana"); other = idle.context.new_page(); other.set_default_timeout(10000)
+    other.goto(URL + "/suite/"); expect(other.get_by_role("heading", name="Home")).to_be_visible()
+    other.evaluate("sessionStorage.setItem('draft', 'secret plan')"); idle.evaluate("sessionStorage.setItem('draft', 'secret plan')")
+    other.evaluate("""async () => { const {runScreen} = await import('/suite/static/render.js'); const el = document.createElement('div'); document.body.append(el);
+      runScreen(el, { ui: { '#t': 'recordActionField', '#id': 'r', actions: [{ '#id': 'a', label: 'Look', action: { label: 'Look' } }], openActionsIn: 'NEW_TAB' } }, { event: async () => ({ start: { title: 'Secret case', ui: { '#t': 'textField', '#id': 't', label: 'Notes', value: 'private' } } }) }); }""")
+    with other.expect_popup() as opened: other.get_by_role("button", name="Look").click()
+    expect(opened.value.get_by_role("heading", name="Secret case")).to_be_visible()
+    with opened.value.expect_event("close"):
+        idle.locator("details.menu summary").first.click(); idle.get_by_role("button", name="Sign out", exact=True).click()
+    expect(idle.get_by_role("heading", name="Signed out")).to_be_visible()
+    expect(other.get_by_label("Username")).to_be_visible(); expect(other.get_by_role("heading", name="Home")).to_have_count(0)
+    assert [g.evaluate("sessionStorage.getItem('draft')") for g in (idle, other)] == [None, None]
+    done("signing out clears the other tabs, their drafts and the tabs they opened")
     idle.context.close(); idle = person("ana")
     # The limit in hours can't be extended, so it is announced
     late = person("ana"); late.clock.install()

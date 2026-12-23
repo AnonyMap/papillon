@@ -1,6 +1,6 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
 import { styledEditor, styledText, keepEditor } from './styled.js';
-import { timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog, confirmBox } from './core.js';
+import { inUse, timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog, confirmBox } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
 /** Milliseconds as days and time, the way expressions show an interval: 1 02:03:04 */
@@ -2204,6 +2204,7 @@ export function runScreen(el, opened, o) {
             const title = h('h1', {}, r.start.title);
             const close = () => {
               if (!actionPages.delete(close)) return;
+              removeEventListener('pagehide', close);
               child.stop(); page.remove();
               if (tab) tab.close(); else el.hidden = false;
             };
@@ -2219,7 +2220,11 @@ export function runScreen(el, opened, o) {
               cx.send(id, { refresh: true, recordAction: r.recordAction });
             } });
             actionPages.add(close);
-            if (tab) tab.addEventListener('pagehide', close, { once: true });
+            // This page runs the tab, which would stay open with its data when this page is gone
+            if (tab) {
+              tab.addEventListener('pagehide', close, { once: true }); addEventListener('pagehide', close);
+              for (const k of ['pointerdown', 'keydown']) tab.addEventListener(k, inUse, true);
+            }
             started = true;
             return;
           }
@@ -2368,11 +2373,13 @@ export function runScreen(el, opened, o) {
   draw();
   schedule(opened.refreshMs);
   if (opened.responsive) watchWidth();
+  addEventListener('papillon-cleared', stop);
   function stop() {
     finished = stopped = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer);
     host.removeEventListener('beforeprint', beforePrint); host.removeEventListener('afterprint', afterPrint);
     host.removeEventListener('pointerup', up); host.removeEventListener('pointercancel', up);
     el.removeEventListener('pointerdown', down); el.removeEventListener('input', touched);
+    removeEventListener('papillon-cleared', stop);
     for (const close of actionPages) close();
   }
   return { history: cx.history, refresh: () => cx.send('', { refresh: true }), redraw: draw, stop, get ui() { return ui; } };
