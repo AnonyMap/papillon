@@ -225,7 +225,7 @@ pub fn parse_object(path: &str, text: &str) -> Result<Object> {
                 constraints = serde_json::from_str(pi.value.unwrap_or_default())?;
                 if !constraints.is_object() { bail!("Expected a record constraints object") }
             }
-            let fields: Vec<J> = src.map(|s| s.kids("field").iter().map(|f| json!({ "uuid": f.txt("uuid"), "name": f.txt("fieldName"), "label": f.txt("displayName"), "type": f.txt("type"), "column": f.txt("sourceFieldName"), "columnType": f.txt("sourceFieldType"), "key": f.txt("isRecordId") == "true", "custom": f.txt("isCustomField") == "true", "expr": f.txt("customFieldExpr") })).collect()).unwrap_or_default();
+            let fields: Vec<J> = src.map(|s| s.kids("field").iter().map(|f| json!({ "uuid": f.txt("uuid"), "name": f.txt("fieldName"), "label": f.txt("displayName"), "type": if f.children().any(|x| x.pi().is_some_and(|p| p.target == "papillon-type" && p.value == Some("UUID"))) { "UUID".into() } else { f.txt("type") }, "column": f.txt("sourceFieldName"), "columnType": f.txt("sourceFieldType"), "key": f.txt("isRecordId") == "true", "custom": f.txt("isCustomField") == "true", "expr": f.txt("customFieldExpr") })).collect()).unwrap_or_default();
             let native = crate::row_security::rules(n, &fields);
             let restricted = native.is_none();
             let row = if row.as_array().is_some_and(|a| !a.is_empty()) { row } else { J::Array(native.unwrap_or_default()) };

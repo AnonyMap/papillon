@@ -136,7 +136,7 @@ fn spreadsheet_cells() {
 pub fn short(t: &str) -> &str { t.rsplit('}').next().unwrap_or(t).trim_end_matches("?list") }
 fn pg(t: &str) -> &'static str {
     if t.ends_with("?list") { return "text" }
-    match short(t).to_lowercase().as_str() { "integer" | "int" | "long" => "bigint", "decimal" | "double" | "float" => "double precision", "boolean" => "boolean", "date" => "date", "datetime" | "timestamp" => "timestamp", "time" => "time", _ => "text" }
+    match short(t).to_lowercase().as_str() { "uuid" => "uuid", "integer" | "int" | "long" => "bigint", "decimal" | "double" | "float" => "double precision", "boolean" => "boolean", "date" => "date", "datetime" | "timestamp" => "timestamp", "time" => "time", _ => "text" }
 }
 impl Col {
     // Calculated fields keep a stored fallback for oversized queries.
@@ -685,6 +685,7 @@ fn read(s: Option<String>, ty: &str) -> Value {
     let Some(s) = s else { return Value::Null };
     match pg(ty) {
         "boolean" => Value::Bool(s == "true"),
+        "uuid" => Value::text(s),
         "text" => match short(ty).to_lowercase().as_str() { k @ ("user" | "group" | "document" | "folder") => Value::obj(k, s), _ => Value::text(s) },
         "bigint" => s.parse().map_or(Value::Null, Value::Int),
         "double precision" => s.parse().map_or(Value::Null, Value::Dec),

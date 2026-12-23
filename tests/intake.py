@@ -200,6 +200,16 @@ def app_planner(browser, url):
     click("Review build")
     expect(dialog).to_contain_text("WDX Log.areaId → existing record WDX Area")
     expect(dialog).not_to_contain_text("New site")
+    click("Back to plan")
+    click("Pages")
+    for label,kind,target in [("Browse","list","WDX Area"),("Request","form","WDX Request Repair")]:
+        click("Add page")
+        dialog.get_by_label("Page name").last.fill(label)
+        dialog.get_by_label("Page type").last.select_option(kind)
+        dialog.get_by_label("Target").last.select_option(target)
+    click("Review build")
+    expect(dialog).to_contain_text("Browse (list) → WDX Area")
+    expect(dialog).to_contain_text("Request (form) → WDX Request Repair")
     click("Build it")
     expect(dialog).to_have_count(0)
     assert len(builds) == 2, builds

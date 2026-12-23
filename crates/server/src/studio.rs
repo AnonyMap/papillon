@@ -742,7 +742,7 @@ pub(crate) fn table_fields(h: &PHost, name: &str, lock: bool) -> Result<J> {
         let ty = match r.get::<_,String>(1).as_str() {
             "int2" | "int4" | "int8" => "Integer",
             "numeric" | "float4" | "float8" => "Decimal",
-            "text" | "varchar" | "bpchar" => "Text",
+            "text" | "varchar" | "bpchar" => "Text", "uuid" => "UUID",
             "bool" => "Boolean", "date" => "Date", "time" => "Time", "timestamp" => "DateTime",
             t => bail!("Column {col} has unsupported database type {t}"),
         };

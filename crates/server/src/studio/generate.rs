@@ -7,10 +7,10 @@ fn items(v: &J) -> &[J] {
 fn s(v: &J) -> &str {
     v.as_str().unwrap_or_default()
 }
-fn quote(t: &str) -> String {
+pub(super) fn quote(t: &str) -> String {
     format!("\"{}\"", t.replace('"', "\"\""))
 }
-fn label(f: &J) -> String {
+pub(super) fn label(f: &J) -> String {
     quote(if s(&f["label"]).is_empty() { s(&f["name"]) } else { s(&f["label"]) })
 }
 pub(super) fn field(o: &Obj, f: &J) -> String {
@@ -18,6 +18,11 @@ pub(super) fn field(o: &Obj, f: &J) -> String {
 }
 pub(super) fn record(o: &Obj) -> String {
     format!("#\"{}{}\"", store::TYPE, o.uuid)
+}
+pub(super) fn choice_label<'a>(target: &'a Obj, key: &'a J) -> &'a J {
+    items(&target.data["fields"]).iter()
+        .find(|f| f["key"] != true && records_short(&f["type"]) == "Text")
+        .unwrap_or(key)
 }
 fn related(h: &PHost, r: &J) -> Result<(Obj, J)> {
     let target = need(h, s(&r["target"]), Level::Viewer)?;
@@ -50,10 +55,7 @@ fn interface(h: &PHost, o: &Obj, action: &str, name: &str, required_columns: &[S
             || required_columns.iter().any(|column| column.eq_ignore_ascii_case(s(&f["column"])));
         let (widget, options) = if let Some(r) = rels.iter().find(|r| r["type"] == "MANY_TO_ONE" && r["from"] == f["uuid"]) {
             let (target, to) = related(h, r)?;
-            let title = items(&target.data["fields"])
-                .iter()
-                .find(|x| x["key"] != true && s(&x["type"]).ends_with("Text"))
-                .unwrap_or(&to);
+            let title = choice_label(&target, &to);
             (
                 "dropdownField",
                 format!(

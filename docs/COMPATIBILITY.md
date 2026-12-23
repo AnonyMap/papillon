@@ -219,13 +219,15 @@ Inside saveInto, use `a!executeStoredProcedureOnSave` with the same arguments fo
 
 The allowlist enables every overload of a name. Papillon matches the full set of input names, then prefers matching value types (bigint, double precision and text for ordinary numbers and strings). Ties fail. Null supplies no type preference. Empty lists and lists of nulls cannot distinguish array element types. Avoid variadic routines.
 
-Inputs, procedure OUT and INOUT parameters, function results and cursor columns support these PostgreSQL types and their one-dimensional arrays.
+Inputs, procedure OUT and INOUT parameters, function results and cursor columns support these PostgreSQL types and their arrays.
 
 - Integer and floating-point types, numeric, boolean, text and varchar. Numeric becomes a double-precision Decimal.
 - UUID as text.
 - Date, time and timestamp. For time and timestamp with time zone, Papillon sends typed values in UTC and converts results to UTC. Include an offset when passing text to these types.
 - JSON and JSONB. Pass a map, list, number, boolean or already encoded JSON text. Objects and arrays come back as maps and lists.
 - For an array, pass a list such as `a!storedProcedureInput("ids", {7, null, 9})`. An empty list gives an empty array. A null input gives SQL NULL. Null elements keep their positions.
+- For rectangular arrays up to six dimensions use nested lists, for example `a!storedProcedureInput("matrix", a!fromJson("[[1,null],[3,4]]"))`. Nested brace literals flatten. PostgreSQL lower bounds are discarded. For JSON and JSONB arrays each outer item is one document, including a nested list.
+- On the native server a named composite in `appdata` becomes a map and an array of composites becomes a list of maps. Match field names without regard to ASCII case. Omitted fields become null and extra names fail. The fields can themselves be supported arrays or composites, up to 12 levels deep.
 
 A function can return a refcursor or a set of refcursors. A procedure can return OUT and INOUT refcursors alongside ordinary outputs. For an INOUT cursor on a procedure or function, pass `a!storedProcedureInput("entries", null)` to let PostgreSQL choose a name when the routine opens it, or supply a fresh name as text. Return only cursors from a cursor function. Each cursor gives one list of rows in `results` on query or `fv!resultSets` on save, in return order. A null cursor gives an empty list. Ordinary procedure outputs stay in `fv!parameters`.
 
@@ -263,7 +265,7 @@ Subtracting times or date-times produces a signed day-to-second interval with mi
 
 Use `intervalds(hours, minutes, seconds)` or `tointervalds("-1 02:03:04.125")`. The day and fraction are optional. Numeric input means days. The default text uses that same form. `text(value, "d HH:mm:ss")` also works for whole days. Hours wrap at 24. Component functions such as `hour` keep the sign.
 
-- For an assignment picker, `a!groupMembers(group: ri!team, pagingInfo: a!pagingInfo(1, 25))` returns a subset with `data` and `totalCount`. Omit paging for the full list. Users sort by username before groups sorted by ID. Custom sorts are unsupported.
+- For an assignment picker, `a!groupMembers(group: ri!team, pagingInfo: a!pagingInfo(1, 25))` returns a subset with `data` and `totalCount`. Omit paging for the full list. By default users sort by username before groups sorted by ID. Pass one or more `a!sortInfo` values in pagingInfo to sort before paging. `username` sorts users by login with groups tied after them in ascending order. `name` compares first and last name together with group names, ignoring case. `type` sorts GROUP before USER ascending. Ties use the default order.
 - `displayvalue({2,3,1}, {1,2}, {"Open","Closed"}, "Deleted")` returns Closed, Deleted, Open in selection order. A scalar key gives a scalar answer.
 
 - `a!jsonPath(value, expression)` returns JSON text. A single child keeps JSON quoting, while a wildcard or filter produces an array. Supports RFC 9535 paths through serde_json_path, with a 1 MiB input limit, 512-byte path limit and restrictions on recursive scans, unions and nesting.
@@ -347,6 +349,8 @@ When a typed image upload is written to a non-key integer field on a record with
 In a record type’s user filter definition, `rf!cost` identifies the current type’s cost field for `a!queryFilter`. When evaluating a record, it reads the current row’s cost. Nested rules inherit this read-only field context. Names ignore case. Unknown fields are errors.
 
 ## Record headers and generated objects
+
+When extending an application, the Artificer can link new records to a visible record in that application by its single key, whatever the field name. Use Integer for integer keys and Text for text or UUID keys. Papillon keeps native PostgreSQL UUID columns for UUID references and presents the values as text. Packages carry a UUID field as Text, the type Appian gives such a column, with a note for Papillon. New list and dashboard pages can show existing records and form pages can start existing processes. The planner checks current access at build time and creates a separate site, even for a plan containing only pages.
 
 Papillon stores the record header background color in a `<?papillon-record-color #384659?>` processing instruction inside `recordTypeHaul`. The matching Appian XML setting is unverified. Clearing the color removes the instruction. Generated forms, record views and actions use the usual interface, record type and process model objects. See [Generate forms and a summary](DATA.md#generate-forms-and-a-summary). These exports have not been tested in Appian.
 
@@ -660,6 +664,8 @@ The acting user's zone supplies timezoneid(), today(), text() on datetimes and t
 ### Record queries
 
 Papillon counts matching rows by default, including on an empty page past the end. Set fetchTotalCount to false to skip the SQL count and return -1. A rule-backed source still supplies a count for page validation. Start at 1 or later and use a positive batchSize or -1 for all remaining rows, subject to the 10,000-row limit per request. Record lists count matches after filtering and searching. Search treats percent and underscore literally.
+
+Explicit ascending sorts put nulls first and descending sorts put them last. Tied records use ascending key order. In a nested logical expression, NAND negates the whole conjunction. An ordinary comparison such as `points > 2` on a null stays unknown under negation. Use `is null` to include that case.
 
 Use distinct aliases for groupings and measures. A measure's filters apply only to its aggregate. Grouped queries count groups. Sort by alias or selected field, including a field through a to-one relationship. A negative to-many filter excludes a parent if any visible child matches the positive condition. An empty relationship passes. Sorting through a to-many relationship takes the first visible child in the requested order. Empty relationships sort as null. Group by scalar fields or fields on one shared collection path. An empty list at any depth contributes to a null group. COUNT on a parent field counts distinct parents with non-null values. SUM and AVG on parent fields are refused when grouping by items. Measures on unrelated lists are refused in that mode. COUNT, DISTINCT_COUNT, SUM, AVG, MIN and MAX can measure visible related rows across a to-many path. Query filters select parents. Measure filters on the measured collection test each item. An empty collection contributes zero to COUNT and null to SUM. These conventions have not been checked on a live Appian installation.
 

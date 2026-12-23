@@ -11,7 +11,7 @@ use postgres_types::{Format, FromSql, IsNull, ToSql, Type};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-pub mod types { pub use postgres_types::{FromSql, ToSql, Type}; }
+pub mod types { pub use postgres_types::{FromSql, Kind, ToSql, Type}; }
 
 #[link(wasm_import_module = "papillon")]
 extern "C" {
