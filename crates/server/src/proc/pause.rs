@@ -4,7 +4,7 @@ use anyhow::Result;
 use papillon_expr::{value::Fields, Value};
 use serde_json::{json, Value as J};
 
-pub(super) fn stopped<T>() -> Result<T> {
+pub(crate) fn stopped<T>() -> Result<T> {
     deny(423, "This process is paused. Try again after it resumes.")
 }
 
@@ -14,6 +14,8 @@ pub fn control(h: &PHost, id: i64, action: &str) -> Result<()> {
         return deny(403, "You don't have permission to manage this process");
     }
     lock_tree(h, id)?;
+    // Bulk actions only wait a moment for that lock. Steps that run from here on wait as long as ever
+    h.c.borrow_mut().batch_execute("set local lock_timeout to default")?;
     let rows = h.c.borrow_mut().query("with recursive tree as (
         select id,model,status,held_by from pp_process where id=$1
         union select p.id,p.model,p.status,p.held_by from pp_process p join tree t on p.parent=t.id

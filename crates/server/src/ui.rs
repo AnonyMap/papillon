@@ -1587,7 +1587,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             if submit && check { check_original(h, rt, &key, original)? }
             else if !submit { untouched = unchanged(h, rt, &key, original)? }
         }
-        if submit { if let Some(t) = &scr.task { proc::task(h, t.id)?; } }
+        // Before anything is saved. Completing the task looks again, under the locks
+        if submit && scr.task.as_ref().is_some_and(|t| t.held) { return proc::pause::stopped() }
         if submit && once && spent { return crate::http::deny(409, SENT) }
         let browsed = papillon_expr::eval::browses(&kind(&c)).map(|(people, _)| picked(&c, people, &ev["value"])).transpose()?;
         let v = if browsed.is_some() { Value::Null } else { incoming(h, &ctx, &scr.env, &c, &ev["value"], &mut pending)? };

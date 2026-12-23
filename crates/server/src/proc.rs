@@ -11,7 +11,7 @@ use papillon_process::{Engine, Flow, RecordUpdate, Started, State};
 use serde_json::Value as J;
 
 mod alerts;
-mod pause;
+pub(crate) mod pause;
 mod repair;
 mod schedule;
 pub use alerts::alerts;

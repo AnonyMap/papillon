@@ -9523,6 +9523,11 @@ def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
     time.sleep(1.2)
     eq("pause preserves all three jobs without retries",sql_one(f"select string_agg(kind,',' order by kind),sum(attempts) from pp_job where {due}"),"escalation,message,timer|0")
     eq("nothing advanced",process(pid)["state"],before)
+    # An old node that comes back after the pause writes without looking at it
+    move = f"update pp_process set state=jsonb_set(state,'{{done}}','[9]') where id={pid}"
+    check("the database holds a paused process still",not sql(move))
+    eq("a stale node moved nothing",process(pid)["state"],before)
+    check("new secret keys may rewrite it",sql(f"begin; set local papillon.rekey='on'; {move}; rollback"))
     assert control(pid,"resume")==200
     assert until(lambda: sql_one(f"select count(*) from pp_job where {due}")=="0")
     eq("the escalation ran",sql_one(f"select priority from pp_task where id={tid}"),"0")
@@ -9615,6 +9620,16 @@ def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
         eq("the summary identifies each outcome",[(x["id"],x["ok"]) for x in result["results"]],list(zip(ids,[True,False,True])))
     finally:
         assert sql("drop trigger test_refuse_pause on pp_process; drop function test_refuse_pause()")
+    # One process is in the middle of a slow step
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(1) as pool:
+        slow = pool.submit(sql,f"begin; select 1 from pp_process where id={ids[1]} for update; select pg_sleep(5); commit")
+        assert until(lambda: sql_one("select count(*) from pg_stat_activity where query like '%pg_sleep(5)%' and pid<>pg_backend_pid()")!="0")
+        began = time.time()
+        busy = bulk("resume",ids)["results"][1]
+        check("a busy process is skipped, not waited for",not busy["ok"] and time.time()-began<4.5 and not slow.done(),busy)
+        assert slow.result()
+    assert control(ids[0],"pause")==control(ids[2],"pause")==200
     cid = int(sql_one(f"select id from pp_process where parent={other}"))
     assert control(cid,"pause")==control(other,"pause")==200
     eq("the child shows the ancestor pause",process(cid)["parentPaused"],True)

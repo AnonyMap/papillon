@@ -413,8 +413,15 @@ fn bulk(app: &App, u: &User, application: Option<&str>, body: J) -> Result<J> {
     if matches!(action, "resume" | "cancel") { order.sort_by_key(|&(_, id)| id); }
     let mut results = vec![J::Null; ids.len()];
     let mut done = 0;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     for (index, id) in order {
+        if std::time::Instant::now() > end {
+            results[index] = json!({"id":id,"ok":false,"message":"Not tried, because this took too long. Apply it again to the rest"});
+            continue
+        }
         let result = tx(app, u, |h| {
+            // A step that is running holds its process. Skip it instead of waiting for it
+            h.c.borrow_mut().batch_execute("set local lock_timeout='2s'")?;
             // A retry can itself change group membership before the next item.
             let Some(user) = crate::auth::load(&mut h.c.borrow_mut(), &u.username)?.filter(User::designer) else {
                 return deny(403, "This account no longer has access to Monitor");
@@ -442,6 +449,7 @@ fn bulk(app: &App, u: &User, application: Option<&str>, body: J) -> Result<J> {
             Err(e) => {
                 store::note_failure(&e);
                 let message = if let Some(Http(_,reason)) = e.downcast_ref::<Http>() { reason.as_str() }
+                    else if e.chain().any(|x| x.downcast_ref::<postgres::Error>().and_then(|x| x.code()).is_some_and(|c| c.code() == "55P03")) { "Busy with a step. Try again in a moment" }
                     else { app.log.error(&format!("Process {id} {action}: {e:#}")); "Operation failed. Check the server log" };
                 results[index] = json!({"id":id,"ok":false,"message":message});
             }

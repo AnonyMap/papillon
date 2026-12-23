@@ -429,9 +429,10 @@ create index if not exists pp_held on pp_process(id) where held_by <> '{}';
 
 -- Keep the original run time and message uniqueness while waiting. A job
 -- deliberately held back is not evidence that an engine is falling behind.
+-- One key lookup per job, however many processes are paused. The columns are named, so pp_job can grow.
 create or replace view pp_job_queue as
-select j.*, exists(select from pp_process p where p.held_by<>'{}' and p.id::text=j.payload->>'process'
-    and j.kind in ('timer','delay','message','escalation')) as held from pp_job j;
+select j.id, j.kind, j.payload, j.run_at, j.attempts, j.error, exists(select from pp_process p where p.held_by<>'{}'
+    and p.id = case when j.kind in ('timer','delay','message','escalation') then (j.payload->>'process')::bigint end) as held from pp_job j;
 
 -- Old binaries also claim jobs. They must finish draining before the first
 -- pause, and cannot join a cluster with outstanding pauses.
@@ -445,3 +446,17 @@ begin
 end $$;
 drop trigger if exists pp_pause_support on pp_node;
 create trigger pp_pause_support before insert on pp_node for each row execute function pp_check_pause_support();
+
+-- An old node that lost touch for a while can come back after a pause. It doesn't know about pauses,
+-- so the database refuses to move a paused process. Only new secret keys rewrite one in place.
+create or replace function pp_check_held() returns trigger language plpgsql as $$
+begin
+  if current_setting('papillon.rekey', true) is distinct from 'on' then
+    raise exception 'Process % is paused', old.id;
+  end if;
+  return new;
+end $$;
+drop trigger if exists pp_held_still on pp_process;
+create trigger pp_held_still before update of state, status on pp_process for each row
+  when (old.held_by <> '{}' and new.held_by = old.held_by and (new.state is distinct from old.state or new.status <> old.status))
+  execute function pp_check_held();

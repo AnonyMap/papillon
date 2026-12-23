@@ -19,7 +19,7 @@ pub fn maintain(cfg: &Config, next: Option<&str>, discard: bool) -> Result<()> {
     ensure!(old.len() >= 16, "Configure the existing secret.key first");
     let mut conn = db::pool(cfg)?.get()?;
     let mut t = conn.transaction()?;
-    t.batch_execute("lock table pp_node in exclusive mode")?;
+    t.batch_execute("lock table pp_node in exclusive mode; set local papillon.rekey='on'")?;
     if t.query_opt("select 1 from pp_node where seen_at > now() - interval '30 seconds' limit 1", &[])?.is_some() {
         bail!("Stop every node first")
     }
