@@ -937,7 +937,7 @@ for (const name of ['plane', 'tint', 'video-camera', 'handshake', 'store']) rich
 const richAliases = {
   'list-ul': 'list', 'list-alt-solid': 'list', 'table-bold': 'table', 'border-all': 'table', 'th-list': 'list',
   'paperclip-bold': 'paperclip', 'unlock-keyhole': 'unlock', 'credit-card-solid': 'credit-card',
-  'network-wired': 'sitemap', 'files-solid': 'copy', clone: 'copy', 'clone-solid': 'copy',
+  'network-wired': 'sitemap', ethernet: 'sitemap', 'files-solid': 'copy', clone: 'copy', 'clone-solid': 'copy',
   'trash-solid': 'trash', 'shipping-fast': 'truck', 'truck-moving': 'truck', suitcase: 'briefcase',
   'mobile-alt-solid': 'mobile', 'tablet-alt-solid': 'tablet', 'envelope-open-text': 'envelope-open',
   'id-badge-solid': 'id-badge', 'id-tag': 'tag', 'user-alt-slash': 'user-slash',
@@ -952,6 +952,7 @@ const richAliases = {
 // Use the closest existing symbol for variants of the same concept.
 for (const [base, names] of Object.entries({
   'closed-captioning': 'cc', 'handshake-slash': 'handshake-alt-slash', 'store-slash': 'store-alt-slash',
+  ruler: 'ruler-combined', shapes: 'icons', peace: 'hand-peace', scissors: 'hand-scissors', tint: 'hand-holding-water',
   walking: 'running hiking', bicycle: 'biking', wheelchair: 'wheelchair-alt', 'map-signs': 'sign',
   'paint-brush': 'brush', fire: 'flame burn', microchip: 'memory', 'vector-square': 'draw-polygon',
   'user-slash': 'users-slash', bed: 'procedures', medkit: 'first-aid briefcase-medical hand-holding-medical',
@@ -966,13 +967,13 @@ for (const [base, names] of Object.entries({
   backward: 'fast-backward', forward: 'fast-forward', 'compact-disc': 'record-vinyl',
   camera: 'camera-retro', 'video-camera': 'film picture-video', desktop: 'television',
   'microphone-slash': 'microphone-alt-slash', microphone: 'podcast', rss: 'rss-square broadcast-tower',
-  globe: 'globe-africa globe-asia globe-europe atlas', 'map-marker': 'street-view', map: 'map-marked route',
+  globe: 'globe-africa globe-asia globe-europe atlas language', 'map-marker': 'street-view', map: 'map-marked route',
   'paper-plane': 'location-arrow', train: 'subway tram', plane: 'plane-arrival plane-departure fighter-jet',
   car: 'car-side taxi', bus: 'shuttle-van', truck: 'truck-loading truck-monster truck-pickup',
   cloud: 'cloud-moon cloud-sun smog', 'cloud-rain': 'cloud-moon-rain cloud-showers-heavy cloud-sun-rain',
   'thermometer-full': 'temperature-high', 'thermometer-quarter': 'temperature-low', 'thermometer-half': 'thermometer',
   'battery-full': 'car-battery', bolt: 'charging-station', umbrella: 'umbrella-beach',
-  'wine-glass': 'glass glass-cheers glass-martini cocktail', coffee: 'mug-hot', gift: 'gifts',
+  'wine-glass': 'glass glass-cheers glass-martini cocktail glass-whiskey', coffee: 'mug-hot', gift: 'gifts',
   'user-md': 'user-nurse', user: 'child portrait', users: 'people-arrows', 'id-card': 'passport',
   'graduation-cap': 'user-graduate', university: 'school', building: 'city hotel-alt', home: 'home-user',
   hospital: 'hospital-user clinic-medical hospital-symbol',
@@ -995,6 +996,13 @@ for (const [base, names] of Object.entries({
 function richIcon(name, label) {
   const key = name.toLowerCase().replace(/^fa-/, '');
   const base = key.replace(/-(o|alt|large|bold|solid)$/, '');
+  // The phone and comment paths live in core. Use the same slash as the other muted symbols.
+  if (base === 'phone-alt-slash' || base === 'comment-slash') {
+    const svg = icon(base === 'comment-slash' ? 'comment' : 'phone', label);
+    const line = svg.querySelector('path');
+    line.setAttribute('d', line.getAttribute('d') + diagonal);
+    return svg;
+  }
   const alias = Object.hasOwn(richAliases, key) ? richAliases[key] : Object.hasOwn(richAliases, base) ? richAliases[base] : null;
   const path = [alias, key, base].find(k => k && Object.hasOwn(richPaths, k));
   const svg = icon(alias || (/-(bold|solid)$/.test(key) ? base : key), label);
@@ -1870,6 +1878,44 @@ function sheetPreview(id, file, height, disabled) {
   show(0);
   return box;
 }
+/** Document text is always a child of a locally chosen element. */
+function wordBlocks(blocks) {
+  const out = [];
+  let list, kind;
+  for (const block of blocks) {
+    if (!block.list) list = null;
+    if (block.page) out.push(h('hr', { 'aria-label': 'Page break' }));
+    else if (block.rows) out.push(h('div', { class: 'scroll', tabindex: 0 },
+      h('table', { class: 'table' }, h('tbody', {}, block.rows.map(row =>
+        h('tr', {}, row.map(cell => h('td', {}, wordBlocks(cell)))))))));
+    else {
+      const runs = block.runs.map(run => {
+        const text = run.italic ? h('em', {}, run.text) : run.text;
+        return run.bold ? h('strong', {}, text) : text;
+      });
+      if (block.list) {
+        if (!list || kind !== block.list) {
+          kind = block.list;
+          list = h(kind === 'bullet' ? 'ul' : 'ol', {});
+          out.push(list);
+        }
+        list.append(h('li', {}, runs));
+      } else out.push(h(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'][block.heading] || 'p', {}, runs));
+    }
+  }
+  return out;
+}
+function wordPreview(id, file, height, disabled) {
+  const box = h('div', { class: 'word-preview', inert: disabled, role: 'region', tabindex: 0,
+    'aria-label': file + ' preview', style: { maxHeight: height } }, 'Loading preview…');
+  api('GET', 'documents/' + encodeURIComponent(id) + '?preview=word').then(p => {
+    if (p.note) return fill(box, h('span', { class: 'muted' }, p.note));
+    fill(box, p.header && h('div', { class: 'word-header' }, p.header),
+      wordBlocks(p.blocks), h('div', { class: 'muted' },
+        (p.more ? 'Preview shortened. ' : '') + 'Pictures and page layout are omitted. Download the file to see everything.'));
+  }).catch(e => fill(box, h('span', { class: 'muted' }, e.message)));
+  return box;
+}
 function viewer(v, cx) {
   const id = v.document?.id ?? v.document;
   if (!id) return wrap(v, cx, h('span', { class: 'muted' }, 'Choose a document'));
@@ -1877,7 +1923,7 @@ function viewer(v, cx) {
   const card = h('div', { class: 'document-card', 'aria-live': 'polite' }, 'Loading document…');
   api('GET', 'documents/' + encodeURIComponent(id) + '?preview=card').then(({ name, ext, size }) => {
     const kind = ext.toLowerCase(), file = ext ? name + '.' + ext : name;
-    const office = ['docx', 'pptx', 'odt', 'odp'].includes(kind);
+    const office = ['pptx', 'odt', 'odp'].includes(kind);
     const sheet = ['xlsx', 'xls', 'csv', 'tsv'].includes(kind);
     const inline = office || ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'txt', 'md', 'json', 'log'].includes(kind);
     const page = Number(plain(v.initialPageDisplay)), phrase = text(v.highlightedText).trim();
@@ -1890,6 +1936,7 @@ function viewer(v, cx) {
       office && h('div', { class: 'muted' }, kind === 'pptx' ? 'Text preview of slide 1' : 'Text preview'),
       inline && h('iframe', { src: url + '?preview=1' + fragment, inert: v.disabled, title: text(v.altText || v.label) || file,
         style: { width: '100%', border: '0', height: HEIGHT[v.height] || '420px' } }),
+      kind === 'docx' && wordPreview(id, file, HEIGHT[v.height] || '420px', v.disabled),
       sheet && sheetPreview(id, file, HEIGHT[v.height] || '420px', v.disabled),
       !v.disabled && !v.hideDownload && h('a', { href: url, download: true }, icon('download'), ' Download document'));
   }).catch(e => fill(card, h('span', { class: 'muted' }, e.message)));

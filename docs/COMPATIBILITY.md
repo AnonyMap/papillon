@@ -612,7 +612,16 @@ For PDFs it passes a positive `initialPageDisplay` and an encoded `highlightedTe
 images and plain text can open inline. Markdown, JSON and logs
 display as plain text. XLSX, CSV and TSV files up to 16 MiB show their first 200 rows and
 50 columns as a table, one visible sheet at a time, with the values Excel last saved
-(no formulas are run). Charts, colors and merged cells aren't drawn. DOCX, ODT, ODP and the first numbered PPTX slide
+(no formulas are run). Charts, colors and merged cells aren't drawn.
+
+DOCX previews show the first referenced header (including a system marking), headings,
+paragraphs, direct bold and italic formatting, simple lists, tables and lines for explicit
+page breaks. Limits are 16 MiB uploaded, 32 MiB unpacked, 2,048 archive entries,
+2,000 blocks (including paragraphs in cells) and 20,000 text runs. Pictures, footers,
+additional headers, text boxes, nested tables, merged cells, custom styles, exact list
+numbering and page layout are omitted. Links show only their text.
+
+ODT, ODP and the first numbered PPTX slide
 can show an unformatted text excerpt (8 KiB). The archive must fit in
 8 MiB with at most 2,048 files and the selected XML in 1 MiB and 50,000 nodes.
 Other formats, including legacy Office files, have a
@@ -623,7 +632,10 @@ Find icons by name in Workbench, including `file-word`, `file-excel`,
 `calendar-check` and `paper-plane`. Some names such as `file-word-o`
 share the same drawing. Rich text also supports names such as `file-archive`,
 `arrow-circle-right`, `user-minus`, `check-square`, `money`, `calendar-plus`
-and `chart-line`. Unknown names show a box with three dots. Set `altText`
+and `chart-line`. In rich text, `ethernet` shares the wired network symbol,
+`ruler-combined` uses the ruler and `hand-peace-o` uses the peace symbol.
+`comment-slash` and `phone-alt-slash` keep the diagonal line.
+Unknown names show a box with three dots. Set `altText`
 for meaningful icons.
 Within `a!documentImage`, common `a!iconIndicator` and `a!iconNewsEvent`
 keys draw local icons, including on public portals. These are display
@@ -684,6 +696,8 @@ For a manually paged data subset, use the same local variable in the query and t
 
 ## Expressions on screens
 
+- The last successful edit to an open screen can be retried with the same key on either node. It returns the current screen without repeating the save. A different edit based on an old revision gets HTTP 409. A failed validation leaves the revision unchanged.
+- In nested `a!forEach` calls, `fv!item` and the one-based `fv!index` refer to the innermost loop, including in validations. Capture an outer value in a local before entering the inner loop. After a removal, the next render uses the remaining positions. Later saves in the same `saveInto` list can read an edit to `fv!item` or one of its fields.
 - A data subset in `a!forEach` iterates over the current page in both display and save expressions. `fv!identifier` comes from the corresponding entry in identifiers, or null. Saving into `fv!item` edits the row in the local data subset. Use Write Records to persist changes.
 - `a!refreshVariable(refreshOnReferencedVarChange: false, refreshOnVarChange: local!reload, value: ...)` keeps edits until the trigger value changes. A trigger expression compares its evaluated value.
 - In a local variable, `refreshInterval` accepts 0.5, 1, 2, 5, 10, 30 or 60 minutes. Null disables it. The browser queues a refresh for the earliest active deadline. Background tabs can run late. The server refreshes due variables once and stores new deadlines with the screen. Editing another field leaves the deadline alone.
