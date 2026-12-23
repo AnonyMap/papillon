@@ -77,13 +77,16 @@ fn table_preview(sheets: Vec<String>, tab: usize, mut rows: Vec<Vec<String>>, to
 
 fn text_preview(ext: &str, bytes: &[u8]) -> serde_json::Value {
     let text = crate::host::decode_text(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned());
-    let head = text.lines().next().unwrap_or("");
-    // Excel writes semicolons where the comma is the decimal sign
-    let by = if ext == "tsv" { b'\t' } else if !head.contains(',') && head.contains(';') { b';' } else { b',' };
-    let mut reader = csv::ReaderBuilder::new().has_headers(false).flexible(true).delimiter(by).from_reader(text.as_bytes());
+    let mut reader = csv::ReaderBuilder::new().has_headers(false).flexible(true).delimiter(if ext == "tsv" { b'\t' } else { separator(&text) }).from_reader(text.as_bytes());
     let rows = reader.records().take(SHOWN.0 + 1).map_while(|r| r.ok())
         .map(|r| r.iter().take(SHOWN.1 + 1).map(short).collect()).collect();
     table_preview(vec![], 0, rows, None)
+}
+
+/// Excel writes semicolons where the comma is the decimal sign, and tabs in its Unicode text files. The first line tells.
+fn separator(text: &str) -> u8 {
+    let head = text.lines().next().unwrap_or("");
+    if head.contains(',') { b',' } else if head.contains(';') { b';' } else if head.contains('\t') { b'\t' } else { b',' }
 }
 
 /// A preview cell. A very long one is cut, because the whole answer goes to the page at once.
@@ -124,6 +127,7 @@ fn previews_show_the_first_cells() {
     let long = preview("csv", format!("{}\n", vec!["x"; 60].join(",")).repeat(300).as_bytes(), 0);
     assert_eq!((long["rows"].as_array().unwrap().len(), long["rows"][0].as_array().unwrap().len()), SHOWN);
     assert_eq!((long["more"].clone(), long["wide"].clone()), (true.into(), true.into()));
+    assert_eq!([separator("a;b,c"), separator("a;b"), separator("a\tb"), separator("a\nb;c"), separator("")], *b",;\t,,");
     assert_eq!(preview("csv", b"", 0)["rows"], serde_json::json!([]));
 }
 
@@ -574,7 +578,8 @@ pub fn import(
     let mut mac = None;
     let rows = if csv {
         ensure!(ext == "csv", "Choose a CSV document");
-        let mut reader = csv::ReaderBuilder::new().has_headers(false).from_reader(bytes.as_slice());
+        let text = crate::host::decode_text(&bytes).context("This CSV file isn't UTF-8 text. In Excel, save it as “CSV UTF-8” and upload it again")?;
+        let mut reader = csv::ReaderBuilder::new().has_headers(false).delimiter(separator(&text)).from_reader(text.as_bytes());
         let mut rows = vec![];
         for row in reader.records().skip(offset) {
             let row = row?;

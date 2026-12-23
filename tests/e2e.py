@@ -5676,11 +5676,11 @@ def main():
         check(kind+" process status",run["status"]==status,run)
     eq("imports preserve quoted commas and roll back a failed batch",sql_one("select string_agg(label,'|' order by id) from appdata.plugin_rows"),"Red, blue|Other")
     assert sql("create table appdata.unmapped_rows(id int primary key,label text)")
-    for title,data,status in [("Import CSV to Database",b"id,label\n5,original\n","completed"),("ImportCSVToDatabase",b"id,label\n6,extra\n5,replaced\n","paused")]:
+    for title,data,status in [("Import CSV to Database",b"id,label\n5,original\n","completed"),("Import CSV to Database","\ufeffid;label\n8;Caf\u00e9, bar\n".encode(),"completed"),("Import CSV to Database","id\tlabel\n9\ttabs\n".encode("utf-16"),"completed"),("Import CSV to Database",b"id,label\n10,Caf\xe9\n","paused"),("ImportCSVToDatabase",b"id,label\n6,extra\n5,replaced\n","paused")]:
         csvdoc = adm.upload("direct.csv",data)
         run = plugin_step(title,{"Document":f'todocument("{csvdoc}")',"TableName":'"unmapped_rows"'})
         check(title+" on unmapped table",run["status"]==status,run)
-    eq("duplicate keys leave original data unchanged",sql_one("select string_agg(label,',') from appdata.unmapped_rows"),"original")
+    eq("duplicate keys leave original data unchanged",sql_one("select string_agg(label,'|' order by id) from appdata.unmapped_rows"),"original|Caf\u00e9, bar|tabs")
     assert sql("create table appdata.strict_rows(id int primary key,amount numeric,paid boolean,due date)")
     def strict(row):
         doc = adm.upload("strict.csv",b"id,amount,paid,due\n"+row)
