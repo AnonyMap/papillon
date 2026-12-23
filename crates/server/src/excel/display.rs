@@ -37,6 +37,14 @@ impl Styles {
         Ok(result)
     }
 
+    /// What a text column stores: the date as shown, or a number with its leading zeros. Rounding, separators, percentages
+    /// and units would lose digits or change a key, so those keep the stored number.
+    pub fn text(&self, index: usize, raw: &str) -> Option<String> {
+        let shown = self.show(index, raw)?;
+        let code = self.ids.get(index).and_then(|id| self.codes.get(id).map(String::as_str).or_else(|| builtin(*id)))?;
+        (!code.contains('0') || shown.parse::<f64>().ok() == raw.parse::<f64>().ok()).then_some(shown)
+    }
+
     pub fn show(&self, index: usize, raw: &str) -> Option<String> {
         let id = self.ids.get(index)?;
         let code = self.codes.get(id).map(String::as_str).or_else(|| builtin(*id))?;
@@ -204,6 +212,15 @@ mod tests {
             ("0.125","0%","13%"), ("3.205E-2","0.00%","3.21%"),
             (".125","0.0000","0.1250"), ("9.99e2","00000","00999"),
         ] { assert_eq!(number(raw,code).as_deref(), Some(expected), "{raw} {code}"); }
+    }
+
+    #[test]
+    fn text_columns_lose_nothing() {
+        let styles = Styles { codes: [(170,"00000".into()),(171,"0".into()),(172,"#,##0".into()),(173,"0%".into()),(174,"yyyy-mm-dd".into())].into(),
+            ids: (170..175).collect(), mac: false };
+        for (i, raw, stored) in [(0,"37",Some("00037")),(1,"12.75",None),(1,"12",Some("12")),(2,"10045",None),(3,"0.5",None),(4,"45292",Some("2024-01-01"))] {
+            assert_eq!(styles.text(i, raw).as_deref(), stored, "{raw}");
+        }
     }
 
     #[test]

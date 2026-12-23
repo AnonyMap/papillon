@@ -1204,12 +1204,12 @@ fn describe(h: &PHost, tree: &Value, pending: &J, before_saves: bool) -> Result<
     }
     Ok(())
 }
-/// Drops the edits of uploads that have been filed. They were stored with the file, and can't change it any more.
+/// Drops the edits of uploads that have been filed or deleted, by this form or elsewhere. They can't change the file any more.
 fn forget_filed(h: &PHost, pending: &mut J) -> Result<()> {
     let ids: Vec<String> = pending.as_object().into_iter().flatten().filter_map(|(_, d)| d.as_object()).flat_map(|d| d.keys().cloned()).collect();
     if ids.is_empty() { return Ok(()) }
-    let filed: Vec<String> = h.c.borrow_mut().query("select id from pp_document where id=any($1) and (folder is not null or version_of is not null)", &[&ids])?.iter().map(|r| r.get(0)).collect();
-    for drafts in pending.as_object_mut().into_iter().flat_map(|p| p.values_mut()).filter_map(J::as_object_mut) { drafts.retain(|id, _| !filed.contains(id)) }
+    let open: Vec<String> = h.c.borrow_mut().query("select id from pp_document where id=any($1) and folder is null and version_of is null", &[&ids])?.iter().map(|r| r.get(0)).collect();
+    for drafts in pending.as_object_mut().into_iter().flat_map(|p| p.values_mut()).filter_map(J::as_object_mut) { drafts.retain(|id, _| open.contains(id)) }
     Ok(())
 }
 // Match IDs again after re-evaluation. A newly sorted card must not inherit another card's click.
@@ -1603,6 +1603,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             _ => "saveInto",
         };
         // This control may file the uploads itself, and a filed document keeps the name and description it had
+        forget_filed(h, &mut pending)?;
         describe(h, &tree, &pending, true)?;
         // a!submitUploadedFiles() files what the screen's uploads hold, as the person saw them when they clicked
         h.uploads.replace(Some(uploads(&tree)));

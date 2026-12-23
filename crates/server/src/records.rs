@@ -1379,7 +1379,9 @@ impl Q<'_> {
 
     fn prepare_until(&mut self, c: &mut impl GenericClient, budget: &mut LiveBudget) -> R<()> {
         for l in &self.live {
-            if !budget.admit(l.security())? { continue }
+            // What a rule rests on is worked out as strictly as the rule itself
+            let strict = budget.strict || l.security();
+            if !budget.admit(strict)? { continue }
             let t = &l.table;
             let reader = self.reader.ok_or_else(|| ExprError::new("Missing record reader"))?;
             let mut q = Q::new(self.reg, self.guards, self.reader);
@@ -1395,17 +1397,20 @@ impl Q<'_> {
             let counted = q.args.len();
             let measured = t.cols.iter().any(|col| l.used.contains(&col.name) && col.live.as_ref().is_some_and(|x| x.2.measured));
             let columns = if measured { q.columns(t, &[]) } else { stored(t) };
-            q.prepare_until(c, budget)?;
-            if !budget.admit(l.security())? { continue }
+            let outer = std::mem::replace(&mut budget.strict, strict);
+            let done = q.prepare_until(c, budget);
+            budget.strict = outer;
+            done?;
+            if !budget.admit(strict)? { continue }
             let tail = format!("from {} t0 where true{g} limit {}", t.sql(), CURRENT + 1);
             if run(c, &format!("select count(*) from (select 1 {tail}) x"), &q.args[..counted])?[0].get::<_, i64>(0) > CURRENT as i64 {
-                if l.security() { return err(format!("A row rule uses a field of {} that is worked out while reading, which is limited to {CURRENT} records. Filter the records first, or use a stored field in the rule", t.name)) }
+                if strict { return err(format!("A row rule uses a field of {} that is worked out while reading, which is limited to {CURRENT} records. Filter the records first, or use a stored field in the rule", t.name)) }
                 continue
             }
             let key = if l.security() { "md5(t0::text)".into() } else { format!("t0.{}::text", ident(&t.key()?.column)) };
             let sql = format!("select {key}, {} {tail}", columns.join(", "));
             match l.calculate(c, &sql, &q.args, reader, budget) {
-                Err(_) if !l.security() && budget.spent => budget.spent = false,
+                Err(_) if !strict && budget.spent => budget.spent = false,
                 done => self.args[l.index] = done?,
             }
         }
@@ -1419,11 +1424,15 @@ struct LiveBudget {
     remaining: usize,
     permit: Option<Permit<'static>>,
     busy: bool,
+    /// Working out what a row rule rests on: never fall back on saved values
+    strict: bool,
     /// Set when the budget, and not the data, stopped the work
     spent: bool,
 }
 impl LiveBudget {
-    fn new() -> Self { Self { start: std::time::Instant::now(), remaining: LIVE_BYTES, permit: None, busy: false, spent: false } }
+    fn new() -> Self { Self { start: std::time::Instant::now(), remaining: LIVE_BYTES, permit: None, busy: false, strict: false, spent: false } }
+    /// Lets others have a turn while the database runs the query itself. The next calculation asks for one again
+    fn rest(&mut self) { self.permit = None }
     fn admit(&mut self, security: bool) -> R<bool> {
         self.try_slots(security, LIVE_SLOTS.get_or_init(|| Slots::new(16)))
     }
@@ -1449,6 +1458,7 @@ impl LiveBudget {
                 result => { result?; chunk.swap_with_slice(&mut current); }
             }
         }
+        self.rest();
         Ok(())
     }
     fn stop(&mut self, why: String) -> R<()> { self.spent = true; err(why) }
@@ -1758,6 +1768,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
         let mut total = if count { 0 } else { -1 };
         let sql = format!("select x.*{extra} from ({inner}) x order by {ob} limit {limit} offset {}", start - 1);
         q.prepare_until(c, &mut budget)?;
+        budget.rest();
         let out = read_rows(c, &sql, &q.args, max_kb, |r| {
             if count { total = r.get(names.len()); }
             Value::map(names.iter().enumerate().map(|(i, (n, ty))| (n.clone(), read(r.get(i), ty))).collect())
@@ -1805,6 +1816,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
     let mut total = if count { 0 } else { -1 };
     let cols = if batch == 0 { vec![] } else { q.columns(t, &sorted) };
     q.prepare_until(c, &mut budget)?;
+    budget.rest();
     let mut rs = if batch == 0 { vec![] } else {
         if together {
             // For key-ordered lists, count and page just the keys. Carrying
@@ -1919,6 +1931,7 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         let b = g.source(&to, "t0", &tc)?;
         let cols = g.columns(&to, &[]);
         g.prepare_until(c, budget)?;
+        budget.rest();
         let mut p: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&keys];
         p.extend(g.args.iter().skip(1).map(|a| a as &(dyn postgres::types::ToSql + Sync)));
         // Cast the parameter array instead of the indexed target column.

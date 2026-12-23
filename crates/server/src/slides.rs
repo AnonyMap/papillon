@@ -97,7 +97,10 @@ fn read(bytes: &[u8]) -> Result<(Vec<Slide>, bool)> {
     let (paths, mut more) = order(&files)?;
     let mut slides = vec![];
     let (mut blocks, mut runs, mut left) = (BLOCKS, RUNS, TEXT);
+    // Slides are parsed one by one. A deck made to be slow gets a short preview
+    let start = std::time::Instant::now();
     for (i, path) in paths.iter().enumerate() {
+        if start.elapsed().as_secs() >= 5 { more = true; break }
         let doc = xml(files.get(path).context("Missing slide")?)?;
         let root = doc.root_element();
         ensure!(matches!(root.tag_name().name(), "sld" | "p"), "Invalid slide");

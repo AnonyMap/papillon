@@ -10,11 +10,12 @@ use std::fmt::Write;
 
 #[derive(Default)]
 struct Book {
-    sheets: Vec<(String,String)>,
+    sheets: Vec<(String,String,Option<&'static str>)>,
     names: HashSet<String>,
     styles: Formats,
     mac: Option<bool>,
     size: usize,
+    start: Option<std::time::Instant>,
 }
 
 struct Fill<'a> {
@@ -74,7 +75,8 @@ impl Book {
                 title = format!("{} ({suffix})", raw.chars().take(12).collect::<String>());
             }
             ensure!(names.insert(raw.to_lowercase(), title.clone()).is_none(), "Duplicate sheet in source");
-            titles.push(title);
+            let state = match sheet.attribute("state") { Some("hidden") => Some("hidden"), Some("veryHidden") => Some("veryHidden"), _ => None };
+            titles.push((title,state));
         }
         ensure!(fill.is_none_or(|f| f.sheet < titles.len()), "No such template sheet");
         self.size += files.get("xl/styles.xml").map_or(0,Vec::len);
@@ -82,12 +84,14 @@ impl Book {
         let styles = self.styles.append(files)?;
         let strings = files.get("xl/sharedStrings.xml").map(|s| shared_strings(s)).transpose()?.unwrap_or_default();
         let source = Source { styles, strings, names, data, mac };
-        for (i,title) in titles.into_iter().enumerate() {
+        let start = *self.start.get_or_insert_with(std::time::Instant::now);
+        for (i,(title,state)) in titles.into_iter().enumerate() {
+            ensure!(start.elapsed().as_secs() < 60, "These workbooks take too long to combine");
             let doc = xml(worksheet(files,&Value::Int(i as i64))?)?;
             let body = source.sheet(doc.root_element(),fill.filter(|f| f.sheet == i),marking)?;
             self.size += body.len();
             ensure!(self.size <= 30 << 20, "Merged workbook too large");
-            self.sheets.push((title,body));
+            self.sheets.push((title,body,state));
         }
         Ok(())
     }
@@ -323,13 +327,14 @@ impl Source<'_> {
         // Rewrite references to renamed sheets, skipping quoted Excel strings.
         // An external workbook or DDE reference cannot travel with this file.
         static TOKENS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        let tokens = TOKENS.get_or_init(|| regex::Regex::new(r#""(?:[^"]|"")*"|'(?:[^']|'')*'!|[\w.]+!|[\[\]|]|(?i:\b(?:WEBSERVICE|DDE|RTD|CALL|REGISTER\.ID|HYPERLINK|IMAGE|COPILOT|IMPORT(?:DATA|XML|HTML|FEED|RANGE))\s*\()"#).unwrap());
+        let tokens = TOKENS.get_or_init(|| regex::Regex::new(r##""(?:[^"]|"")*"|#(?:REF|VALUE|DIV/0|NUM|NULL|SPILL|CALC)!|'(?:[^']|'')*'!|[\w.]+!|[\[\]|]|(?i:\b(?:WEBSERVICE|DDE|RTD|CALL|REGISTER\.ID|HYPERLINK|IMAGE|COPILOT|IMPORT(?:DATA|XML|HTML|FEED|RANGE))\s*\()"##).unwrap());
         ensure!(text.len() <= 32768, "Formula too long");
         let mut out = String::new();
         let mut at = 0;
         for token in tokens.find_iter(text) {
             let s = token.as_str();
-            if s.starts_with('"') { continue }
+            // Text, and errors such as #REF!
+            if s.starts_with(['"','#']) { continue }
             let name = s.strip_suffix('!').context("External formulas aren't supported")?;
             let raw = name.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')).unwrap_or(name).replace("''","'");
             let title = self.names.get(&raw.to_lowercase()).context("Unknown formula sheet")?;
@@ -371,6 +376,7 @@ mod tests {
             names: [("a's".into(),"A's (2)".into()),("sum".into(),"Sum (2)".into())].into() };
         assert_eq!(source.formula(r#"IF(Sum!A1,"Sum!A1",'A''s'!B3)"#).unwrap(),
             r#"IF('Sum (2)'!A1,"Sum!A1",'A''s (2)'!B3)"#);
+        assert_eq!(source.formula("IFERROR(#REF!+1,#DIV/0!)").unwrap(), "IFERROR(#REF!+1,#DIV/0!)");
         for text in ["[Book.xlsx]Sum!D1","WEBSERVICE(A2)",r#"_xlfn.IMAGE("https://x/"&A1)"#,"'name'|'topic'!B1"] {
             assert!(source.formula(text).is_err());
         }

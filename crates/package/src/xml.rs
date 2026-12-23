@@ -19,8 +19,9 @@ fn attribute_values_round_trip_in_both_quote_styles() {
 pub fn check_depth(s: &str, max: usize) -> Result<()> {
     let b = s.as_bytes();
     let (mut i, mut depth) = (0, 0usize);
-    // Namespaces declared by each open element and those around it, and how many the parser will copy in all
-    let (mut scopes, mut copies) = (vec![0usize], 0usize);
+    // Namespaces declared by each open element and those around it, and about how often the parser compares two in all:
+    // it looks up every prefix from the start, and an element that declares one checks each inherited name again
+    let (mut scopes, mut work) = (vec![0usize], 0usize);
     let after = |from: usize, end: &str| s.as_bytes()[from..].windows(end.len()).position(|w| w == end.as_bytes()).map(|n| from + n + end.len());
     while let Some(n) = b[i..].iter().position(|c| *c == b'<') {
         i += n;
@@ -40,8 +41,8 @@ pub fn check_depth(s: &str, max: usize) -> Result<()> {
                 if attributes > 1000 { return Err(anyhow!("An XML element may have at most 1,000 attributes")) }
                 let own = rest[..end.unwrap_or(0)].windows(6).filter(|w| w[0].is_ascii_whitespace() && &w[1..] == b"xmlns").count();
                 let scope = scopes.last().unwrap_or(&0) + own;
-                if own > 0 { copies += scope }
-                if scope > 1000 || copies > 10_000_000 { return Err(anyhow!("This XML declares too many namespaces")) }
+                work += scope * (1 + attributes + if own > 0 { scope } else { 0 });
+                if scope > 1000 || work > 200_000_000 { return Err(anyhow!("This XML declares too many namespaces")) }
                 if end.is_none_or(|e| rest[e - 1] != b'/') {
                     depth += 1;
                     scopes.push(scope);
@@ -79,8 +80,11 @@ fn xml_namespace_budget() {
     assert!(doc(&nested(11)).is_err_and(|e| e.to_string().contains("namespaces")));
     assert!(doc(&format!("<x>{}</x>", nested(9).repeat(20))).is_ok());
     let copied = |n: usize| format!("<x{}>{}</x>", names(0, 900), "<a xmlns:b='u'/>".repeat(n));
-    assert!(doc(&copied(1000)).is_ok());
-    assert!(doc(&copied(20_000)).is_err_and(|e| e.to_string().contains("namespaces")));
+    assert!(doc(&copied(100)).is_ok());
+    assert!(doc(&copied(1000)).is_err_and(|e| e.to_string().contains("namespaces")));
+    let prefixed = |n: usize| format!("<x{}>{}</x>", names(0, 900), "<a a899:b='1' a898:c='2'/>".repeat(n));
+    assert!(doc(&prefixed(100)).is_ok());
+    assert!(doc(&prefixed(100_000)).is_err_and(|e| e.to_string().contains("namespaces")));
     // Exports often repeat a few on every element
     assert!(doc(&format!("<x{}>{}</x>", names(0, 30), "<a xmlns:b='u' xmlns:c='v'>1</a>".repeat(100_000))).is_ok());
 }

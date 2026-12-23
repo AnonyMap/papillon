@@ -641,7 +641,7 @@ pub fn import(
             let style = numeric.get(i).and_then(|r| r[j]);
             let mut raw = row[j].clone();
             if matches!(crate::records::short(&col.ty).to_lowercase().as_str(), "text" | "string") {
-                if let Some(s) = style.and_then(|id| styles.show(id, &raw.to_text())) { raw = Value::text(s); }
+                if let Some(s) = style.and_then(|id| styles.text(id, &raw.to_text())) { raw = Value::text(s); }
             }
             let v = import_cell(raw, &col.ty, mac.filter(|_| style.is_some())).map_err(|e| anyhow::anyhow!("Row {number}, column {} ({}): {e}", j+1, col.name))?;
             fields.insert(col.name.clone(), v);
@@ -695,9 +695,10 @@ fn marking_prints_on_every_page() {
 }
 
 fn workbook(sheets: Vec<(String,String)>) -> Result<Vec<u8>> {
-    package(sheets, None, false)
+    package(sheets.into_iter().map(|(t, b)| (t, b, None)).collect(), None, false)
 }
-fn package(sheets: Vec<(String,String)>, styles: Option<String>, mac: bool) -> Result<Vec<u8>> {
+/// Sheets with their name, content and, for one that is hidden, how.
+fn package(sheets: Vec<(String,String,Option<&'static str>)>, styles: Option<String>, mac: bool) -> Result<Vec<u8>> {
     use std::io::{Cursor, Write};
     ensure!(!sheets.is_empty(), "Missing worksheets");
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -722,6 +723,11 @@ fn package(sheets: Vec<(String,String)>, styles: Option<String>, mac: bool) -> R
     let mut links = format!(r#"<Relationships xmlns="{rels}">"#);
     let mut book = format!(r#"<workbook xmlns="{ns}" xmlns:r="{rel}">"#);
     if mac { book.push_str(r#"<workbookPr date1904="1"/>"#); }
+    // A hidden sheet stays hidden, as long as another one can open
+    let first = sheets.iter().position(|s| s.2.is_none());
+    if let Some(i) = first.filter(|_| sheets.iter().any(|s| s.2.is_some())) {
+        book.push_str(&format!(r#"<bookViews><workbookView firstSheet="{i}" activeTab="{i}"/></bookViews>"#));
+    }
     book.push_str("<sheets>");
     let recalculate = styles.is_some();
     if let Some(styles) = styles {
@@ -729,10 +735,11 @@ fn package(sheets: Vec<(String,String)>, styles: Option<String>, mac: bool) -> R
         links.push_str(&format!(r#"<Relationship Id="styles" Type="{rel}/styles" Target="styles.xml"/>"#));
         types.push_str(&format!(r#"<Override PartName="/xl/styles.xml" ContentType="{mime}.styles+xml"/>"#));
     }
-    for (i, (title, body)) in sheets.into_iter().enumerate() {
+    for (i, (title, body, state)) in sheets.into_iter().enumerate() {
         let count = i + 1;
         let title = quick_xml::escape::escape(&title);
-        book.push_str(&format!(r#"<sheet name="{title}" sheetId="{count}" r:id="rId{count}"/>"#));
+        let state = state.filter(|_| first.is_some()).map(|s| format!(r#" state="{s}""#)).unwrap_or_default();
+        book.push_str(&format!(r#"<sheet name="{title}" sheetId="{count}"{state} r:id="rId{count}"/>"#));
         let path = format!("worksheets/sheet{count}.xml");
         links.push_str(&format!(r#"<Relationship Id="rId{count}" Type="{rel}/worksheet" Target="{path}"/>"#));
         types.push_str(&format!(r#"<Override PartName="/xl/{path}" ContentType="{mime}.worksheet+xml"/>"#));
@@ -746,6 +753,18 @@ fn package(sheets: Vec<(String,String)>, styles: Option<String>, mac: bool) -> R
     let bytes = zip.finish()?.into_inner();
     ensure!(bytes.len() <= 16 << 20, "Workbook too large");
     Ok(bytes)
+}
+
+#[test]
+fn hidden_sheets_stay_hidden() {
+    let book = |states: &[Option<&'static str>]| {
+        let bytes = package(states.iter().enumerate().map(|(i, s)| (format!("S{i}"), "<worksheet/>".into(), *s)).collect(), None, false).unwrap();
+        String::from_utf8(open_workbook("xlsx", &bytes).unwrap()["xl/workbook.xml"].clone()).unwrap()
+    };
+    let one = book(&[Some("veryHidden"), None]);
+    assert!(one.contains(r#"sheetId="1" state="veryHidden""#) && one.contains(r#"activeTab="1""#) && one.contains(r#"sheetId="2" r:id"#), "{one}");
+    assert!(!book(&[None, None]).contains("bookViews"));
+    assert!(!book(&[Some("hidden")]).contains("state="));
 }
 
 #[test]
