@@ -6051,9 +6051,10 @@ def main():
     gone = started(empty_crew,{"which":{"expr":f'"{crew}"'}}); check("deleting an unused group runs",gone["status"]=="completed",(gone,sql_one(f"select string_agg(kind||' '||name,', ') from pp_object where not deleted and position('{crew}' in xml)>0")))
     eq("an unused group is deleted",sql_one(f"select deleted::text from pp_object where uuid='{crew}'"),"true")
     csvdoc = dee.upload("own.csv",b"id,label\n7,denied\n")
+    kept = sql_one("select count(*) from appdata.unmapped_rows")
     denied = dee_model("PLG Restricted import",[step(0,"core.0","Start",[1]),step(1,"Import CSV to DB","Import",[2],params=[P_("Document",f'todocument("{csvdoc}")'),P_("TableName",'"unmapped_rows"')]),step(2,"core.1","End",[])])
     eq("designer cannot import by physical table name",adm("GET",f"{S}process/{denied}")[1]["status"],"paused")
-    eq("denied import changed nothing",sql_one("select count(*) from appdata.unmapped_rows"),"1")
+    eq("denied import changed nothing",sql_one("select count(*) from appdata.unmapped_rows"),kept)
     full = f'readexcelsheet({xlsx},0,0)'
     eq("Excel rows include sparse cells and skipped lines",excel(full)[1]["value"],{"success":True,"result":[{"values":["A & B",None,"TRUE"]},{"values":[None]*3},{"values":[None,"3",None]}]})
     eq("startRow and sheetNumber are zero based",excel(f'readexcelsheet({xlsx},1,0).result[1].values[1]')[1]["value"],"Other")

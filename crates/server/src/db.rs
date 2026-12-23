@@ -16,6 +16,9 @@ mod native {
     pub type Pool = r2d2::Pool<Manager>;
     pub type Conn = r2d2::PooledConnection<Manager>;
 
+    /// Row rules read through relationships look costly to the planner, so PostgreSQL compiled them to machine code.
+    /// That took 200 ms for queries that run in 10.
+    const NO_JIT: &str = "set jit = off";
     pub struct Manager {
         pg: PostgresConnectionManager<MakeRustlsConnect>,
         routines: bool,
@@ -23,14 +26,18 @@ mod native {
     impl ManageConnection for Manager {
         type Connection = postgres::Client;
         type Error = postgres::Error;
-        fn connect(&self) -> Result<postgres::Client, postgres::Error> { self.pg.connect() }
+        fn connect(&self) -> Result<postgres::Client, postgres::Error> {
+            let mut c = self.pg.connect()?;
+            c.batch_execute(NO_JIT)?;
+            Ok(c)
+        }
         fn has_broken(&self, c: &mut postgres::Client) -> bool { self.pg.has_broken(c) }
         fn is_valid(&self, c: &mut postgres::Client) -> Result<(), postgres::Error> {
             // Replace the checkout ping on nodes exposing routines. SET can
             // survive commit even when followed by SET LOCAL. Wait until the
             // transaction is over. A failed reset discards the connection.
             // This is DISCARD ALL without dropping prepared statements: the client keeps some to look up custom types.
-            if self.routines { c.batch_execute("close all; set session authorization default; reset all; unlisten *; select pg_advisory_unlock_all(); discard temp; discard sequences") } else { self.pg.is_valid(c) }
+            if self.routines { c.batch_execute(&format!("close all; set session authorization default; reset all; {NO_JIT}; unlisten *; select pg_advisory_unlock_all(); discard temp; discard sequences")) } else { self.pg.is_valid(c) }
         }
     }
     pub fn pool(c: &Config) -> Result<Pool> {
