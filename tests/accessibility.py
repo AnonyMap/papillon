@@ -9,7 +9,8 @@ def audit(page, screen):
         for node in rule["nodes"]:
             detail = f"{screen} {rule['id']} {node['target']} {node['failureSummary']}"
             print(detail)
-            if node["impact"] in ("critical", "serious"):
+            if (node["impact"] in ("critical", "serious") or rule["id"] == "empty-table-header"
+                    or (rule["id"] == "page-has-heading-one" and screen.startswith("sites/"))):
                 failures.append(detail)
     assert not failures, "\n".join(failures)
 

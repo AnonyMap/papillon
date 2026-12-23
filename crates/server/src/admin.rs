@@ -187,18 +187,27 @@ fn history(c: &mut crate::db::Conn, r: &Req, list: &str) -> Result<Resp> {
                     "id": x.get::<_, i64>(0), "username": x.get::<_, String>(1), "ip": x.get::<_, String>(2),
                     "ok": x.get::<_, bool>(3), "at": x.get::<_, Time>(4)
                 })).collect(),
-            "processes" => c.query("select p.id,p.name,p.status,p.initiator,p.started_at,p.ended_at,p.state->'tokens',o.name,p.model_version,o.version,p.held_by<>'{}',p.held_by<>array[p.id] and p.held_by<>'{}'
+            "processes" => {
+                // Only a phrase can span fields. Avoid building a string with
+                // the decimal ID for every row on a single-word miss.
+                let mut t = c.transaction()?;
+                let rows = proc::list_rows(&mut t, "select p.id,p.name,p.status,p.initiator,p.started_at,p.ended_at,p.state->'tokens',o.name,p.model_version,o.version,p.held_by<>'{}',p.held_by<>array[p.id] and p.held_by<>'{}'
                 from pp_process p left join pp_object o on o.uuid=p.model and not o.deleted
                 where ($1::bigint is null or p.id<$1) and ($2='' or p.status=$2 and ($2<>'active' or p.held_by='{}') or $2='held' and p.held_by<>'{}')
-                and ($3='' or strpos(lower(p.name || ' ' || p.initiator || ' ' || p.id),lower($3))>0
+                and ($3='' or case when strpos($3,' ')>0 then strpos(lower(p.name || ' ' || p.initiator || ' ' || p.id),lower($3))>0
+                    else strpos(lower(p.name),lower($3))>0 or strpos(lower(p.initiator),lower($3))>0
+                        or ($3 ~ '^[0-9]+$' and strpos(p.id::text,$3)>0) end
                     or p.model in (select uuid from pp_object where not deleted and strpos(lower(name),lower($3))>0))
-                order by p.id desc limit $4", args)?.iter().map(|x| {
+                order by p.id desc limit $4", args)?;
+                t.commit()?;
+                rows.iter().map(|x| {
                     let mut tokens = papillon_expr::encrypted::masked(x.get::<_, Option<J>>(6).unwrap_or_default());
                     for t in tokens.as_array_mut().into_iter().flatten().filter_map(J::as_object_mut) { t.remove("results"); }
                     json!({ "id": x.get::<_, i64>(0), "name": x.get::<_, String>(1), "held": x.get::<_,bool>(10), "parentPaused": x.get::<_,bool>(11), "status": x.get::<_, String>(2),
                         "initiator": x.get::<_, String>(3), "startedAt": x.get::<_, Time>(4), "endedAt": x.get::<_, Option<Time>>(5),
                         "model": x.get::<_, Option<String>>(7), "tokens": tokens, "version": x.get::<_, i32>(8), "latest": x.get::<_, Option<i32>>(9) })
-                }).collect(),
+                }).collect()
+            }
             "jobs" => {
                 let order = if paged { "id desc" } else { "run_at,id" };
                 c.query(&format!("select id,kind,attempts,error,case when run_at='infinity' then null else run_at end from pp_job

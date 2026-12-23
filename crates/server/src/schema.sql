@@ -124,6 +124,12 @@ alter table pp_ui add column if not exists once boolean not null default false;
 alter table pp_ui add column if not exists spent boolean not null default false;
 -- The last change a screen made. A browser that lost the answer sends the change again, and it isn't made twice
 alter table pp_ui add column if not exists last_key text;
+-- Each process commits separately, along with its answer to this request.
+create table if not exists pp_bulk (
+  id bigserial primary key, username text not null, key text not null, request jsonb not null,
+  expires timestamptz not null default now()+interval '1 day', unique(username,key));
+create table if not exists pp_bulk_item (
+  batch bigint references pp_bulk on delete cascade, process bigint, answer jsonb, primary key(batch,process));
 -- Submitted screens are gone, so what they answered is kept for a while
 create table if not exists pp_ui_done (screen text primary key, username text not null, key text not null, answer jsonb not null, expires timestamptz not null);
 

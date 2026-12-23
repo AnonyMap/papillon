@@ -365,7 +365,7 @@ fn activity(h: &PHost, pms: &[&Obj], term: &str, status: &str, limit: i64) -> Re
     let managed: Vec<_> = ids.iter().copied().filter(|id| crate::proc::can_repair(h,id)).collect();
     let lower = term.to_lowercase();
     let matching: Vec<_> = pms.iter().filter(|o| !term.is_empty() && o.name.to_lowercase().contains(&lower)).map(|o| o.uuid.as_str()).collect();
-    let mut rows = h.c.borrow_mut().query("select id,model,name,status,initiator,started_at,ended_at,
+    let mut rows = crate::proc::list_rows(&mut **h.c.borrow_mut(), "select id,model,name,status,initiator,started_at,ended_at,
         (select count(*) from pp_task t where t.process=p.id and t.status in ('assigned','accepted')),model_version,
         case when status='active' and state->'arrived' <> '{}'::jsonb then
             jsonb_build_array(state->'arrived',jsonb_path_query_array(state,'$.tokens[*].node')) end,held_by<>'{}',held_by<>array[id] and held_by<>'{}'
@@ -407,19 +407,40 @@ fn bulk(app: &App, u: &User, application: Option<&str>, body: J) -> Result<J> {
     if ids.is_empty() || ids.len() > 1000 || ids.iter().any(|&id| id <= 0 || !seen.insert(id)) {
         return deny(400, "Choose 1 to 1,000 different processes");
     }
+    // Claim the exact selection before the first commit. Each item then
+    // locks its own answer, including when two nodes receive the same key.
+    let mut results = vec![J::Null; ids.len()];
+    let batch = if let Some(value) = body.get("key") {
+        let Some(key) = value.as_str().filter(|k| !k.is_empty() && k.len() <= 64) else {
+            return deny(400, "Invalid key");
+        };
+        let request = json!([application, action, ids]);
+        Some(tx(app, u, |h| {
+            let mut c = h.c.borrow_mut();
+            if let Some(row) = c.query_opt("insert into pp_bulk(username,key,request) values ($1,$2,$3)
+                on conflict do nothing returning id", &[&u.username,&key,&request])? {
+                let batch: i64 = row.get(0);
+                c.execute("insert into pp_bulk_item(batch,process) select $1,unnest($2::bigint[])", &[&batch,&ids])?;
+                return Ok(batch)
+            }
+            let row = c.query_one("select id, request=$3 from pp_bulk where username=$1 and key=$2", &[&u.username,&key,&request])?;
+            if !row.get::<_,bool>(1) { return deny(409, "This key was used for a different process action or selection") }
+            let batch: i64 = row.get(0);
+            let saved = c.query("select answer from unnest($2::bigint[]) with ordinality i(id,n)
+                join pp_bulk_item on batch=$1 and process=i.id order by n", &[&batch,&ids])?;
+            for (result, r) in results.iter_mut().zip(saved) { *result = r.get::<_,Option<J>>(0).unwrap_or_default(); }
+            Ok(batch)
+        })?)
+    } else { None };
     // A process gets its ID before it starts its children. Resume or cancel
     // parents first, even when the newest child was selected first.
     let mut order: Vec<_> = ids.iter().copied().enumerate().collect();
     if matches!(action, "resume" | "cancel") { order.sort_by_key(|&(_, id)| id); }
-    let mut results = vec![J::Null; ids.len()];
-    let mut done = 0;
+
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     for (index, id) in order {
-        if std::time::Instant::now() > end {
-            results[index] = json!({"id":id,"ok":false,"message":"Not tried, because this took too long. Apply it again to the rest"});
-            continue
-        }
-        let result = tx(app, u, |h| {
+        if !results[index].is_null() { continue }
+        let apply = |h: &PHost| -> Result<&'static str> {
             // A step that is running holds its process. Skip it instead of waiting for it
             h.c.borrow_mut().batch_execute("set local lock_timeout='2s'")?;
             // A retry can itself change group membership before the next item.
@@ -440,21 +461,36 @@ fn bulk(app: &App, u: &User, application: Option<&str>, body: J) -> Result<J> {
                 return Ok("Retried, still stopped on an error")
             }
             Ok(match action { "pause" => "Paused", "resume" => "Resumed", "cancel" => "Cancelled", _ => "Retried" })
-        });
-        match result {
-            Ok(message) => {
-                done += 1;
-                results[index] = json!({"id":id,"ok":true,"message":message});
-            }
+        };
+        let answer = |result: Result<&str>| match result {
+            Ok(message) => json!({"id":id,"ok":true,"message":message}),
             Err(e) => {
                 store::note_failure(&e);
                 let message = if let Some(Http(_,reason)) = e.downcast_ref::<Http>() { reason.as_str() }
                     else if e.chain().any(|x| x.downcast_ref::<postgres::Error>().and_then(|x| x.code()).is_some_and(|c| c.code() == "55P03")) { "Busy with a step. Try again in a moment" }
                     else { app.log.error(&format!("Process {id} {action}: {e:#}")); "Operation failed. Check the server log" };
-                results[index] = json!({"id":id,"ok":false,"message":message});
+                json!({"id":id,"ok":false,"message":message})
             }
-        }
+        };
+        let skipped = || json!({"id":id,"ok":false,"message":"Not tried, because this took too long. Apply it again to the rest"});
+        results[index] = if let Some(batch) = batch {
+            tx(app, u, |h| {
+                let row = h.c.borrow_mut().query_one("select answer from pp_bulk_item where batch=$1 and process=$2 for update", &[&batch,&id])?;
+                if let Some(saved) = row.get::<_,Option<J>>(0) { return Ok(saved) }
+                // Even a SQL error must leave a durable refusal. Never commit
+                // the step without its answer or the answer without the step.
+                let item = if std::time::Instant::now() > end { skipped() } else {
+                    h.c.borrow_mut().batch_execute("savepoint bulk_item")?;
+                    let result = apply(h);
+                    if result.is_err() { h.c.borrow_mut().batch_execute("rollback to savepoint bulk_item")?; }
+                    answer(result)
+                };
+                h.c.borrow_mut().execute("update pp_bulk_item set answer=$3 where batch=$1 and process=$2", &[&batch,&id,&item])?;
+                Ok(item)
+            })?
+        } else if std::time::Instant::now() > end { skipped() } else { answer(tx(app, u, apply)) };
     }
+    let done = results.iter().filter(|r| r["ok"] == true).count();
     Ok(json!({"done":done,"refused":results.len()-done,"results":results}))
 }
 

@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Editors for everything that isn't an interface or a process model.
-import { fill, h, api, session, icon, input, select, field, btn, toast, dialog, undoStack, popMenu, splitter, table, act, pageIcon, PAGE_ICONS, ago, brand, link, stay } from './core.js';
+import { fill, h, columnHead, api, session, icon, input, select, field, btn, toast, dialog, undoStack, popMenu, splitter, table, act, pageIcon, PAGE_ICONS, ago, brand, link, stay } from './core.js';
 import { KIND, enc, objects, kindIcon, pick, typeName, defaults, valueRows, inputsPanel, testCases, pane, handle, usesBox, securityBox, propertiesBox } from './studio.js';
 import { exprEditor, quoted, forgetNames } from './expr.js';
 import * as S from './source.js';
@@ -76,7 +76,7 @@ async function decisionEditor(st, body) {
   const policy = select([['UNIQUE', 'Unique'], ['FIRST', 'First'], ['RULE_ORDER', 'Rule order'], ...(POLICY[t.hitPolicy] ? [] : [t.hitPolicy])], t.hitPolicy, { disabled: ro, class: 'slim', 'aria-label': 'When several rows match', onchange: e => { t.hitPolicy = e.target.value; touch(true); } });
   function draw() {
     hint.textContent = POLICY[t.hitPolicy] || ''; policy.value = t.hitPolicy; const head = (k, x, cls) => h('th', { scope: 'col', class: cls }, h('button', { type: 'button', class: 'col-h', disabled: ro, onclick: () => column(k, x) }, h('strong', {}, x.name), h('small', {}, short(x.type) + (x.list ? ' (list)' : '')))), add = (k, l) => h('button', { type: 'button', class: 'icon-btn', title: l, 'aria-label': l, onclick: () => column(k) }, icon('plus'));
-    fill(grid, h('div', { class: 'scroll' }, h('table', { class: 'table decision' }, h('thead', {}, h('tr', {}, h('th', {}), h('th', { colspan: t.inputs.length, class: 'in' }, h('span', { class: 'row tight' }, 'Inputs', !ro && add('inputs', 'Add input'))), h('th', { colspan: t.outputs.length, class: 'outp' }, h('span', { class: 'row tight' }, 'Outputs', !ro && add('outputs', 'Add output')))), h('tr', {}, h('th', { class: 'num' }, '#'), t.inputs.map(i => head('inputs', i, 'in')), t.outputs.map(x => head('outputs', x, 'outp')))),
+    fill(grid, h('div', { class: 'scroll' }, h('table', { class: 'table decision' }, h('thead', {}, h('tr', {}, h('th', {}, h('span', { class: 'sr' }, 'Rule')), h('th', { colspan: t.inputs.length, class: 'in' }, h('span', { class: 'row tight' }, 'Inputs', !ro && add('inputs', 'Add input'))), h('th', { colspan: t.outputs.length, class: 'outp' }, h('span', { class: 'row tight' }, 'Outputs', !ro && add('outputs', 'Add output')))), h('tr', {}, h('th', { class: 'num' }, '#'), t.inputs.map(i => head('inputs', i, 'in')), t.outputs.map(x => head('outputs', x, 'outp')))),
       h('tbody', {}, t.rules.map((r, n) => h('tr', {}, h('td', { class: 'num' }, ro ? n + 1 : h('button', { type: 'button', class: 'row-n', 'aria-label': `Actions for row ${n + 1}`, onclick: e => rowMenu(n, e.currentTarget) }, n + 1, icon('chevron-down'))), t.inputs.map(i => h('td', {}, inCell(r, i, n))), t.outputs.map(x => h('td', { class: 'outp' }, outCell(r.outputs, x, `Row ${n + 1}, ${x.name}`))))), h('tr', { class: 'else' }, h('td', {}), h('td', { colspan: t.inputs.length }, 'Otherwise, when no row matches'), t.outputs.map(x => h('td', { class: 'outp' }, outCell(t.defaults, x, `Otherwise, ${x.name}`))))))), !ro && h('div', { class: 'row', style: { marginTop: '10px' } }, btn('Add row', () => { t.rules.push({ id: nextId.rules++, inputs: [], outputs: [] }); touch(true); }, 'small')));
     o.data.params = t.inputs.map(i => ({ name: i.name, type: i.type })); fill(rows, valueRows(st, tests));
   }
@@ -804,7 +804,7 @@ async function datatype(st, body) {
   const record = track(st, () => fields, v => { fields = v; st.extra = { lists: { fields } }; draw(); });
   const types = cur => select([...F_TYPES.map(t => [t, t]), ...others.map(x => [x.uuid, x.name + (x.uuid === o.uuid ? ' (this one)' : '')]), ...(F_TYPES.includes(cur) || others.some(x => x.uuid === cur) ? [] : [[cur, typeName(cur)]])], cur, { 'aria-label': 'Type', disabled: ro });
   const move = (i, by) => { const j = i + by; if (j < 0 || j >= fields.length) return; [fields[i], fields[j]] = [fields[j], fields[i]]; put(); draw(); };
-  const draw = () => fill(box, h('table', { class: 'grid dt-fields' }, h('thead', {}, h('tr', {}, ['Name', 'Type', 'List', 'Key', ''].map(x => h('th', {}, x)))), h('tbody', {}, fields.map((f, i) => h('tr', {},
+  const draw = () => fill(box, h('table', { class: 'grid dt-fields' }, h('thead', {}, h('tr', {}, ['Name', 'Type', 'List', 'Key', ''].map(columnHead))), h('tbody', {}, fields.map((f, i) => h('tr', {},
     h('td', {}, input(f.name, { 'aria-label': `Name of field ${i + 1}`, readonly: ro, spellcheck: false, oninput: e => { f.name = e.target.value.trim(); put(); } })),
     h('td', {}, (() => { const t = types(f.type); t.onchange = () => { f.type = t.value; if (!['Integer', 'Text'].includes(f.type)) f.key = false; put(); draw(); }; return t; })()),
     h('td', {}, h('input', { type: 'checkbox', 'aria-label': `${f.name || 'Field'} is a list`, checked: f.list, disabled: ro, onchange: e => { f.list = e.target.checked; if (f.list) f.key = false; put(); draw(); } })),
@@ -833,7 +833,7 @@ async function dataStore(st, body) {
       toast(`Made cons!${n.value.trim()}`); window.open('/suite/design/object/' + enc(r.uuid), '_blank', 'noopener');
     }, 'primary']]);
   };
-  const draw = () => fill(box, ents.length ? h('table', { class: 'grid dt-fields' }, h('thead', {}, h('tr', {}, ['Entity', 'Data type', ''].map(x => h('th', {}, x)))), h('tbody', {}, ents.map((e, i) => h('tr', {},
+  const draw = () => fill(box, ents.length ? h('table', { class: 'grid dt-fields' }, h('thead', {}, h('tr', {}, ['Entity', 'Data type', ''].map(columnHead))), h('tbody', {}, ents.map((e, i) => h('tr', {},
     h('td', {}, input(e.name || '', { 'aria-label': `Name of entity ${i + 1}`, readonly: ro || saved.has(e.uuid), title: saved.has(e.uuid) ? 'Constants point at entities by ID, but process steps show the name. Make a new entity to rename one' : '', spellcheck: false, oninput: ev => { e.name = ev.target.value.trim(); put(); } })),
     h('td', {}, typeSel(e, i)),
     h('td', { class: 'acts' }, saved.has(e.uuid) && st.can && btn('Make constant', () => constant(e), 'small', { title: 'A constant expressions use to reach this entity' }),
@@ -905,7 +905,7 @@ async function portalEditor(st, body) {
     oninput: e => { p[k] = e.target.value.trim(); put(); } }));
   const draw = () => fill(box,
     sec('Pages', 'The first page opens at the portal address. Use Settings to choose URL parameters. Use public web images. User pickers and links requiring sign-in are unavailable.',
-      p.pages.length ? h('table', { class: 'grid dt-fields portal-pages' }, h('thead', {}, h('tr', {}, ['Name', 'Address', 'Interface', ''].map(x => h('th', {}, x)))), h('tbody', {}, p.pages.map((pg, i) => h('tr', {},
+      p.pages.length ? h('table', { class: 'grid dt-fields portal-pages' }, h('thead', {}, h('tr', {}, ['Name', 'Address', 'Interface', ''].map(columnHead))), h('tbody', {}, p.pages.map((pg, i) => h('tr', {},
         h('td', {}, input(pg.name, { 'aria-label': `Name of page ${i + 1}`, readonly: ro, oninput: e => { const was = slug(pg.name); pg.name = e.target.value; if (!pg.url || pg.url === was) { pg.url = slug(pg.name); e.target.closest('tr').querySelector('.pg-url').value = pg.url; } put(); } })),
         h('td', {}, input(pg.url, { class: 'pg-url', 'aria-label': `Address of page ${i + 1}`, readonly: ro, spellcheck: false, oninput: e => { pg.url = e.target.value.trim(); put(); } })),
         h('td', {}, face(pg, i)),

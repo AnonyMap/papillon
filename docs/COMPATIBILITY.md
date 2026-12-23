@@ -142,7 +142,11 @@ A related process may also generate or move a document into an existing runtime 
 
 **Pause and resume.** In Monitor or on a process page, system administrators and administrators of all affected models can pause a process and its synchronous subprocesses. Independent processes continue. Resume the parent first. A child paused separately stays paused. Open tasks remain visible and editable. Submit, assignment changes, quick tasks, repairs, retry and upgrade must wait. Cancelling still works. The engine keeps the original deadlines, queued messages and child results. Due work becomes eligible on resume. Failed steps still require a separate retry. The audit records the selected process and how many processes were affected.
 
+On PostgreSQL, Monitor and Admin process list queries have a 1.6 second limit or the operator’s shorter statement timeout. A timeout asks for a narrower search and returns no partial list.
+
 **Monitor bulk actions.** Under Process Activity, filter by status and search by process name, ID, model or initiator. Process names are searchable only by people who can open them. Select individual rows across pages or all matches up to 1,000. When there are more, narrow the filter or select the first 1,000 shown. Changing the filter clears the selection. Confirmation applies to the selected IDs. Each process has its own transaction, permission check and result. Cancel, pause and resume require administration of the affected models. Retry failed steps requires a system administrator. The results distinguish a refused retry from a step that ran and failed again.
+
+Monitor keeps a request key for each unacknowledged Apply on the open page. Reapplying the same selection and action there after a lost reply returns each committed result and continues unfinished work. A new confirmation after a successful reply or a page reload starts a new request. The API accepts an optional key of 1–64 bytes per user. Reusing it with a different application, action or ordered list of IDs returns 409. Results are retained for one day. Unkeyed calls remain independent.
 
 During a rolling upgrade, finish upgrading running nodes before pausing. An older node cannot join while a process is paused. The process API keeps the existing status (`paused` means a step failed) and reports a manual pause separately as `held`.
 
@@ -399,7 +403,7 @@ An in-place process upgrade checks waiting steps, quick tasks and pending joins.
 
 A scheduled start needs an existing local time. A missing time on a later calendar occurrence moves forward by the clock change, including 30 minutes on Lord Howe. A repeated local time uses the earlier instant. Minutes and hours measure elapsed time and can pass through both copies of an hour. Daily, weekly and monthly schedules keep the local clock. A missing month day is skipped. The business calendar filters dates in its own zone, including holidays, without changing the cadence.
 
-Relative timers, task escalations and step repeats use UTC. Whole months now advance to the same day in the destination month, clamped to its last day. For example, one month from 31 January 2024 reaches 29 February and the next one-month wait reaches 29 March. Two months in a single wait reach 31 March. Fractions still use 30 days per month. Other units add elapsed time after the month change. Existing queued deadlines stay in place.
+Relative timers, task deadlines, exceptions, escalations and step repeats use the start schedule’s zone or, for other starts, the initiator’s zone at launch. Older instances without a saved zone take the initiator’s current zone on first advance (GMT for an unavailable account). Whole months advance to the same day in the destination month, clamped to its last day. For example, one month from 31 January 2024 reaches 29 February and the next one-month wait reaches 29 March. Two months in a single wait reach 31 March. Whole days (including weeks) follow months, keeping local clock time with the same gap and overlap rules as recurring starts. Fractional months and days (30 days per month, 24 hours per day), hours, minutes and seconds then add elapsed time. Existing queued deadlines stay in place.
 
 Monitor repairs accept active usernames and group, document and folder IDs as JSON strings, including lists. Papillon checks access to documents and folders and stores typed references.
 
@@ -537,6 +541,8 @@ the first 500 entries of a folder or group and says when there are more. A `navi
 ignored. Appian's documentation doesn't say what it does with one.
 
 ### Site navigation
+
+Site interface pages expose the page title as a visually hidden level-one heading when the interface supplies none. Unlabelled action and selection columns have screen reader labels. A grid column without a label announces its column number.
 
 Use Add Page Group to organise pages. Each group can contain ten pages or groups.
 Moving a page keeps its address. Header menus open one level at a time. The
@@ -708,7 +714,7 @@ when configured and otherwise start at /suite/. Access is checked on opening.
 
 ### Time zones
 
-The acting user's zone supplies timezoneid(), today(), text() on datetimes and the default for gmt() and local(). datetime() constructs UTC components. local() shifts those components to wall time and gmt() reverses it. Both accept IANA zone names, numeric minutes, GMT±HH:MM and common US abbreviations. timezone() gives standard minutes east of GMT. offsetFromGMT(date, zone) includes daylight saving. Process evaluations use the acting account, with no separate process zone.
+The acting user's zone supplies timezoneid(), today(), text() on datetimes and the default for gmt() and local(). datetime() constructs UTC components. local() shifts those components to wall time and gmt() reverses it. Both accept IANA zone names, numeric minutes, GMT±HH:MM and common US abbreviations. timezone() gives standard minutes east of GMT. offsetFromGMT(date, zone) includes daylight saving. Process expressions use the acting account. Relative waits use the zone saved at process start.
 
 
 ### Record queries

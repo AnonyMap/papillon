@@ -9424,6 +9424,10 @@ def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
         ids = [x["id"] for x in first["rows"]+last["rows"]]
         eq(name+" ends without gaps or duplicates", (len(ids),len(set(ids)),last["next"]), (51,51,None))
         eq(name+" rejects a broken cursor",adm("GET",url+"&before=bad")[0],400)
+    pid = sql_one("select max(id) from pp_process where model='page-test'")
+    for q in ("51 ADMIN", "admin "+pid, pid, "51"):
+        found = adm("GET",base+"processes?page=1&q="+enc(q))[1]["rows"]
+        check("process search includes "+q, any(str(p["id"])==pid for p in found))
     eq("search cannot reveal masked login names",adm("GET",base+"logins?page=1&q=unlisted-secret")[1]["rows"],[])
     eq("mail body can find older mail",len(adm("GET",base+"outbox?page=1&q=old%20mail")[1]["rows"]),50)
     eq("legacy calls still return a list",type(adm("GET",base+"outbox")[1]),list)
@@ -9520,6 +9524,22 @@ def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
         step(2,"core.7",[4],timers=[dict(amounts=[["days","1"]])]),
         step(3,"papillon.receive-message",[4],params=[dict(name="Correlation",type="Any Type",expr='"hold-key"')]),
         step(4,"core.1",[])])
+    # A pre-upgrade process has no saved zone. The submitter must not
+    # replace the initiator's clock or move an already queued timer.
+    legacy = start(wait)
+    zone = sql_one("select quote_literal(zone) from pp_user where username='ben'")
+    timer = f"select run_at from pp_job where kind='timer' and payload->>'process'='{legacy}'"
+    original = sql_one(timer)
+    assert original and process(legacy)["state"]["zone"]
+    try:
+        assert sql(f"""update pp_user set zone='Australia/Lord_Howe' where username='ben';
+            update pp_process set initiator='ben',state=state-'zone' where id={legacy}""")
+        assert Screen(adm,kind="task",id=tasks(legacy)["1"]).send("Done")[0]==200
+        eq("legacy wait pins the initiator zone",process(legacy)["state"]["zone"],"Australia/Lord_Howe")
+        eq("queued timer keeps its instant",sql_one(timer),original)
+    finally:
+        assert sql(f"update pp_user set zone={zone} where username='ben'")
+        assert adm("POST",base+f"processes/{legacy}/cancel",{})[0]==200
     pid = start(wait)
     tid = tasks(pid)["1"]
     before = process(pid)["state"]
@@ -9625,12 +9645,15 @@ def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
         create trigger test_refuse_pause before update of held_by on pp_process
         for each row when (new.id={ids[1]}) execute function test_refuse_pause()""")
     try:
-        result = bulk("pause",ids)
+        pause = dict(action="pause",ids=ids,key=f"pause-{other}")
+        code, result = adm("POST",endpoint,pause)
+        assert code == 200, result
         eq("two successes and a refusal",(result["done"],result["refused"]),(2,1))
         eq("separate commits around the error",[process(i)["held"] for i in ids],[True,False,True])
         eq("the summary identifies each outcome",[(x["id"],x["ok"]) for x in result["results"]],list(zip(ids,[True,False,True])))
     finally:
         assert sql("drop trigger test_refuse_pause on pp_process; drop function test_refuse_pause()")
+    eq("the same refusal survives removal of the trigger",adm("POST",endpoint,pause),(200,result))
     # One process is in the middle of a slow step
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(1) as pool:
@@ -9655,6 +9678,31 @@ def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
     eq("repeat cancellation reports all ended",bulk("cancel",ids)["refused"],3)
     eq("no selected task stays open",sql_one(f"select count(*) from pp_task where process=any(array{ids}) and status='assigned'"),"0")
     eq("audit successful cancellations",sql_one(f"select count(*) from pp_audit where action='process-cancel' and target=any(array{[str(i) for i in ids]})"),"3")
+
+    # A step which stops again is still eligible on the second click.
+    broken = task(1,[2])
+    broken["name"] = '=error("try later")'
+    path, _ = model("Retry twice",[step(0,"core.0",[1]),broken,step(2,"core.1",[])])
+    stopped = [start(path),start(path)]
+    retry = dict(action="retry",ids=stopped+[other],key=f"retry-{other}")
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(lambda _: adm("POST",endpoint,retry),range(2)))
+    eq("overlapping retries share the result",replies[0],replies[1])
+    code, answer = replies[0]
+    assert code==200, answer
+    eq("only the two stopped steps ran",answer["done"],2)
+    eq("lost reply is returned again",adm("POST",endpoint,retry),replies[0])
+    for change in (dict(action="cancel"),dict(ids=stopped[::-1])):
+        eq("cannot change a keyed request",adm("POST",endpoint,{**retry,**change})[0],409)
+    eq("cannot change a keyed request's application",adm("POST",scoped,retry)[0],409)
+    eq("another account cannot read the result",designer("POST",endpoint,retry)[1]["done"],0)
+    eq("invalid key",adm("POST",endpoint,dict(retry,key="x"*65))[0],400)
+    def tries():
+        return sql_one(f"select count(*) from pp_audit where action='process-retry' and target=any(array{list(map(str,stopped))})")
+    eq("one attempt per step",tries(),"2")
+    eq("a deliberate retry runs again",adm("POST",endpoint,dict(retry,key=f"next-{other}"))[1]["done"],2)
+    eq("two attempts per step",tries(),"4")
+    bulk("cancel",stopped)
 
     # The filtered query looks past the dashboard's 300 rows. Keep just IDs and names in the fixture.
     model_id = queue.split("/")[-1]
