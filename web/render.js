@@ -493,8 +493,9 @@ function upload(v, cx) {
       const r = cx.go?.portalPage ? await cx.go.upload(f, scope && id) : await api('POST', scope ? 'documents?' + new URLSearchParams({ screen: cx.screen, field: id }) : 'documents', f);
       cx.tried?.add(id);
       await cx.send(id, { value: [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)] });
-    } catch (x) { toast(x.message, true); }
-    finally { cx.uploads?.delete(id); lock.enable(); e.value = ''; }
+    } catch (x) {
+      toast(x.code === 0 || x.code >= 500 ? 'Could not confirm the upload. Choose the file again to retry.' : x.message, true);
+    } finally { cx.uploads?.delete(id); lock.enable(); e.value = ''; }
   }
   const zone = h('div', { class: 'btn-row', style: expanded ? { padding: '32px 12px', border: '1px dashed var(--muted)', justifyContent: 'center' } : null,
     ondragover: event => event.preventDefault(), ondrop: event => { event.preventDefault(); send([...event.dataTransfer.files]); } },
