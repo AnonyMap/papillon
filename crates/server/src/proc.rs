@@ -19,6 +19,25 @@ pub use pause::control;
 pub use repair::{can_repair, repair, repair_view};
 pub use schedule::publish_timers;
 
+/// Both callers are in a transaction. A sparse substring match can read
+/// the entire history. Never return a partial selection for a bulk action.
+pub fn list_rows(c: &mut impl postgres::GenericClient, sql: &str, args: &[&(dyn postgres::types::ToSql + Sync)]) -> Result<Vec<postgres::Row>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let old: String = c.query_one("select setting,
+        set_config('statement_timeout',least(nullif(setting::int,0),1600)::text,true)
+        from pg_settings where name='statement_timeout'", &[])?.get(0);
+    let rows = c.query(sql, args);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Err(e) = &rows {
+        if e.code() == Some(&postgres::error::SqlState::QUERY_CANCELED) {
+            return crate::http::deny(422, "Process search took too long. Narrow the search by status or use a more specific filter.");
+        }
+    } else {
+        c.query_one("select set_config('statement_timeout',$1,true)", &[&old])?;
+    }
+    Ok(rows?)
+}
+
 fn fields(j: &J) -> Fields { Value::from_storage(j).fields().cloned().unwrap_or_default() }
 fn word(f: Flow) -> &'static str { match f { Flow::Active => "active", Flow::Completed => "completed", Flow::Failed => "paused" } }
 
@@ -227,6 +246,9 @@ fn resume(h: &PHost, id: i64, act: &dyn Fn(&Engine, &mut State, &mut Fields) -> 
     let outer = h.pid.replace(id);
     let waits = h.nested(outer);
     let e = Engine { model: &m, host: h, pid: id, initiator: r.get(4), started: r.get::<_, chrono::DateTime<chrono::Utc>>(8).naive_utc(), name: r.get(10) };
+    // Old states have no launch zone. Pin the initiator's current zone
+    // before an assignee or designer can schedule the next wait.
+    if s.zone.is_empty() { s.zone = initiator(&mut h.c.borrow_mut(), e.initiator.clone())?.zone; }
     if !act(&e, &mut s, &mut pvs)? { h.pid.set(outer); return Ok(false) }
     let f = e.run(&mut s, &mut pvs);
     persist(h, &e, &mut s, &pvs, f)?;
@@ -897,7 +919,7 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
     let accounts = account_cleanup(c,cfg);
     crate::deploy::close_interrupted(c)?;
     let audit = prune_audit(c,cfg.int("audit.retention-days") as i32);
-    c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_ui_done where expires < now(); delete from pp_login where at < now() - interval '90 days'; delete from pp_api_key where expires < now() - interval '90 days';")?;
+    c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_ui_done where expires < now(); delete from pp_bulk where expires < now(); delete from pp_login where at < now() - interval '90 days'; delete from pp_api_key where expires < now() - interval '90 days';")?;
     // Copies of attached files don't outlive mail that was never sent
     c.execute("with old as (delete from pp_mail_attachment a using pp_outbox o where o.id=a.mail and o.at < now()-interval '30 days' returning a.mail)
         update pp_outbox set status='failed', error='Not sent within 30 days, so its attachments were removed' where status in ('queued','held') and id in (select mail from old)", &[])?;

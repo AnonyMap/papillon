@@ -1073,6 +1073,9 @@ export function downloads(url, onclick) {
   return [['csv', 'CSV'], ['xlsx', 'Excel']].map(([format, label]) =>
     h('a', { class: 'btn', download: onclick ? 'Grid.' + format : '', onclick, href: url + '&format=' + format }, icon('download'), 'Export ' + label));
 }
+function gridHeading(label, i) {
+  return text(label).trim() ? text(label) : h('span', { class: 'sr' }, 'Column ' + (i + 1));
+}
 function gridCell(v, i, content, style) {
   return i + 1 === v.rowHeader ? h('th', { scope: 'row', style }, content) : h('td', { style }, content);
 }
@@ -1268,7 +1271,7 @@ function grid(v, cx) {
   }), presets, active && h('button', { type: 'button', class: 'linkish', onclick: () => op({ search: '', filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
   return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label), helpTip(v)), v.recordActions && actions({ actions: v.recordActions, display: v.actionsDisplay, style: v.actionsStyle, openActionsIn: v.openActionsIn }, cx), controls, download, count),
     search && smart && h('p', { class: 'help' }, smart + ' search is unavailable. Searching by keyword.'), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
-    h('div', { style: { height, border: v.borderStyle === 'LIGHT_WITH_OUTER_BORDERS' ? '1px solid var(--line)' : null }, role: 'region', tabindex: 0, 'aria-label': text(v.label) || 'Grid', class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: v.shadeAlternateRows ? 'table shaded' : 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'data-heading': c.sortKey ? text(c.label) : null, 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label), helpTip(c), c.accessibilityText && h('span', { class: 'sr' }, text(c.accessibilityText))); }))),
+    h('div', { style: { height, border: v.borderStyle === 'LIGHT_WITH_OUTER_BORDERS' ? '1px solid var(--line)' : null }, role: 'region', tabindex: 0, 'aria-label': text(v.label) || 'Grid', class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: v.shadeAlternateRows ? 'table shaded' : 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'data-heading': c.sortKey ? text(c.label) : null, 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, gridHeading(c.label, i), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : gridHeading(c.label, i), helpTip(c), c.accessibilityText && h('span', { class: 'sr' }, text(c.accessibilityText))); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
     notices(v, cx), total > size && h('div', { class: 'pager', 'aria-live': 'polite' }, `${from}–${Math.min(from + size - 1, total)}` + (v.pagingControls === 'STANDARD' ? '' : ' of ' + total),
       v.pagingControls === 'ROW_COUNT' && h('button', { type: 'button', class: 'btn small', disabled: from <= 1, onclick: () => op({ start: 1 }) }, 'First'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right')),
@@ -1343,7 +1346,7 @@ function gridLayout(v, cx) {
   });
   const order = v.allowRowReordering && !v.disabled && !v.readOnly && rows.length > 1 && rowControls(v, cx, rows);
   const t = h('table', { class: 'table edit' + (v.shadeAlternateRows !== false ? ' shaded' : '') }, h('thead', {}, h('tr', {},
-    order?.head, v.selectable && h('th', { scope: 'col' }, h('span', { class: 'sr' }, 'Select')), heads.map(x => h('th', { scope: 'col' }, text(x.label))))), h('tbody', {}, rows));
+    order?.head, v.selectable && h('th', { scope: 'col' }, h('span', { class: 'sr' }, 'Select')), heads.map((x, i) => h('th', { scope: 'col' }, gridHeading(x.label, i))))), h('tbody', {}, rows));
   return wrap(v, cx, h('div', {}, order?.note, h('div', { class: 'scroll', role: 'region', tabindex: 0, 'aria-label': text(v.label) || 'Editable grid' }, t), v.addRowLink && h('p', {}, anchor(v.addRowLink, cx, icon('plus'), ' ', text(v.addRowLink.label)))), { group: 'group' });
 }
 function scatter(v, cx) {

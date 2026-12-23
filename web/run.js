@@ -338,8 +338,12 @@ async function site([stub, ...r]) {
     here();
     title = o.title;
     const bar = o.record && actionBar(o.record.actions, { recordType: o.record.type }, () => go(at, true));
-    body = [o.record && h('div', { class: 'head' }, h('h1', {}, o.title), bar, listDownloads(o)), box];
-    live = runScreen(box, o, { go: nav(at, { page: n => { const p = all.find(x => x.name === n || x.url === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), chain: t => { document.title = `${t} · ${s.name}`; }, done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
+    // Keep the fallback outside the screen so it cannot affect component spacing.
+    const heading = !o.record && h('h1', { class: 'sr' }, o.title || me.name);
+    body = [heading || h('div', { class: 'head' }, h('h1', {}, o.title), bar, listDownloads(o)), box];
+    live = runScreen(box, o, {
+      drawn: () => { if (heading) heading.hidden = !!box.querySelector('h1, [role="heading"][aria-level="1"]'); },
+      go: nav(at, { page: n => { const p = all.find(x => x.name === n || x.url === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), chain: t => { document.title = `${t} · ${s.name}`; }, done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
   }
   const b = brand(s.style), tasks = async () => { const d = await stay(api('GET', 'home')); dialog('Tasks', [processAlerts(d), taskList(d.tasks)], [], 'mid'); };
   mount(h('div', { class: 'site-root ' + b.cls, style: b.vars }, siteFrame(s, { page, base, me: account(s.style), tasks: act(tasks) }, h('main', {}, h('div', { class: 'page-' + (me?.width || 'wide').toLowerCase() }, body)))), title === s.name ? title : title + ' · ' + s.name);

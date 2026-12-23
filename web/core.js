@@ -258,9 +258,12 @@ export function zonePicker(value = '', inherit = true) {
 }
 export const bytes = n => n == null ? '–' : n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 export const ago = t => { if (!t) return 'never'; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(t).toLocaleDateString(undefined, { timeZone: timeZone(), day: 'numeric', month: 'short', year: 'numeric' }); };
+export function columnHead(label) {
+  return h('th', { scope: 'col' }, label || h('span', { class: 'sr' }, 'Actions'));
+}
 export function table(heads, rows, empty = 'Nothing here yet.') {
   if (!rows.length) return h('p', { class: 'empty' }, empty);
-  return h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, heads.map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))));
+  return h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, heads.map(columnHead))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))));
 }
 
 // Administrative lists are snapshots. Filter the entire result before

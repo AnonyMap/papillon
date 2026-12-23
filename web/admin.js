@@ -58,6 +58,12 @@ async function historyList(list, hint, statuses, render) {
     try { data = await stay(api('GET', 'admin/' + list + '?' + params)); }
     catch (e) {
       if (mine !== request) return;
+      if (list === 'processes' && e.code === 422) {
+        newer.hidden = older.hidden = true;
+        fill(results);
+        count.textContent = e.message;
+        return;
+      }
       if (filters) count.textContent = 'Could not update results. The previous page is still shown.';
       throw e;
     }
@@ -469,7 +475,7 @@ const V = {
         all.indeterminate = count > 0 && !all.checked;
       };
       fill(box, d.files.length ? h('div', { class: 'row' }, h('p', { class: 'grow', role: 'status' }, `${d.count.toLocaleString()} ${d.count === 1 ? 'file' : 'files'}, ${bytes(d.size)} in total.` + (d.count > d.files.length ? ` The oldest ${d.files.length} are shown.` : '')), h('label', { class: 'check' }, all, ' Choose all'), btn('Delete chosen', remove, 'danger')) : null,
-        table(['', 'File', 'Size', 'Uploaded'], d.files.map((f, i) => [checks[i], h('a', { href: '/suite/api/documents/' + enc(f.id), download: '' }, f.name), bytes(f.size), `${ago(f.at)} by ${f.by}`]), 'No unused files.'));
+        table([h('span', { class: 'sr' }, 'Select'), 'File', 'Size', 'Uploaded'], d.files.map((f, i) => [checks[i], h('a', { href: '/suite/api/documents/' + enc(f.id), download: '' }, f.name), bytes(f.size), `${ago(f.at)} by ${f.by}`]), 'No unused files.'));
     };
     return [head('Unused files', 'Files older than a week that are in no folder and that nothing in this database mentions, such as uploads on forms nobody submitted. Outside databases aren’t searched.', scan), box];
   },

@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Process modeler: steps on a canvas, flows between them, and a window of settings for each step.
-import { processStatus, session, zonePicker, timeZone, fill, h, api, icon, btn, input, select, field, toast, dialog, undoStack, popMenu, splitter, act } from './core.js';
+import { processStatus, session, zonePicker, timeZone, fill, h, columnHead, api, icon, btn, input, select, field, toast, dialog, undoStack, popMenu, splitter, act } from './core.js';
 import { objects, pick, enc, typeName, typeBox, KIND, pane, handle, openObj, createBox, duplicateBox, securityBox, versionsBox, propertiesBox } from './studio.js';
 import { catalog, exprEditor, allNames } from './expr.js';
 
@@ -415,7 +415,7 @@ export async function modeler(st, body) {
   const E = (o, k, name, hint, p = {}) => h('div', { class: 'f' }, name && h('div', { class: 'lbl' }, name), exprEditor(o[k] || '', { label: name || p.label, readonly: ro, vars: p.vars || vars, height: p.height, compact: p.compact, placeholder: p.placeholder, onchange: v => { o[k] = v; } }).el, hint && h('small', {}, hint));
   const pvList = (o, k, l, none = 'Don’t save') => select([['', none], ...m.pvs.map(p => p.name), ...(o[k] && !m.pvs.some(p => p.name === o[k]) ? [o[k]] : [])], o[k] || '', { 'aria-label': l, disabled: ro, onchange: e => { o[k] = e.target.value; } });
   const drop = (l, i, again, n) => !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + n, onclick: () => { l.splice(i, 1); again(); } }, icon('times'));
-  const grid = (heads, rows, empty) => rows.length ? h('table', { class: 'mini wide' }, h('thead', {}, h('tr', {}, heads.map(x => h('th', {}, x)))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))) : h('p', { class: 'muted' }, empty);
+  const grid = (heads, rows, empty) => rows.length ? h('table', { class: 'mini wide' }, h('thead', {}, h('tr', {}, heads.map(columnHead))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))) : h('p', { class: 'muted' }, empty);
   const more = (l, f) => !ro && h('div', { style: { margin: '10px 0 18px' } }, btn(l, f, 'small'));
   /** Fills in a form call, matching inputs to variables with the same name. */
   function wire(o, k, d, dom) {

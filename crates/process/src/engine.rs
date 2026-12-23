@@ -2,7 +2,7 @@ use crate::model::{clean, Join, Model, Node, Timer};
 use chrono::{Duration, NaiveDateTime};
 use papillon_expr::value::Fields;
 use papillon_expr::eval::{Binding, Target};
-use papillon_expr::{Ctx, Env, ExprError, Host, Value};
+use papillon_expr::{zone, Ctx, Env, ExprError, Host, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -53,6 +53,8 @@ pub struct Token {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct State {
+    /// Calendar waits must not follow changes of assignee or run-as account.
+    #[serde(default)] pub zone: String,
     /// Quick tasks reached by this process. Open copies are separate tokens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub quick: Vec<i64>,
     /// Opening values belong to the action, independent of editable process variables.
@@ -130,12 +132,14 @@ impl<'a> Engine<'a> {
         }).collect()
     }
     pub fn start(&self) -> State {
-        let mut s = State::default();
+        let mut s = State { zone: self.host.zone().into(), ..Default::default() };
         for n in self.model.nodes.iter().filter(|n| n.kind == "core.0" && !n.message_start && n.schedule.is_none()) { self.push(&mut s, n.id, -1); }
         s
     }
     pub fn event_entry(&self, node: i64) -> State {
-        let mut s = State::default();
+        let zone = self.node(node).ok().and_then(|n| n.schedule.as_ref())
+            .map_or(self.host.zone(), |start| start.zone.as_str());
+        let mut s = State { zone: zone.into(), ..Default::default() };
         self.push(&mut s, node, -1);
         s
     }
@@ -287,7 +291,7 @@ impl<'a> Engine<'a> {
         if n.delays() && !t.delayed && t.instance.is_none() {
             let env = self.env(pvs, None);
             let mut due = None;
-            for tm in &n.timers { let at = self.due(&ctx, tm, &env)?; due = Some(due.map_or(at, |d: NaiveDateTime| d.min(at))); }
+            for tm in &n.timers { let at = self.due(s, &ctx, tm, &env)?; due = Some(due.map_or(at, |d: NaiveDateTime| d.min(at))); }
             let due = due.unwrap_or_else(|| self.host.now());
             // Resolve a relative cutoff once, so today()+1 cannot move every day.
             let until = if let Some(r) = n.repeat.as_ref().filter(|r| r.end == "date") {
@@ -329,7 +333,7 @@ impl<'a> Engine<'a> {
             let left = s.tokens.iter().filter(|x| open(x)).count();
             if left >= 1000 && n.reentry.is_empty() { return Err(ExprError::new("1,000 earlier runs of this step are still open. Finish some, then resume it")) }
             if !last {
-                let due = self.due(&ctx, &Timer { amounts: r.amounts.clone(), ..Default::default() }, &env)?;
+                let due = self.due(s, &ctx, &Timer { amounts: r.amounts.clone(), ..Default::default() }, &env)?;
                 if due < now + Duration::seconds(1) { return Err(ExprError::new("Repeat at least one second apart")) }
                 if t.repeat_until.is_none_or(|end| due <= end) {
                     self.host.set_delay(s.next + 1, due)?;
@@ -438,10 +442,10 @@ impl<'a> Engine<'a> {
                 let mut exception_to = t.exception_to;
                 if deadline.is_none() {
                     for tm in &n.timers {
-                        let due = self.due(&ctx, tm, &env)?;
+                        let due = self.due(s, &ctx, tm, &env)?;
                         deadline = Some(deadline.map_or(due, |d| d.min(due)));
                     }
-                    if let Some((at, to)) = self.exception(n, &ctx, &env)? {
+                    if let Some((at, to)) = self.exception(s, n, &ctx, &env)? {
                         if deadline.is_none_or(|d| at < d) { deadline = Some(at); exception_to = Some(to) }
                     }
                     if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.exception_to = exception_to }
@@ -471,12 +475,12 @@ impl<'a> Engine<'a> {
                 let name = if n.name.trim_start().starts_with('=') { self.eval(&ctx, &n.name, &env)?.to_text() } else { n.name.clone() };
                 let deadline = match &n.deadline {
                     Some(d) if !d.absolute.is_empty() => self.eval(&ctx, &d.absolute, &env)?.datetime(),
-                    Some(d) => Some(self.due(&ctx, &Timer { amounts: vec![(d.unit.clone(), d.amount.clone())], ..Default::default() }, &env)?),
+                    Some(d) => Some(self.due(s, &ctx, &Timer { amounts: vec![(d.unit.clone(), d.amount.clone())], ..Default::default() }, &env)?),
                     None => None,
                 };
                 self.host.create_task(TaskSpec { token: t.id, node: n.id, name, assignees: who, inputs, deadline, notify: n.notify, priority: self.task_priority(n, t) })?;
                 self.limit(s, n, t, &ctx, &env)?;
-                for (i, e) in n.escalations.iter().enumerate() { self.host.set_escalation(t.id, i, self.due(&ctx, &Timer { amounts: e.amounts.clone(), ..Default::default() }, &env)?)?; }
+                for (i, e) in n.escalations.iter().enumerate() { self.host.set_escalation(t.id, i, self.due(s, &ctx, &Timer { amounts: e.amounts.clone(), ..Default::default() }, &env)?)?; }
                 wait(s, "task");
                 return Ok(false);
             }
@@ -559,42 +563,47 @@ impl<'a> Engine<'a> {
     }
     /// Starts the time limit of a step that waits, if it has one.
     fn limit(&self, s: &mut State, n: &Node, t: &Token, ctx: &Ctx, env: &Env) -> R<()> {
-        if let Some((due, to)) = self.exception(n, ctx, env)? {
+        if let Some((due, to)) = self.exception(s, n, ctx, env)? {
             self.host.set_timer(t.id, due)?;
             if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.exception_to = Some(to) }
         }
         Ok(())
     }
-    fn exception(&self, n: &Node, ctx: &Ctx, env: &Env) -> R<Option<(NaiveDateTime, i64)>> {
+    fn exception(&self, s: &State, n: &Node, ctx: &Ctx, env: &Env) -> R<Option<(NaiveDateTime, i64)>> {
         let mut first = None;
         for timer in &n.exceptions {
             let to = timer.to.ok_or_else(|| ExprError::new("Choose a destination for the exception flow"))?;
             self.node(to)?;
-            let due = self.due(ctx, timer, env)?;
+            let due = self.due(s, ctx, timer, env)?;
             if first.is_none_or(|(at, _)| due < at) { first = Some((due, to)) }
         }
         Ok(first)
     }
-    fn due(&self, ctx: &Ctx, t: &Timer, env: &Env) -> R<NaiveDateTime> {
+    fn due(&self, s: &State, ctx: &Ctx, t: &Timer, env: &Env) -> R<NaiveDateTime> {
         if !t.absolute.trim().is_empty() {
             return ctx.run(&t.absolute, env)?.datetime().ok_or_else(|| ExprError::new("A timer needs a date or date and time"))
         }
-        let (mut months, mut secs) = (0f64, 0f64);
+        let (mut months, mut days, mut secs) = (0f64, 0f64, 0f64);
         for (u, x) in &t.amounts {
             let v = self.eval(ctx, x, env)?.num().unwrap_or(0.0);
-            if u == "months" { months += v; continue }
-            secs += v * match u.as_str() {
-                "seconds" => 1.0, "minutes" => 60.0, "hours" => 3600.0,
-                "days" => 86400.0, "weeks" => 604800.0, _ => 0.0,
-            };
+            match u.as_str() {
+                "months" => months += v, "weeks" => days += v * 7.0, "days" => days += v,
+                "hours" => secs += v * 3600.0, "minutes" => secs += v * 60.0,
+                "seconds" => secs += v, _ => (),
+            }
         }
         let now = self.host.now();
-        // Apply whole calendar months together so Jan 31 + 2 months reaches Mar 31.
-        // Keep the 30-day convention for fractions and the existing total delay cap.
-        let whole = chrono::Months::new(months.abs().min(1200.0) as u32);
-        let shifted = if months < 0.0 { now.checked_sub_months(whole) } else { now.checked_add_months(whole) }
-            .ok_or_else(|| ExprError::new("Timer outside the date range"))?;
-        secs += (shifted - now).num_seconds() as f64 + months.fract() * 2_592_000.0;
+        // Never round-trip elapsed waits through an ambiguous local hour.
+        if months.trunc() != 0.0 || days.trunc() != 0.0 {
+            let tz = zone::parse(if s.zone.is_empty() { self.host.zone() } else { &s.zone })?;
+            let local = zone::wall(now, tz)?;
+            let whole = chrono::Months::new(months.abs().min(1200.0) as u32);
+            let shifted = if months < 0.0 { local.checked_sub_months(whole) } else { local.checked_add_months(whole) }
+                .and_then(|d| d.checked_add_signed(Duration::days(days.clamp(-100000.0, 100000.0) as i64)))
+                .ok_or_else(|| ExprError::new("Timer outside the date range"))?;
+            secs += (zone::utc_lenient(shifted, tz)? - now).num_seconds() as f64;
+        }
+        secs += months.fract() * 2_592_000.0 + days.fract() * 86400.0;
         now.checked_add_signed(Duration::seconds(secs.clamp(0.0, 3e9) as i64))
             .ok_or_else(|| ExprError::new("Timer outside the date range"))
     }

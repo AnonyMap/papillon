@@ -63,7 +63,7 @@ async function docsBox(id, can, done) {
 }
 async function missingBox(path, name, add, addLabel) {
   const l = await stay(api('GET', path)), on = new Set(l.filter(x => !x.absent && !x.hidden).map(x => x.uuid));
-  dialog('Missing Precedents', [h('p', { class: 'muted' }, `Objects that ${name} needs but doesn’t include. They must already exist wherever you import it.`), table([add ? '' : ' ', 'Name', 'Type', 'Needed by'], l.map(x => [add && !x.absent && !x.hidden && h('input', { type: 'checkbox', 'aria-label': 'Select ' + x.name, checked: true, onchange: e => e.target.checked ? on.add(x.uuid) : on.delete(x.uuid) }), h('span', { class: 'nm' }, x.kind ? [kindIcon(x.kind), objLink(x)] : h('span', { class: 'down' }, x.name)), x.kind ? label(x.kind) : h('code', { class: 'clip' }, x.uuid), x.neededBy.slice(0, 4).join(', ') + (x.neededBy.length > 4 ? ` and ${x.neededBy.length - 4} more` : '')]), 'Nothing is missing.')], add && on.size ? [['Close', () => {}], [addLabel, async () => { if (!on.size) throw new Error('Choose at least one object'); await add([...on]); toast(`${many(on.size, 'object')} added`); }, 'primary']] : [], 'big');
+  dialog('Missing Precedents', [h('p', { class: 'muted' }, `Objects that ${name} needs but doesn’t include. They must already exist wherever you import it.`), table([h('span', { class: 'sr' }, 'Select'), 'Name', 'Type', 'Needed by'], l.map(x => [add && !x.absent && !x.hidden && h('input', { type: 'checkbox', 'aria-label': 'Select ' + x.name, checked: true, onchange: e => e.target.checked ? on.add(x.uuid) : on.delete(x.uuid) }), h('span', { class: 'nm' }, x.kind ? [kindIcon(x.kind), objLink(x)] : h('span', { class: 'down' }, x.name)), x.kind ? label(x.kind) : h('code', { class: 'clip' }, x.uuid), x.neededBy.slice(0, 4).join(', ') + (x.neededBy.length > 4 ? ` and ${x.neededBy.length - 4} more` : '')]), 'Nothing is missing.')], add && on.size ? [['Close', () => {}], [addLabel, async () => { if (!on.size) throw new Error('Choose at least one object'); await add([...on]); toast(`${many(on.size, 'object')} added`); }, 'primary']] : [], 'big');
 }
 async function securitySummary(id) {
   const [l, all] = await stay(Promise.all([api('GET', `studio/apps/${enc(id)}/security`), objects()])), name = u => all.find(x => x.uuid === u)?.name || u, has = (o, f) => { const g = new Set(); let inh = false, every = false; for (const [k, v] of Object.entries(o.roles)) { if (/^deny|nonmember/i.test(k) || !f.test(k)) continue; inh ||= !!v.inherit; every ||= !!v.all; v.groups.forEach(x => g.add(name(x))); v.users.forEach(x => g.add(x)); } return [every && 'Everyone', ...g, inh && h('span', { class: 'muted' }, 'From its folder')].filter(Boolean).flatMap((x, i) => i ? [', ', x] : [x]); };
@@ -429,6 +429,7 @@ function processActivity(box, app, data, filter) {
   const results = h('div', {}), summary = h('span', { role: 'status' }), picked = new Set();
   const actions = { pause: 'Pause', resume: 'Resume', retry: 'Retry failed steps', cancel: 'Cancel processes' };
   const action = select(Object.entries(actions), 'pause', { 'aria-label': 'Bulk action' });
+  const pending = new Map();
   const apply = btn('Apply', async () => {
     const ids = [...picked], verb = action.value;
     const warning = { cancel: 'Their tasks and synchronous subprocesses will close. This cannot be undone.',
@@ -437,7 +438,12 @@ function processActivity(box, app, data, filter) {
     const prompt = { cancel: 'Cancel', retry: 'Retry failed steps in', pause: 'Pause', resume: 'Resume' };
     if (!await confirmBox(prompt[verb] + ' ' + ids.length + (ids.length === 1 ? ' process?' : ' processes?'),
       warning[verb] + ' Each process is checked separately.', actions[verb])) return;
-    const r = await stay(api('POST', url + '?' + new URLSearchParams(scope), { ids, action: verb }));
+    // Keep the key after a lost reply, even if the rows were reselected in a different order.
+    const selection = JSON.stringify([verb, [...ids].sort((a, b) => a - b)]);
+    if (!pending.has(selection)) pending.set(selection, { ids, action: verb,
+      key: Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('') });
+    const r = await stay(api('POST', url + '?' + new URLSearchParams(scope), pending.get(selection)));
+    pending.delete(selection);
     dialog(actions[verb], [h('p', {}, r.done + ' done, ' + r.refused + ' refused.'),
       listTable(['Process ID', 'Result', 'Details'], r.results.map(x => [x.id, x.ok ? 'Done' : 'Refused', x.message]))], [['Close', () => {}]], 'big');
     if (results.isConnected) await monitor(app, filter);
@@ -490,8 +496,8 @@ function processActivity(box, app, data, filter) {
         const d = await api('GET', url + '?' + new URLSearchParams({ ...scope, ...filter }));
         if (key !== seq) return;
         rows = d.processes; more = d.more; draw();
-      } catch {
-        if (key === seq) fill(results, loadProblem('processes', () => load()));
+      } catch (e) {
+        if (key === seq) fill(results, e.code === 422 ? h('p', { role: 'alert' }, e.message) : loadProblem('processes', () => load()));
       }
     }, delay);
   }

@@ -119,11 +119,13 @@ fn scheduled_starts() {
 }
 
 struct Clock {
+    zone: Cell<&'static str>,
     now: Cell<Time>,
     wake: Cell<Option<(i64, Time)>>,
     escalation: Cell<Option<Time>>,
 }
 impl Host for Clock {
+    fn zone(&self) -> &str { self.zone.get() }
     fn now(&self) -> Time {
         self.now.get()
     }
@@ -192,72 +194,105 @@ fn task_delay_repeat_and_escalation() {
                 .and_hms_opt(rng.pick(24), rng.pick(60), 0)
                 .unwrap();
             let n = 1 + rng.pick(12);
-            let amounts = vec![(unit.into(), n.to_string())];
-            let task = Node {
-                id: 1,
-                kind: "internal.17".into(),
-                assignees: vec![Assignee {
-                    kind: "user".into(),
-                    value: "ana".into(),
-                }],
-                timers: vec![Timer {
-                    amounts: amounts.clone(),
-                    ..Default::default()
-                }],
-                repeat: Some(Repeat {
-                    amounts: amounts.clone(),
-                    end: "count".into(),
-                    value: "3".into(),
-                }),
-                escalations: vec![Escalation {
-                    amounts,
-                    priority: "raise".into(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            };
-            let begin = Node {
-                kind: "core.0".into(),
-                to: vec![Conn {
-                    to: 1,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            };
-            let model = Model {
-                nodes: vec![begin, task],
-                ..Default::default()
-            };
-            let clock = Clock {
-                now: Cell::new(start),
-                wake: Cell::new(None),
-                escalation: Cell::new(None),
-            };
-            let e = Engine {
-                model: &model,
-                host: &clock,
-                pid: 1,
-                initiator: "ana".into(),
-                started: start,
-                name: String::new(),
-            };
-            let (mut state, mut pvs) = (e.start(), Fields::new());
-            e.run(&mut state, &mut pvs);
-            for _ in 0..3 {
-                let (id, due) = clock.wake.take().unwrap();
-                assert_eq!(due, advance(clock.now(), unit, n), "{start} + {n} {unit}");
-                clock.now.set(due);
-                assert!(e.timer(&mut state, &mut pvs, id).unwrap());
-                e.run(&mut state, &mut pvs);
-                assert_eq!(
-                    clock.escalation.take(),
-                    Some(advance(due, unit, n)),
-                    "{due} + {n} {unit}"
-                );
+            let mut times = vec![start];
+            for i in 0..4 {
+                times.push(advance(times[i], unit, n));
             }
-            assert!(clock.wake.get().is_none());
+            check_waits("GMT", unit, n, &times);
         }
     }
+}
+
+#[test]
+fn local_waits_against_zoneinfo() {
+    let output = std::process::Command::new("python3")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/dates.py"))
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let data = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(data.lines().count(), 765);
+    for line in data.lines() {
+        let mut fields = line.split_whitespace();
+        let zone = fields.next().unwrap();
+        let unit = fields.next().unwrap();
+        let n = fields.next().unwrap().parse().unwrap();
+        let times: Vec<_> = fields.map(|s| chrono::DateTime::from_timestamp(s.parse().unwrap(), 0).unwrap().naive_utc()).collect();
+        check_waits(ZONES.iter().find(|z| z.0 == zone).unwrap().0, unit, n, &times);
+    }
+}
+
+fn check_waits(zone: &'static str, unit: &str, n: u32, times: &[Time]) {
+    let start = times[0];
+    let amounts = vec![(unit.into(), n.to_string())];
+    let task = Node {
+        id: 1,
+        kind: "internal.17".into(),
+        assignees: vec![Assignee {
+            kind: "user".into(),
+            value: "ana".into(),
+        }],
+        timers: vec![Timer {
+            amounts: amounts.clone(),
+            ..Default::default()
+        }],
+        repeat: Some(Repeat {
+            amounts: amounts.clone(),
+            end: "count".into(),
+            value: "3".into(),
+        }),
+        escalations: vec![Escalation {
+            amounts,
+            priority: "raise".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let scheduled = matches!(unit, "days" | "weeks");
+    let begin = Node {
+        schedule: scheduled.then(|| Schedule { zone: zone.into(), ..Default::default() }),
+        kind: "core.0".into(),
+        to: vec![Conn {
+            to: 1,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let model = Model {
+        nodes: vec![begin, task],
+        ..Default::default()
+    };
+    let clock = Clock {
+        zone: Cell::new(if scheduled { "GMT" } else { zone }),
+        now: Cell::new(start),
+        wake: Cell::new(None),
+        escalation: Cell::new(None),
+    };
+    let e = Engine {
+        model: &model,
+        host: &clock,
+        pid: 1,
+        initiator: "ana".into(),
+        started: start,
+        name: String::new(),
+    };
+    let state = if scheduled { e.event_entry(0) } else { e.start() };
+    let mut state = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+    let mut pvs = Fields::new();
+    clock.zone.set("GMT"); // Another account may advance this process.
+    e.run(&mut state, &mut pvs);
+    for i in 0..3 {
+        let (id, due) = clock.wake.take().unwrap();
+        assert_eq!(due, times[i + 1], "{zone} {start} + {n} {unit}");
+        clock.now.set(due);
+        assert!(e.timer(&mut state, &mut pvs, id).unwrap());
+        e.run(&mut state, &mut pvs);
+        assert_eq!(
+            clock.escalation.take(),
+            Some(times[i + 2]),
+            "{zone} {due} + {n} {unit}"
+        );
+    }
+    assert!(clock.wake.get().is_none());
 }
 
 #[test]
