@@ -7,9 +7,9 @@ use serde_json::json;
 use std::{io::{Read, Write}, net::{IpAddr, TcpStream, ToSocketAddrs}, sync::atomic::Ordering, time::Duration};
 
 fn target(app: &App, c: &mut Conn, model: &str, name: &str) -> Result<(auth::User, Obj)> {
-    let user = auth::load(c, name)?.context("Choose an active user")?;
+    let user = auth::load(c, name)?.context("Run as: enter an active username")?;
     // Anyone can send mail, so its processes run as an ordinary account: an administrator's rights would reach user and group steps
-    ensure!(!user.designer(), "Choose an account with the User role. Anyone who can email the mailbox starts processes as it");
+    ensure!(!user.designer(), "Run as: choose an account with the User role. Anyone who can email the mailbox starts processes as it");
     let reg = app.store.fresh(c)?;
     let o = reg.get(model).filter(|o| o.kind == "processModel").context("Choose a process model")?;
     ensure!(auth::level(&reg, &user, &o) >= auth::Level::Viewer, "The user needs access to the process model");

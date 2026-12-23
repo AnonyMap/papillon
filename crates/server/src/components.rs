@@ -68,7 +68,7 @@ fn child<'a>(node: roxmltree::Node<'a, '_>, tag: &str) -> Result<&'a str> {
 
 pub fn install(c: &mut Conn, bytes: &[u8], by: &str) -> Result<Vec<String>> {
     ensure!(bytes.len() <= 8 << 20, "Component ZIP exceeds 8 MiB");
-    let parts = office::unpack(bytes)?;
+    let parts = office::unpack_zip(bytes, "Upload a valid component ZIP file")?;
     let manifest = office::xml(parts.get("appian-component-plugin.xml").context("Missing appian-component-plugin.xml")?)?;
     let root = manifest.root_element();
     ensure!(root.has_tag_name("appian-component-plugin"), "Invalid component manifest");

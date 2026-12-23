@@ -4,6 +4,13 @@ use anyhow::Result;
 use serde_json::{json, Value as J};
 use std::collections::BTreeSet;
 
+pub fn outbox_failures(c: &mut crate::db::Conn) -> Result<i64> {
+    Ok(c.query_one("select count(*) from pp_outbox o where status='failed' or (error is not null and at > now()-interval '7 days') or
+          (status='queued' and exists(select from pp_job j where j.kind in ('email','email-full') and j.payload->>'id'=o.id::text and j.error is not null))", &[])?.get(0))
+}
+
+pub const URL_SETUP: &str = "Task emails omit links. Set server.url in PAPILLON_HOME/conf/custom.properties or set PAPILLON_SERVER_URL, then restart Papillon.";
+
 pub fn report(h: &PHost) -> Result<J> {
     let mut findings = Vec::new();
     let mut add = |severity: &str, check: &str, count: i64, id: &str, page: &str, advice: &str| {
@@ -15,6 +22,9 @@ pub fn report(h: &PHost) -> Result<J> {
         };
         findings.push(json!({"severity":severity,"check":check,"count":count,"object":name,"uuid":id,"href":href,"advice":advice}));
     };
+    if h.app.cfg.get("server.url").trim().is_empty() {
+        add("warning","Missing server.url",1,"","outbox",URL_SETUP);
+    }
     let guidance = design::health(h,None,None)?;
     for f in guidance["findings"].as_array().into_iter().flatten() {
         let text = |key: &str| f[key].as_str().unwrap_or_default();
@@ -83,13 +93,11 @@ pub fn report(h: &PHost) -> Result<J> {
     add("warning","Server errors",h.app.log.errors.load(std::sync::atomic::Ordering::Relaxed) as i64,"","logs",
         "Review server.log for recurring errors on this node since startup.");
     let jobs = c.query_one("select count(*) filter(where run_at='infinity'),
-        count(*) filter(where not held and run_at < now()-interval '1 minute'),
-        (select count(*) from pp_outbox o where status='failed' or (error is not null and at > now()-interval '7 days') or
-          (status='queued' and exists(select from pp_job j where j.kind in ('email','email-full') and j.payload->>'id'=o.id::text and j.error is not null)))
+        count(*) filter(where not held and run_at < now()-interval '1 minute')
         from pp_job_queue",&[])?;
     add("critical","Failed jobs",jobs.get(0),"","jobs","Inspect the job error and correct its cause before retrying.");
     add("warning","Late jobs",jobs.get(1),"","jobs","Check engine availability and queue throughput.");
-    add("critical","Outbox failures",jobs.get(2),"","outbox","Check SMTP settings and email jobs before retrying delivery.");
+    add("critical","Outbox failures",outbox_failures(&mut c)?,"","outbox","Check SMTP settings and email jobs before retrying delivery.");
     let nodes = admin::nodes(&mut c,h.app)?;
     for n in nodes.iter().filter(|n| n["up"] == false) {
         add("critical","Node unavailable",1,"","overview",&format!("Check the service and database connection on {}.",n["name"].as_str().unwrap_or_default()));

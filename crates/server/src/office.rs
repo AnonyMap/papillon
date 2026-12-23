@@ -28,7 +28,11 @@ pub fn ole_stream(bytes: &[u8], name: &str) -> bool {
 }
 
 pub fn unpack(bytes: &[u8]) -> Result<Parts> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("Invalid Office document")?;
+    unpack_zip(bytes, "Invalid Office document")
+}
+
+pub fn unpack_zip(bytes: &[u8], invalid: &'static str) -> Result<Parts> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context(invalid)?;
     ensure!(zip.len() <= 2048, "Too many files in this document");
     let mut parts = Parts::new();
     let mut remaining = 32 << 20;

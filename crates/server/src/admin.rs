@@ -150,9 +150,11 @@ pub fn load_calendar(c: &mut impl postgres::GenericClient, key: &str) -> Result<
     cal.validate()?;
     Ok(cal)
 }
+const SMTP_SETUP: &str = "Set smtp.host in PAPILLON_HOME/conf/custom.properties or set PAPILLON_SMTP_HOST, then restart Papillon.";
+
 // Older API callers expect a bare array. The console asks for one extra row
 // so it can offer another page without counting (or fetching) every match.
-fn history(c: &mut crate::db::Conn, r: &Req, list: &str) -> Result<Resp> {
+fn history(app: &App, c: &mut crate::db::Conn, r: &Req, list: &str) -> Result<Resp> {
     let paged = r.q("page").as_deref() == Some("1");
     let limit: i64 = if paged { 51 } else if matches!(list, "logins" | "deployments" | "outbox") { 100 } else { 200 };
     let q = r.q("q").unwrap_or_default();
@@ -217,12 +219,17 @@ fn history(c: &mut crate::db::Conn, r: &Req, list: &str) -> Result<Resp> {
                         "error": x.get::<_, Option<String>>(3), "runAt": x.get::<_, Option<Time>>(4)
                     })).collect()
             }
-            "outbox" => c.query("select id,recipients,subject,body,status,at,error from pp_outbox
+            "outbox" => c.query("select o.id,recipients,subject,body,status,at,o.error,j.error,nullif(j.run_at,'infinity')
+                from pp_outbox o left join (
+                    select distinct on (payload->>'id') payload->>'id' as mail,error,run_at from pp_job
+                    where kind in ('email','email-full') and error is not null order by payload->>'id',id desc
+                ) j on o.status='queued' and j.mail=o.id::text
                 where ($1::bigint is null or id<$1) and ($2='' or status=$2)
-                and ($3='' or strpos(lower(concat_ws(' ',recipients,subject,body,error)),lower($3))>0)
+                and ($3='' or strpos(lower(concat_ws(' ',recipients,subject,body,o.error,j.error)),lower($3))>0)
                 order by id desc limit $4", args)?.iter().map(|x| json!({
                     "id": x.get::<_, i64>(0), "to": x.get::<_, String>(1), "subject": x.get::<_, String>(2), "body": x.get::<_, String>(3),
-                    "status": x.get::<_, String>(4), "at": x.get::<_, Time>(5), "error": x.get::<_, Option<String>>(6)
+                    "status": x.get::<_, String>(4), "at": x.get::<_, Time>(5), "error": x.get::<_, Option<String>>(6),
+                    "jobError": x.get::<_, Option<String>>(7), "retryAt": x.get::<_, Option<Time>>(8)
                 })).collect(),
             "audit" => c.query("select a.id,a.at,a.username,a.action,a.target,a.detail,o.name from pp_audit a
                 left join pp_object o on o.uuid=a.target and not o.deleted
@@ -243,7 +250,9 @@ fn history(c: &mut crate::db::Conn, r: &Req, list: &str) -> Result<Resp> {
         Some(if list == "deployments" { format!("{}|{}", last["at"].as_str().unwrap(), last["id"].as_str().unwrap()) }
             else { last["id"].to_string() })
     } else { None };
-    Ok(Resp::json(json!({ "rows": rows, "next": next })))
+    let mut page = json!({ "rows": rows, "next": next });
+    if list == "outbox" && app.cfg.get("smtp.host").is_empty() { page["setup"] = json!(SMTP_SETUP) }
+    Ok(Resp::json(page))
 }
 
 pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp> {
@@ -322,6 +331,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 "nodes": nodes, "users": n(&mut c, "select count(*) from pp_user where active")?, "objects": n(&mut c, "select count(*) from pp_object where not deleted")?,
                 "active": n(&mut c, "select count(*) from pp_process where status='active'")?, "paused": n(&mut c, "select count(*) from pp_process where status='paused'")?,
                 "late": n(&mut c, "select count(*) from pp_job_queue where not held and run_at < now() - interval '1 minute'")?, "failedJobs": n(&mut c, "select count(*) from pp_job where run_at='infinity'")?,
+                "urlWarning": app.cfg.get("server.url").trim().is_empty().then_some(crate::health::URL_SETUP),
+                "mailFailures": crate::health::outbox_failures(&mut c)?,
                 "held": n(&mut c, "select count(*) from pp_outbox where status='held'")?, "dbBytes": n(&mut c, "select pg_database_size(current_database())")?,
                 "postgres": c.query_one("show server_version", &[])?.get::<_, String>(0), "version": env!("CARGO_PKG_VERSION"), "smtp": !app.cfg.get("smtp.host").is_empty(),
             }))
@@ -346,7 +357,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             note("two-step-reset", n);
             ok()
         }
-        ("GET", [list @ ("logins" | "processes" | "jobs" | "deployments" | "outbox" | "audit")]) => history(&mut c, r, list),
+        ("GET", [list @ ("logins" | "processes" | "jobs" | "deployments" | "outbox" | "audit")]) => history(app, &mut c, r, list),
         ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,last_sign_in, exists(select 1 from pp_user_locks(u.username,$1,$2)), supervisor, department, zone, expires_on::text from pp_user u order by lower(username)", &[&auth::policy().lockout_minutes, &auth::policy().max_failures])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7), "locked": x.get::<_, bool>(8), "supervisor": x.get::<_, Option<String>>(9), "department": x.get::<_, String>(10), "zone": x.get::<_, String>(11), "expires": x.get::<_,Option<String>>(12) })).collect::<Vec<_>>())),
         ("POST", ["users"]) => {
             let j = r.json()?;
@@ -551,7 +562,10 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["keys"]) => js(json!(c.query("select id,name,username,created_at,last_used,expires from pp_api_key order by created_at desc", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "name": x.get::<_, String>(1), "username": x.get::<_, String>(2), "createdAt": x.get::<_, Time>(3), "lastUsed": x.get::<_, Option<Time>>(4), "expires": x.get::<_, Option<Time>>(5) })).collect::<Vec<_>>())),
         ("POST", ["keys"]) => { let j = r.json()?; let days = serde_json::from_value(j["days"].clone()).context("Enter a whole number of days")?; let k = add_key(&mut c, j["name"].as_str().unwrap_or(""), j["username"].as_str().unwrap_or(""), days, &u.username)?; note("api-key-create", j["name"].as_str().unwrap_or("")); js(json!({ "key": k })) }
         ("DELETE", ["keys", id]) => { revoke_key(&mut c,id,&u.username)?; note("api-key-delete", id); ok() }
-        ("GET", ["processes", id]) => js(proc::details(&crate::host::PHost::new(app,c,u.clone())?, id.parse()?)?),
+        ("GET", ["processes", id]) => {
+            let Ok(id) = id.parse() else { return deny(404, "Use a numeric process ID") };
+            js(proc::details(&crate::host::PHost::new(app,c,u.clone())?, id)?)
+        }
         ("POST", ["processes", id, act]) => { drop(c); let id: i64 = id.parse()?; tx(app, u, |h| match *act { "pause" | "resume" => proc::control(h,id,act), "upgrade" => proc::upgrade(h, id, r.q("version").map(|v| v.parse()).transpose()?), "retry" => proc::retry(h, id), "cancel" => proc::cancel(h, id), _ => deny(404, "Not found") })?; note(&format!("process-{act}"), &id.to_string()); ok() }
         ("POST", ["jobs", "retry"]) => {
             let mut t = c.transaction()?;
@@ -562,7 +576,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             t.commit()?;
             js(json!({ "retried": n })) }
         ("POST", ["outbox", "send"]) => {
-            if app.cfg.get("smtp.host").is_empty() { return deny(409, "Set a mail server (smtp.host) first") }
+            if app.cfg.get("smtp.host").is_empty() { return deny(409, SMTP_SETUP) }
             let id = r.json()?["id"].as_i64();
             let mut t = c.transaction()?;
             let n = t.execute("with m as (update pp_outbox set status='queued' where status='held' and ($1::bigint is null or id=$1) returning id)
@@ -669,6 +683,17 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 let j = r.json()?;
                 let value = j["value"].as_str().context("Enter a value")?;
                 config::validate_default(key, value)?;
+                if *key == "process.alerts" && !value.trim().starts_with('=') {
+                    let names: Vec<_> = value.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+                    let missing = t.query_opt("select recipient from unnest($1::text[]) as names(recipient)
+                        where not exists (select from pp_object where kind='group' and not deleted
+                            and (uuid=recipient or 'group:'||uuid=recipient))
+                        and (starts_with(recipient,'group:') or not exists (select from pp_user where lower(username)=lower(recipient)
+                            and active and (expires_on is null or expires_on>(now() at time zone 'UTC')::date))) limit 1", &[&names])?;
+                    if let Some(row) = missing {
+                        bail!("Unknown process alert recipient '{}'. Use an active username or group:UUID", row.get::<_, String>(0))
+                    }
+                }
                 t.execute("insert into pp_setting values ($1,$2) on conflict (key) do update set value=excluded.value", &[&storage,&json!(value)])?;
                 ("setting.change", value.chars().take(200).collect::<String>())
             } else {

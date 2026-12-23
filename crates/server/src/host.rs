@@ -945,15 +945,13 @@ impl<'a> PHost<'a> {
             union select m.is_group,m.member from pp_members m join assignees a on a.is_group and a.id=m.grp)
             select email from pp_user u where active and task_email and trim(email)<>'' and exists
             (select 1 from assignees a where not a.is_group and lower(a.id)=lower(u.username))", &[&task]).map_err(records::db)?;
-        let base = self.app.cfg.get("server.url").trim_end_matches('/');
-        let body = format!("You have a new task.\n\n{base}/suite/tasks/{task}");
+        let body = task_body(self.app.cfg.get("server.url"), task, "You have a new task.");
         for person in people { self.queue_mail(person.get(0), "", "", &format!("New task: {name}"), &body, false)?; }
         Ok(())
     }
-    /// Emails people about a task, with a link to it. Nobody with an address is not an error: there's no one to tell.
+    /// Emails people about a task, with a link when a public address is set. Nobody with an address is not an error: there's no one to tell.
     fn task_mail(&self, task: i64, to: &[Value], subject: &str, text: &str) -> R<()> {
-        let base = self.app.cfg.get("server.url").trim_end_matches('/').to_string();
-        let body = format!("{text}\n\n{base}/suite/tasks/{task}");
+        let body = task_body(self.app.cfg.get("server.url"), task, text);
         match self.email(&Value::list(to.to_vec()), &Value::text(subject), &Value::text(body), false, &Fields::new()) { Err(e) if e.to_string().contains("no recipients") => Ok(()), r => r }
     }
     fn email_of(&self, u: &str) -> Option<String> { self.c.borrow_mut().query_opt("select email from pp_user where lower(username)=lower($1) and active and email <> ''", &[&u]).ok()?.map(|r| r.get(0)) }
@@ -1357,6 +1355,17 @@ impl<'a> PHost<'a> {
         Ok(())
     }
 }
+fn task_body(base: &str, task: i64, text: &str) -> String {
+    let base = base.trim().trim_end_matches('/');
+    if base.is_empty() { text.into() } else { format!("{text}\n\n{base}/suite/tasks/{task}") }
+}
+
+#[test]
+fn task_mail_needs_a_public_address_for_links() {
+    assert_eq!(task_body("", 4, "Overdue"), "Overdue");
+    assert_eq!(task_body("https://apps.example.test/", 4, "Assigned"), "Assigned\n\nhttps://apps.example.test/suite/tasks/4");
+}
+
 impl Drop for PHost<'_> { fn drop(&mut self) { if self.tx.get() && Rc::strong_count(&self.c) == 1 { let _ = self.c.borrow_mut().batch_execute("rollback"); } } }
 
 /// Smart service functions Papillon refuses in expressions; their process steps work.

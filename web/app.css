@@ -543,7 +543,19 @@ button[aria-disabled=true] { opacity: .65; cursor: progress; }
 .list-table > .row input { flex: 1 1 12rem; max-width: 26rem; }
 :is(.list-table, .guidance) :is(td, .nm, a), .side-layout .head h1 { white-space: normal; overflow-wrap: anywhere; }
 .list-table td { max-width: 34rem; }
+@media (min-width: 541px) and (max-width: 700px) {
+  .admin-console .list-table :is(th, td) { padding-inline: 7px; }
+}
 @media (max-width: 540px) {
+  .admin-console .notice { overflow-wrap: anywhere; }
+  .admin-console .list-table :is(table, tbody, tr, td) { display: block; }
+  .admin-console .list-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .admin-console .list-table tr { padding-block: 8px; }
+  .admin-console .list-table tr + tr { border-top: 6px solid var(--soft); }
+  .admin-console .list-table td { border: 0; padding-block: 4px; max-width: none; }
+  .admin-console .list-table td:empty { display: none; }
+  .admin-console .list-table td[data-heading]::before { content: attr(data-heading); display: block; color: var(--muted); font-size: .86rem; font-weight: 600; }
+  .admin-console .list-table :is(button, input, select) { min-width: 0; max-width: 100%; }
   .inbox > form.row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .inbox > form.row :is(input[type=search], select) { min-width: 0; max-width: 100%; }
   .inbox > form.row :is(input[type=search], select[aria-label="Sort tasks"]) { grid-column: 1 / -1; }
