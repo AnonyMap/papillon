@@ -1235,7 +1235,9 @@ fn rows(c: &mut impl GenericClient, t: &Table, cols: &[String], tail: &str, args
 const CURRENT: usize = 100_000;
 const LIVE_BATCH: usize = 256;
 const LIVE_BYTES: usize = 16 << 20;
+/// Row rules may take this long, and stop the query after it. Ordinary fields get less, then use the values last saved.
 const LIVE_SECONDS: u64 = 15;
+const LIVE_PATIENCE: u64 = 10;
 // SQL predicates, sorts and aggregations need values before paging. Reserve
 // one parameter per record type as SQL is built, including inside row rules.
 // Projection alone stays cheap: refresh just the page after reading it.
@@ -1348,7 +1350,15 @@ impl Q<'_> {
             }
             let key = if l.security() { "md5(t0::text)".into() } else { format!("t0.{}::text", ident(&t.key()?.column)) };
             let sql = format!("select {key}, {} {tail}", columns.join(", "));
-            self.args[l.index] = Some(l.calculate(c, &sql, &q.args, reader, budget)?);
+            if l.security() { self.args[l.index] = l.calculate(c, &sql, &q.args, reader, budget)?; continue }
+            // Too much for the time or memory allowed: the saved values, as above the ceiling
+            let mut own = LiveBudget { start: std::time::Instant::now(), remaining: budget.remaining, seconds: LIVE_PATIENCE, spent: false };
+            match l.calculate(c, &sql, &q.args, reader, &mut own) {
+                Err(_) if own.spent => {}
+                done => { self.args[l.index] = done?; budget.remaining = own.remaining; }
+            }
+            // The time an ordinary field took doesn't count against a rule
+            budget.start += own.start.elapsed();
         }
         Ok(())
     }
@@ -1358,19 +1368,23 @@ impl Q<'_> {
 struct LiveBudget {
     start: std::time::Instant,
     remaining: usize,
+    seconds: u64,
+    /// Set when the budget, and not the data, stopped the work
+    spent: bool,
 }
 impl LiveBudget {
-    fn new() -> Self { Self { start: std::time::Instant::now(), remaining: LIVE_BYTES } }
+    fn new() -> Self { Self { start: std::time::Instant::now(), remaining: LIVE_BYTES, seconds: LIVE_SECONDS, spent: false } }
+    fn stop(&mut self, why: String) -> R<()> { self.spent = true; err(why) }
     fn charge(&mut self, bytes: usize) -> R<()> {
-        self.remaining = self.remaining.checked_sub(bytes)
-            .ok_or_else(|| ExprError::new("Current fields exceed 16 MiB. Filter the records first"))?;
+        match self.remaining.checked_sub(bytes) {
+            Some(left) => self.remaining = left,
+            None => return self.stop("Current fields exceed 16 MiB. Filter the records first".into()),
+        }
         self.check()
     }
-    fn check(&self) -> R<()> {
-        if self.start.elapsed().as_secs() >= LIVE_SECONDS {
-            return err(format!("Calculating current fields took longer than {LIVE_SECONDS} seconds. Filter the records first"))
-        }
-        Ok(())
+    fn check(&mut self) -> R<()> {
+        if self.start.elapsed().as_secs() < self.seconds { return Ok(()) }
+        self.stop(format!("Calculating current fields took longer than {} seconds. Filter the records first", self.seconds))
     }
 }
 
@@ -1378,7 +1392,7 @@ impl Live {
     fn security(&self) -> bool { !self.required.is_empty() }
 
     fn calculate(&self, c: &mut impl GenericClient, sql: &str, args: &[Option<String>],
-        reader: &dyn papillon_expr::Host, budget: &mut LiveBudget) -> R<String> {
+        reader: &dyn papillon_expr::Host, budget: &mut LiveBudget) -> R<Option<String>> {
         let t = &self.table;
         let ctx = papillon_expr::Ctx::new(reader);
         budget.charge(2)?; // opening and closing braces
@@ -1398,7 +1412,7 @@ impl Live {
         let mut flush = |keys: &mut Vec<String>, rows: &mut Vec<Fields>| -> R<()> {
             budget.check()?;
             let old = t.refresh(&ctx, rows)?;
-            if ctx.spent() { return err(format!("The calculated fields on {} take too much work. Filter the records first", t.name)) }
+            if ctx.spent() { return budget.stop(format!("The calculated fields on {} take too much work. Filter the records first", t.name)) }
             for (n,(key,r)) in keys.drain(..).zip(rows.drain(..)).enumerate() {
                 if !old.is_empty() && self.required.iter().any(|f| old.contains(&(n, f.clone()))) { continue }
                 let before = data.len();
@@ -1458,7 +1472,7 @@ impl Live {
         }
         flush(&mut keys, &mut rows)?;
         data.push('}');
-        Ok(data)
+        Ok(Some(data))
     }
 }
 
@@ -2132,7 +2146,7 @@ mod tests {
         assert!(budget.charge(1).unwrap_err().to_string().contains("16 MiB"));
         let mut budget = LiveBudget::new();
         budget.start -= std::time::Duration::from_secs(LIVE_SECONDS);
-        assert!(budget.check().unwrap_err().to_string().contains("seconds"));
+        assert!(budget.check().unwrap_err().to_string().contains("seconds") && budget.spent);
     }
 
     #[test]

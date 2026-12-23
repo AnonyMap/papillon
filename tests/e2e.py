@@ -8600,19 +8600,22 @@ def exercise_limits(adm, dee, sql, year, ids):
 
     section("Current values at the calculation limit")
     assert sql(f"""insert into appdata.rtc_item(id,box,delta,cf_stamp,cf_risky)
-        select g,9,g,0,{year} from generate_series(4,100000) g""")
+        select g,9,g,0,{year} from generate_series(4,40000) g""")
     stamp = "'recordType!RTC Item.fields.stamp'"
     key = "'recordType!RTC Item.fields.id'"
     page = f"pagingInfo:a!pagingInfo(1,2,a!sortInfo({stamp},false))"
     start = time.monotonic()
-    eq("filter and sort use the current stamp",ids(adm,"Item",f'filters:a!queryFilter({stamp},">",{year+99997}),'+page),[100000,99999])
+    eq("filter and sort use the current stamp",ids(adm,"Item",f'filters:a!queryFilter({stamp},">",{year+39997}),'+page),[40000,39999])
     total = f"""a!queryRecordType(recordType:'recordType!RTC Item',fields:a!aggregationFields(
         measures:a!measure(function:"SUM",field:{stamp},alias:"s")),pagingInfo:a!pagingInfo(1,1)).data.s"""
     eq("total uses all current stamps",adm("POST","/suite/api/studio/test",dict(expression=total))[1].get("value"),
-       [100000*year + 100000*100001//2])
+       [40000*year + 40000*40001//2])
+    # Rules have a longer time budget than ordinary fields, so only they are tried with as many as are allowed
+    assert sql(f"""insert into appdata.rtc_item(id,box,delta,cf_stamp,cf_risky)
+        select g,9,g,0,{year} from generate_series(40001,100000) g""")
     eq("failed row stays hidden at the limit",ids(dee,"Item",f"pagingInfo:a!pagingInfo(1,4,a!sortInfo({key},true))"),[1,2,4,5])
     eq("row rule and live sort together",ids(dee,"Item",page),[100000,99999])
-    print(f"  100,000 records, four queries in {time.monotonic()-start:.2f}s")
+    print(f"  up to 100,000 records, four queries in {time.monotonic()-start:.2f}s")
     assert sql(f"insert into appdata.rtc_item(id,box,delta,cf_stamp,cf_risky) values(100001,9,100001,0,{year})")
     terms = f'{{a!queryFilter({stamp},">",{year}),a!queryFilter({key},">=",100000)}}'
     for who in [adm,dee]:

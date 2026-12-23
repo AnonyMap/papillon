@@ -29,7 +29,8 @@ mod native {
             // Replace the checkout ping on nodes exposing routines. SET can
             // survive commit even when followed by SET LOCAL. Wait until the
             // transaction is over. A failed reset discards the connection.
-            if self.routines { c.batch_execute("discard all") } else { self.pg.is_valid(c) }
+            // This is DISCARD ALL without dropping prepared statements: the client keeps some to look up custom types.
+            if self.routines { c.batch_execute("close all; set session authorization default; reset all; unlisten *; select pg_advisory_unlock_all(); discard temp; discard sequences") } else { self.pg.is_valid(c) }
         }
     }
     pub fn pool(c: &Config) -> Result<Pool> {
