@@ -928,7 +928,6 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
     let accounts = account_cleanup(c,cfg);
     crate::deploy::close_interrupted(c)?;
     let audit = prune_audit(c,cfg.int("audit.retention-days") as i32);
-    c.batch_execute("delete from pp_session where expires < now(); delete from pp_auth_state where expires < now(); delete from pp_ui where expires < now(); delete from pp_ui_done where expires < now(); delete from pp_bulk where expires < now(); delete from pp_login where at < now() - interval '90 days'; delete from pp_api_key where expires < now() - interval '90 days';")?;
     // Copies of attached files don't outlive mail that was never sent
     c.execute("with old as (delete from pp_mail_attachment a using pp_outbox o where o.id=a.mail and o.at < now()-interval '30 days' returning a.mail)
         update pp_outbox set status='failed', error='Not sent within 30 days, so its attachments were removed' where status in ('queued','held') and id in (select mail from old)", &[])?;
@@ -937,8 +936,12 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
     let processes = cfg.int("cleanup.process-days") as i32;
     c.batch_execute("delete from pp_webapi_caller where resets < now();
         delete from pp_alert_window where sent < now()-interval '15 minutes'")?;
+    clean_expired(c)?;
     clean_archives(c, cfg.int("cleanup.archive-days") as i32)?;
-    clean_processes(c, processes)?;
+    let processes = clean_processes(c, processes);
+    let start = std::time::Instant::now();
+    while clean_steps(c)? && start.elapsed().as_secs() < 10 {}
+    processes?;
     c.execute("delete from pp_document d where d.portal_screen is not null and not exists(select 1 from pp_ui where id=d.portal_screen) and not exists(select 1 from pp_process where portal_screen=d.portal_screen)", &[])?;
     let versions = cfg.int("cleanup.version-days") as i32;
     if versions > 0 {
@@ -954,6 +957,57 @@ pub fn cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
     }
     accounts?; audit?;
     Ok(())
+}
+
+// Each statement commits independently. Take turns so a backlog of expired
+// screens cannot starve sessions. A busy row can wait for the next pass.
+fn clean_expired(c: &mut Conn) -> Result<()> {
+    let start = std::time::Instant::now();
+    let mut jobs = Vec::new();
+    for (table, column, age) in [
+        ("pp_session","expires",0), ("pp_auth_state","expires",0),
+        ("pp_ui","expires",0), ("pp_ui_done","expires",0),
+        ("pp_login","at",90), ("pp_api_key","expires",90),
+    ] {
+        // ctid is valid only within this statement. ANY uses a TID scan even
+        // when the planner thinks most of the table is due.
+        jobs.push(format!("delete from {table} where ctid=any(array(
+            select ctid from {table} where {column}<now()-interval '{age} days'
+            order by {column} limit 1000 for update skip locked))"));
+    }
+    // Keep each key and its answers atomic. The stored request lists the
+    // selected processes in slot 2, one answer per ID, at most 1000.
+    jobs.push("with due as (
+        select id,request from pp_bulk where expires<now() order by expires limit 100 for update skip locked
+    ), sized as (
+        select id,sum(coalesce(jsonb_array_length(request->2),1000)) over (rows unbounded preceding) as items from due
+    ) delete from pp_bulk where id in (select id from sized where items<=1000)".into());
+    while !jobs.is_empty() {
+        let mut more = Vec::new();
+        for sql in jobs {
+            if c.execute(&sql, &[])? > 0 { more.push(sql); }
+        }
+        jobs = more;
+        if start.elapsed().as_secs() >= 10 { break }
+    }
+    Ok(())
+}
+
+fn clean_steps(c: &mut Conn) -> Result<bool> {
+    let mut t = c.transaction()?;
+    let ids: Vec<i64> = t.query("select process from pp_step_cleanup order by process
+        limit 1000 for update skip locked", &[])?.iter().map(|r| r.get(0)).collect();
+    if ids.is_empty() { return Ok(false) }
+    // Drive the lookup from the queue, even when just one process has a long history.
+    t.execute("delete from pp_process_steps where ctid=any(array(
+        select s.ctid from unnest($1::bigint[]) p cross join lateral (
+            select ctid from pp_process_steps where process=p order by seq limit 1000
+        ) s limit 1000))", &[&ids])?;
+    // NOT EXISTS can hash the entire history once per batch for a long run.
+    t.execute("delete from pp_step_cleanup q where process=any($1)
+        and (select seq from pp_process_steps s where s.process=q.process order by seq limit 1) is null", &[&ids])?;
+    t.commit()?;
+    Ok(true)
 }
 
 fn clean_archives(c: &mut Conn, days: i32) -> Result<()> {
@@ -1034,19 +1088,22 @@ fn account_cleanup(c: &mut Conn, cfg: &crate::config::Config) -> Result<()> {
 
 fn prune_audit(c: &mut Conn, days: i32) -> Result<()> {
     if days == 0 { return Ok(()) }
-    // Checking the chain holds the audit lock, so do it about once a day, on one node: only when a row is a day past the limit
+    // Verify on one node when a row is at least a day past the limit.
     if !c.query_one("select exists(select from pp_audit where at < now()-make_interval(days=>$1+1))", &[&days])?.get::<_,bool>(0) { return Ok(()) }
     let mut t = c.transaction()?;
     if !t.query_one("select pg_try_advisory_xact_lock(7470617564)", &[])?.get::<_,bool>(0) { return Ok(()) }
-    t.query_one("select pos from pp_audit_head for update", &[])?;
-    // Timestamps can be out of order. Never delete across a newer row.
-    let end = t.query_opt("select chain_pos,digest from pp_audit where chain_pos <
-        coalesce((select min(chain_pos) from pp_audit where at>=now()-make_interval(days=>$1)),9223372036854775807)
+    // Lock just the prefix we might remove. Timestamps can be out of order.
+    // Other nodes can still append during verification of the snapshot.
+    let end = t.query_opt("with prefix as (
+        select chain_pos,digest,at from pp_audit order by chain_pos limit 1000 for update
+    ) select chain_pos,digest from prefix where chain_pos <
+        coalesce((select min(chain_pos) from prefix where at>=now()-make_interval(days=>$1)),9223372036854775807)
         order by chain_pos desc limit 1", &[&days])?;
     if let Some(r) = end {
         if let Some(id) = t.query_one("select pp_broken_link()", &[])?.get::<_,Option<i64>>(0) {
             anyhow::bail!("Audit chain broken at row {id}, refusing retention cleanup")
         }
+        t.query_one("select pos from pp_audit_head for update", &[])?;
         let count = t.execute("delete from pp_audit where chain_pos<=$1", &[&r.get::<_,i64>(0)])?;
         t.execute("update pp_audit_head set base=$1", &[&r.get::<_,String>(1)])?;
         crate::store::audit(&mut t,"system","audit-retention","",&format!("{count} rows removed"))?;

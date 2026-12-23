@@ -138,9 +138,20 @@ fn with_lock(c: &mut Conn, key: i32, log: &crate::log::Log, f: impl FnOnce(&mut 
 // Statistics for lower(id) let the planner start with recent tasks for busy assignees.
 const INDEXES: &[(&str, &str, &str)] = &[
     ("pp_monitor_order", "pp_process", "((status='paused') desc, started_at desc)"),
-    ("pp_task_open_date", "pp_task", "(created_at desc) where status in ('assigned','accepted')"),
+    ("pp_quick_tasks", "pp_process", "(id) where status='active' and held_by='{}' and state ? 'quick'"),
+    ("pp_task_open_newest", "pp_task", "(created_at desc,id desc) where status in ('assigned','accepted')"),
     ("pp_task_open_deadline", "pp_task", "(deadline,created_at desc,id desc) where status in ('assigned','accepted')"),
     ("pp_task_open_priority", "pp_task", "(priority,created_at desc,id desc) where status in ('assigned','accepted')"),
+    // A whole batch can share a deadline. The worker only needs the first unlocked job.
+    ("pp_job_due", "pp_job", "(run_at,id)"),
+    ("pp_job_process", "pp_job", "((payload->>'process')) where kind in ('timer','delay','escalation','message')"),
+    ("pp_task_handoffs", "pp_audit", "(target,at,id) where action in ('task-accept','task-reassign','task-return')"),
+    ("pp_session_expires", "pp_session", "(expires)"),
+    ("pp_ui_expires", "pp_ui", "(expires)"),
+    ("pp_ui_done_expires", "pp_ui_done", "(expires)"),
+    ("pp_bulk_expires", "pp_bulk", "(expires)"),
+    ("pp_auth_state_expires", "pp_auth_state", "(expires)"),
+    ("pp_api_key_expires", "pp_api_key", "(expires)"),
     ("pp_assignee_user", "pp_task_assignee", "(lower(id),task)"),
     ("pp_assignee_group", "pp_task_assignee", "(id,task) where kind='group'"),
 ];

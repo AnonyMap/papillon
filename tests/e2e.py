@@ -865,9 +865,11 @@ def exercise_excel_formats(client):
 def exercise_online_indexes(a, b, sql, sql_one):
     section("Concurrent process and task indexes")
     # Both nodes are stopped. Leave the schema fingerprint in place.
-    indexes = ("pp_monitor_order","pp_task_open_date","pp_task_open_priority","pp_task_open_deadline","pp_assignee_user","pp_assignee_group")
+    indexes = ("pp_monitor_order","pp_task_open_newest","pp_task_open_priority","pp_task_open_deadline","pp_assignee_user","pp_assignee_group",
+               "pp_quick_tasks","pp_job_due","pp_job_process","pp_task_handoffs",
+               "pp_session_expires","pp_auth_state_expires","pp_api_key_expires","pp_bulk_expires","pp_ui_expires","pp_ui_done_expires")
     assert sql("drop index pp_monitor_order,pp_assignee_user,pp_assignee_group")
-    oid = sql_one("select 'pp_task_open_date'::regclass::oid")
+    oid = sql_one("select 'pp_task_open_newest'::regclass::oid")
     with ThreadPoolExecutor(2) as workers:
         # Keep a writer active so the build pauses before its first scan.
         workers.submit(sql, "begin; lock pp_process in row exclusive mode; select pg_sleep(45) /* index test writer */; rollback")
@@ -889,8 +891,8 @@ def exercise_online_indexes(a, b, sql, sql_one):
         finally:
             sql_one(f"select pg_cancel_backend({writer})")
     eq("two nodes recover together",race(a,b,lambda n: n.cli("start").returncode),[0,0])
-    eq("valid index retained",sql_one("select 'pp_task_open_date'::regclass::oid"),oid)
-    eq("all six indexes valid",sql_one(f"select count(*) from pg_index where indisvalid and indexrelid::regclass::text in {indexes}"),"6")
+    eq("valid index retained",sql_one("select 'pp_task_open_newest'::regclass::oid"),oid)
+    eq("all online indexes valid",sql_one(f"select count(*) from pg_index where indisvalid and indexrelid::regclass::text in {indexes}"),str(len(indexes)))
 
 def exercise_presets(adm, ben, b):
     section("Saved grid filters")
@@ -2899,6 +2901,77 @@ def exercise_routine_cursors(adm, sql, sql_one):
     assert sql("""drop function appdata.list_rows, appdata.two_lists, appdata.named_list;
         drop procedure appdata.open_list; delete from appdata.call_log where note='both'""")
 
+def exercise_batched_cleanup(b, sql, sql_one):
+    section("Cleanup commits small batches")
+    # Count rows per transaction, including cascades from a single key.
+    tables = ("pp_ui","pp_ui_done","pp_session","pp_login","pp_bulk_item","pp_process_steps")
+    assert sql("""create table cleanup_probe(tab text, tx bigint, n int);
+        create function count_cleanup() returns trigger language plpgsql as $$begin
+            insert into cleanup_probe select tg_table_name,txid_current(),count(*) from removed having count(*)>0;
+            return null;
+        end$$;""" + "".join(f"""create trigger cleanup_count after delete on {table}
+            referencing old table as removed for each statement execute function count_cleanup();""" for table in tables))
+    try:
+        assert sql("""insert into pp_process(id,model,model_version,name,status,pvs,state,initiator)
+            values (-93,'tidy',1,'Old','completed','{}','{}','admin'),(-94,'tidy',1,'Keep','active','{}','{}','admin');
+            insert into pp_process_steps(process,events) select -93,'[]' from generate_series(1,2001);
+            insert into pp_process_steps(process,events) values (-94,'[]');
+            create temporary table tidy as select 'tidy-'||i as key,
+                now()+case when i=0 then interval '1 day' else interval '-100 days' end as expires
+                from generate_series(0,2001)i;
+            insert into pp_ui(id,username,source,state,expires) select key,'admin','{}','{}',expires from tidy;
+            insert into pp_ui_done select key,'admin',key,'{}',expires from tidy;
+            insert into pp_session(hash,username,csrf,expires) select key,'admin','',expires from tidy;
+            insert into pp_login(username,ip,ok,at) select 'tidy',key,true,expires from tidy;
+            with keys as (insert into pp_bulk(username,key,request,expires)
+                select 'admin',key,jsonb_build_array(null,'pause',(select jsonb_agg(n) from generate_series(1,600)n)),expires
+                from tidy where key in ('tidy-0','tidy-1','tidy-2','tidy-3') returning id)
+            insert into pp_bulk_item select id,n,'{}' from keys cross join generate_series(1,600)n""")
+        assert sql("begin; delete from pp_process where id=-93; rollback")
+        eq("rollback keeps the history",sql_one("select count(*) from pp_process_steps where process=-93"),"2001")
+        eq("rollback did not queue a live history",sql_one("select count(*) from pp_step_cleanup where process=-93"),"0")
+        assert sql("delete from pp_process where id=-93")
+        check("removed process cannot gain new steps",not sql("insert into pp_process_steps(process,events) values(-93,'[]')"))
+        assert b.cli("restart").returncode == 0
+        check("cleanup drains the backlog",until(lambda: sql_one("select count(*) from pp_step_cleanup where process=-93")=="0"))
+        totals = json.loads(sql_one("""select json_object_agg(tab,n) from (select tab,max(n) n from (
+            select tab,tx,sum(n) n from cleanup_probe group by tab,tx) x group by tab) y"""))
+        check("no transaction deletes over 1,000 rows from any table",all(0<totals.get(t,0)<=1000 for t in tables),totals)
+        eq("only unexpired entries and live history remain",sql_one("""select
+            (select string_agg(id,',') from pp_ui where id like 'tidy-%'),
+            (select string_agg(screen,',') from pp_ui_done where screen like 'tidy-%'),
+            (select string_agg(hash,',') from pp_session where hash like 'tidy-%'),
+            (select string_agg(ip,',') from pp_login where username='tidy'),
+            (select count(*) from pp_bulk_item i join pp_bulk b on b.id=i.batch where b.key like 'tidy-%'),
+            (select count(*) from pp_process_steps where process=-94)"""),"tidy-0|tidy-0|tidy-0|tidy-0|600|1")
+    finally:
+        assert sql("""drop function count_cleanup() cascade; drop table cleanup_probe;
+            delete from pp_ui where id like 'tidy-%'; delete from pp_ui_done where screen like 'tidy-%';
+            delete from pp_session where hash like 'tidy-%'; delete from pp_login where username='tidy';
+            delete from pp_bulk where key like 'tidy-%'; delete from pp_process where id in (-93,-94)""")
+
+def exercise_queue_counts(adm, sql):
+    def counts():
+        code, text = adm("GET","/metrics")
+        assert code == 200, text
+        return {label:int(value) for label,value in re.findall(r'papillon_(?:jobs|processes)\{\w+="(\w+)"\} (\d+)',text)}
+    empty = dict(waiting=0,late=0,failed=0,active=0,paused=0)
+    eq("empty queues still publish zeroes",counts(),empty)
+    assert sql("""insert into pp_process(id,model,model_version,name,status,pvs,state,initiator,held_by)
+        values (-91,'metrics',1,'Held','active','{}','{}','admin','{-91}'),
+               (-92,'metrics',1,'Error','paused','{}','{}','admin','{}');
+        insert into pp_job(kind,payload,run_at) values
+            ('timer','{"process":-91}',now()-interval '2 hours'),
+            ('timer','{"process":-91}','infinity'),
+            ('timer','{"process":-92}',now()+interval '1 day')""")
+    try:
+        eq("held overdue work waits, failed work stays failed",counts(),dict(empty,active=1,paused=1,waiting=2,failed=1))
+        findings = adm("GET","/suite/api/admin/health")[1]["findings"]
+        eq("health agrees with job counts",{x["check"]:x["count"] for x in findings
+            if x["check"] in ("Late jobs","Failed jobs")},{"Failed jobs":1})
+    finally:
+        assert sql("delete from pp_job where payload->>'process' in ('-91','-92'); delete from pp_process where id in (-91,-92)")
+
 def exercise_task_pages(adm, sql, sql_one):
     pid = sql_one("""insert into pp_process(model,model_version,name,status,pvs,state,initiator)
         values ('inbox-test',1,'Inbox%Desk','active','{}','{}','admin') returning id""").splitlines()[0]
@@ -3006,6 +3079,7 @@ def main():
     metrics = Client(a, key=dk).raw("GET", "/metrics")[1].decode()
     available = set(re.findall(r"^# TYPE (papillon_\w+)", metrics, re.M))
     check("metrics", available)
+    exercise_queue_counts(Client(a,key=dk),sql)
     eq("metrics only on its exact path, which proxies block", [Client(a).raw("GET", p)[0] for p in ("/metrics/", "//metrics", "/%6detrics")], [404, 404, 404])
     dashboard = json.loads((ROOT / "deploy/grafana-dashboard.json").read_text())
     used = set(re.findall(r"papillon_\w+", json.dumps(dashboard)))
@@ -8231,6 +8305,9 @@ def main():
     verify_assignments = assignment_history(adm,sql,sql_one,archived)
     expected_history = adm("GET",S+f"process/{archived}")[1]["state"]["log"]
     assert expected_history
+    history_sql = f"select jsonb_agg(events order by seq) from pp_process_steps where process={archived}"
+    batches = sql_one(history_sql)
+    assert batches
     # Simulate unavailable archive storage. The live rows and all other
     # effects of this cleanup batch must survive rejection of the insert.
     assert sql("""create sequence archive_attempt; create function reject_archive() returns trigger language plpgsql as $$
@@ -8239,6 +8316,7 @@ def main():
     assert b.cli("restart").returncode == 0
     assert until(lambda: sql_one("select is_called from archive_attempt")=="t")
     eq("failed archive leaves live data",sql_one(f"select count(*) from pp_process where id in ({archived},{removed})"),"2")
+    eq("failed archive preserves all step batches",sql_one(history_sql),batches)
     assert sql("drop trigger no_archive on pp_process_archive; drop function reject_archive(); drop sequence archive_attempt")
     assert sql("update pp_api_key set expires=now()-interval '91 days' where name='short'; update pp_api_key set expires=now()-interval '89 days' where name='dated'")
     assert sql("""insert into pp_process(model,model_version,name,status,pvs,state,initiator,ended_at)
@@ -8261,6 +8339,7 @@ def main():
     eq("upgrade keeps historical operations without invented changes", [(x["operation"], x["changes"]) for x in history()], [("Updated", []), ("Created", [])])
     check("expired screens are removed", until(lambda: sql_one("select count(*) from pp_ui where id='cleanup-test'") == "0"))
     eq("cleanup keeps permanent and recently expired keys", sql_one("select string_agg(distinct name, ',' order by name) from pp_api_key where name in ('short','dated','e2e')"), "dated,e2e")
+    check("archiving clears detailed history",until(lambda: sql_one(f"select count(*) from pp_process_steps where process={archived}")=="0"))
     eq("archiving removes the live instance",adm("GET",S+f"process/{archived}")[0],404)
     eq("deleted process leaves no archive",adm("GET",S+f"archive/{removed}")[0],404)
     eq("per-model deletion works with global cleanup off",adm("GET",S+f"process/{removed}")[0],404)
@@ -8400,6 +8479,7 @@ def main():
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_grid_parameters(Client(a,key=dk), sql)
     exercise_crossing_uploads(Client(a,key=dk),b,sql,sql_one)
+    exercise_random_writes(Client(a,key=dk),b,sql,sql_one)
     exercise_history_and_waits(Client(a,key=dk),Client(a,"ben",passwords["ben"]),sql,sql_one,Client(a,"dee",passwords["dee"]))
     exercise_process_leftovers(Client(a,key=dk),*(Client(a,n,passwords[n]) for n in ("ben","zed")),sql,sql_one)
     exercise_unused_files(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
@@ -8473,6 +8553,7 @@ def main():
     r = a.cli("restore", TMP / "b.tar"); check("restore asks for --yes", r.returncode != 0, r)
     a.cli("stop"); b.cli("stop"); r = a.cli("restore", TMP / "b.tar", "--yes"); check("restore", r.returncode == 0, r.stdout + r.stderr)
     exercise_online_indexes(a,b,sql,sql_one)
+    exercise_batched_cleanup(b,sql,sql_one)
     left = len(Client(a, key=dk)("GET", "/suite/webapi/equipment-requests")[1]); eq("data is back", left, before)
     eq("tables a newer version added don't stop a restore",sql_one("select (to_regclass('pp_later') is null)::text||(select count(*) from appdata.later)"),"true1")
     logs = "".join(f.read_text() for n in (a, b, prod) for f in n.home.rglob("server.log")); check("no panics or passwords in the logs", "panicked" not in logs and "first console pw" not in logs and dk not in logs, [l for l in logs.splitlines() if "panick" in l][:3])
@@ -9589,6 +9670,92 @@ def exercise_crossing_uploads(adm, b, sql, sql_one):
     eq("both go through, in whatever order they name them",codes,[200]*16)
     eq("and every file became a version",sql_one(f"select string_agg(version::text,',') from pp_document where id in ('{one}','{two}')"),"17,17")
     assert sql(f"delete from pp_document where id in ('{one}','{two}')")
+
+def exercise_random_writes(adm, b, sql, sql_one):
+    import hashlib, random
+    section("Web API and task saves during process control")
+    seed = 72913
+    rng = random.Random(seed)
+    objects = "/suite/api/studio/objects"
+    def make(kind, name, **kw):
+        code, result = adm("POST",objects,dict(kind=kind,name=name,**kw))
+        assert code == 200, result
+        return objects+"/"+result["uuid"]
+    record = make("recordType","RW Entry",table="rw_entry",fields=[
+        dict(name="id",type="Integer",key=True),dict(name="amount",type="Integer")])
+    obj = adm("GET",record)[1]
+    assert adm("PUT",record,dict(version=obj["version"],lists=dict(events=True)))[0]==200
+    journal = "pp_events_"+hashlib.sha256(obj["uuid"].encode()).hexdigest()[:40]
+    assert sql("alter table appdata.rw_entry add check(amount>0)")
+    # The first insert must roll back too when the second amount is rejected.
+    make("webApi","RW_Post",url="rw-post",method="POST",expression="""a!writeRecords(
+        records:{'recordType!RW Entry'(amount:1),'recordType!RW Entry'(amount:tointeger(http!request.body))},
+        onSuccess:a!httpResponse(statusCode:201,body:"saved"),onError:a!httpResponse(statusCode:422,body:"invalid"))""")
+
+    path = make("processModel","RW Tasks")
+    obj = adm("GET",path)[1]
+    graph = obj["model"]
+    def step(i,kind,to,**kw):
+        return dict(id=i,kind=kind,name=f"Entry {i}",x=100*i,y=100,to=[dict(to=t) for t in to],**kw)
+    # Each race permits either serial order. The rounds between races have only one legal outcome.
+    rounds = [(None,[200]),("pause",[200,423]),(None,[423]),("resume",[200,423]),
+              (None,[200]),("cancel",[200,409]),(None,[409])]
+    amounts = rng.sample(range(10,100),len(rounds))
+    graph["nodes"] = [step(0,"core.0",range(1,len(rounds)+1))]
+    for i, amount in enumerate(amounts,1):
+        form = f"""a!formLayout(buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Post",
+            submit:true,saveInto:a!writeRecords(records:'recordType!RW Entry'(amount:{amount})))))"""
+        graph["nodes"].append(step(i,"internal.17",[9],assignees=[dict(kind="user",value="admin")],
+            notify=False,form=dict(expression=form,inputs=[])))
+    graph["nodes"].append(step(9,"core.1",[]))
+    code, saved = adm("PUT",path,dict(version=obj["version"],model=graph))
+    assert code==200, saved
+    code, run = adm("POST",path+"/start",dict(inputs={}))
+    assert code==200, run
+    pid = run["id"]
+    tasks = json.loads(sql_one(f"select json_object_agg(node,id) from pp_task where process={pid}"))
+    screens = {int(i):Screen(adm,kind="task",id=tid) for i,tid in tasks.items()}
+    order = sorted(screens)
+    assert order == list(range(1,len(rounds)+1)),tasks
+    rng.shuffle(order)
+    expected, completed = [], []
+    a = adm.node
+    with ThreadPoolExecutor(4) as pool:
+        for i,(action,allowed) in zip(order,rounds):
+            nodes = [a,b]
+            rng.shuffle(nodes)
+            values = [rng.randrange(100,1000),rng.choice([-1,rng.randrange(100,1000)])]
+            gate = Barrier(4 if action else 3)
+            def call(fn,*args,**kw):
+                gate.wait(timeout=5)
+                return fn(*args,**kw)
+            posts = [pool.submit(call,adm,"POST","/suite/webapi/rw-post",str(v).encode(),node=n)
+                     for n,v in zip(nodes,values)]
+            task = pool.submit(call,screens[i].send,"Post",node=nodes[0])
+            if action:
+                control = pool.submit(call,adm,"POST",f"/suite/api/admin/processes/{pid}/{action}",{},node=nodes[1])
+                assert control.result()[0]==200,(seed,i,action,control.result())
+            code, result = task.result()
+            assert code in allowed,(seed,i,action,code,result)
+            if code==200:
+                assert result.get("done"),result
+                completed.append(i)
+                expected.append(amounts[i-1])
+            for post,v in zip(posts,values):
+                assert post.result()==((201,"saved") if v>0 else (422,"invalid")),(seed,i,v,post.result())
+                if v>0: expected.extend([1,v])
+    eq("only successful submissions completed",sql_one(f"""select string_agg(node::text,',' order by node)
+        from pp_task where process={pid} and status='completed'"""),",".join(map(str,sorted(completed))))
+    eq("cancellation closed every other task",sql_one(f"""select status,held_by,
+        (select count(*) from pp_task where process={pid} and status='cancelled') from pp_process where id={pid}"""),
+        f"cancelled|{{}}|{len(rounds)-len(completed)}")
+    eq("both nodes' writes match the accepted amounts",json.loads(sql_one(
+        "select json_agg(amount order by amount) from appdata.rw_entry")),sorted(expected))
+    eq("the journal balances with one creation per row",sql_one(f"""select count(*),count(distinct record_id),
+        sum((changes->'amount'->>'new')::int),bool_and(operation='Created' and
+            (changes->'amount'->>'new')::int is not distinct from r.amount)
+        from {journal} j left join appdata.rw_entry r on r.id=j.record_id::int"""),
+        f"{len(expected)}|{len(expected)}|{sum(expected)}|t")
 
 def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
     section("Admin history beyond the first page")

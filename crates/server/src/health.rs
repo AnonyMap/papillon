@@ -82,11 +82,10 @@ pub fn report(h: &PHost) -> Result<J> {
     }
     add("warning","Server errors",h.app.log.errors.load(std::sync::atomic::Ordering::Relaxed) as i64,"","logs",
         "Review server.log for recurring errors on this node since startup.");
-    let jobs = c.query_one("select count(*) filter(where run_at='infinity'),
-        count(*) filter(where not held and run_at < now()-interval '1 minute'),
+    let jobs = c.query_one("select (select count(*) from pp_job where run_at='infinity'),
+        (select count(*) from pp_job_queue where run_at < now()-interval '1 minute' and not held),
         (select count(*) from pp_outbox o where status='failed' or (error is not null and at > now()-interval '7 days') or
-          (status='queued' and exists(select from pp_job j where j.kind in ('email','email-full') and j.payload->>'id'=o.id::text and j.error is not null)))
-        from pp_job_queue",&[])?;
+          (status='queued' and exists(select from pp_job j where j.kind in ('email','email-full') and j.payload->>'id'=o.id::text and j.error is not null)))",&[])?;
     add("critical","Failed jobs",jobs.get(0),"","jobs","Inspect the job error and correct its cause before retrying.");
     add("warning","Late jobs",jobs.get(1),"","jobs","Check engine availability and queue throughput.");
     add("critical","Outbox failures",jobs.get(2),"","outbox","Check SMTP settings and email jobs before retrying delivery.");

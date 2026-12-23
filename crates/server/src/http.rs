@@ -591,8 +591,15 @@ fn metrics(app: &App) -> Result<Resp> {
     };
     m("cluster_metrics_available", "gauge", "1 when this scrape could read the cluster counts below", one("cluster_metrics_available", 1));
     let mut by = |q: &str, n: &str, l: &str| -> Result<String> { Ok(c.query(q, &[])?.iter().map(|r| format!("papillon_{n}{{{l}=\"{}\"}} {}\n", r.get::<_, String>(0), r.get::<_, i64>(1))).collect()) };
-    let p = by("select s, count(p.id) from unnest(array['active','paused']) s left join pp_process p on p.status=s group by 1", "processes", "status")?;
-    let j = by("select s, count(j.id) from unnest(array['waiting','late','failed']) s left join pp_job_queue j on s = case when j.run_at='infinity' then 'failed' when not j.held and j.run_at < now() - interval '1 minute' then 'late' else 'waiting' end group by 1", "jobs", "state")?;
+    // Keep zeroes for absent states. Only overdue jobs need a pause check.
+    let p = by("select 'active',count(*) from pp_process where status='active'
+        union all select 'paused',count(*) from pp_process where status='paused'", "processes", "status")?;
+    let j = by("with counts as (select (select count(*) from pp_job) as total,
+        (select count(*) from pp_job_queue where run_at < now()-interval '1 minute' and not held) as late,
+        (select count(*) from pp_job where run_at='infinity') as failed)
+        select 'waiting',total-late-failed from counts
+        union all select 'late',late from counts
+        union all select 'failed',failed from counts", "jobs", "state")?;
     let n = by("select s, count(n.name) from unnest(array['up','stopped','down']) s left join pp_node n on s = case when n.seen_at > now() - interval '30 seconds' then 'up' when n.seen_at = 'epoch' then 'stopped' else 'down' end group by 1", "nodes", "state")?;
     m("processes", "gauge", "Processes by status, whole cluster", p);
     m("jobs", "gauge", "Background jobs, whole cluster", j);
