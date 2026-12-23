@@ -11,9 +11,11 @@ use papillon_process::{Engine, Flow, RecordUpdate, Started, State};
 use serde_json::Value as J;
 
 mod alerts;
+mod pause;
 mod repair;
 mod schedule;
 pub use alerts::alerts;
+pub use pause::control;
 pub use repair::{can_repair, repair, repair_view};
 pub use schedule::publish_timers;
 
@@ -95,7 +97,7 @@ fn persist(h: &PHost, e: &Engine, s: &mut State, pvs: &Fields, f: Flow) -> Resul
     // So do subprocesses nothing waits for any more
     if e.model.nodes.iter().any(|n| n.kind == "internal.38") {
         let waiting: Vec<i64> = s.tokens.iter().filter(|t| t.state == "sub" && f != Flow::Completed).map(|t| t.id).collect();
-        let orphans = c.query("update pp_process set status='cancelled', ended_at=now(), type_versions=null
+        let orphans = c.query("update pp_process set status='cancelled', ended_at=now(), type_versions=null, held_by='{}', pending_children='[]'
             where parent=$1 and status in ('active','paused') and not (parent_token = any($2)) returning id", &[&id, &waiting])?.iter().map(|r| r.get(0)).collect();
         close(&mut c, orphans)?;
     }
@@ -122,7 +124,7 @@ fn match_message(h: &PHost, model: &str, key: &str, body: &Value, sent: Option<&
         ("Sender".into(), Value::obj("user", &h.user.username))].into_iter().collect();
     let candidates = h.c.borrow_mut().query("select p.id,p.model_version,p.initiator,p.started_at,p.pvs,p.type_versions,t,p.name
         from pp_process p cross join lateral jsonb_array_elements(p.state->'tokens') t
-        where p.model=$1 and p.status='active' and ($2 or lower(p.initiator)=lower($3))
+        where p.model=$1 and (p.status='active' or p.held_by<>'{}') and ($2 or lower(p.initiator)=lower($3))
           and t->>'state'='message' and t->>'correlation'=$4 and ($5::text is null or p.started_at <= $5::text::timestamptz)
         order by p.id,t->>'id' limit 1001", &[&model, &h.user.admin(), &h.user.username, &key, &sent])?;
     if candidates.len() > 1000 { bail!("More than 1,000 listeners match this message key") }
@@ -212,9 +214,10 @@ pub(crate) fn lock_tree(h: &PHost, id: i64) -> Result<()> {
 /// Locks a process, lets `act` move it, runs it on, and passes results to a waiting parent.
 fn resume(h: &PHost, id: i64, act: &dyn Fn(&Engine, &mut State, &mut Fields) -> Result<bool>) -> Result<bool> {
     lock_tree(h, id)?;
-    let r = h.c.borrow_mut().query_opt("select model,model_version,state,pvs,initiator,parent,parent_token,status,started_at,type_versions,name from pp_process where id=$1 for update", &[&id])?;
+    let r = h.c.borrow_mut().query_opt("select model,model_version,state,pvs,initiator,parent,parent_token,status,started_at,type_versions,name,held_by<>'{}' from pp_process where id=$1 for update", &[&id])?;
     let Some(r) = r else { return Ok(false) };
     if matches!(r.get::<_, String>(7).as_str(), "completed" | "cancelled") { return Ok(false) }
+    if r.get::<_,bool>(11) { return pause::stopped() }
     let scoped = with_types(h, &r.get(9))?;
     let h = &scoped;
     let uuid: String = r.get(0);
@@ -230,7 +233,7 @@ fn resume(h: &PHost, id: i64, act: &dyn Fn(&Engine, &mut State, &mut Fields) -> 
     h.pid.set(outer);
     drop(waits);
     if let (Flow::Completed, Some(p), Some(t)) = (f, r.get::<_, Option<i64>>(5), r.get::<_, Option<i64>>(6)) {
-        resume(h, p, &|e, s, v| { let Some(k) = s.tokens.iter().find(|x| x.id == t && x.state == "sub").cloned() else { return Ok(false) }; e.arrive(s, v, &k, pvs.clone())?; Ok(true) })?;
+        pause::child_result(h, p, t, pvs, None)?;
     }
     Ok(true)
 }
@@ -246,7 +249,8 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     if !h.user.admin() { return crate::http::deny(403, "Only administrators can upgrade processes") }
     lock_tree(h, id)?;
     let mut c = h.c.borrow_mut();
-    let row = c.query_opt("select model,model_version,status,state,pvs,type_versions from pp_process where id=$1 for update", &[&id])?.context("No such process")?;
+    let row = c.query_opt("select model,model_version,status,state,pvs,type_versions,held_by<>'{}' from pp_process where id=$1 for update", &[&id])?.context("No such process")?;
+    if row.get::<_,bool>(6) { return pause::stopped() }
     let uuid: String = row.get(0);
     let version: i32 = row.get(1);
     if !matches!(row.get::<_, String>(2).as_str(), "active" | "paused") { bail!("This process has already ended") }
@@ -310,13 +314,13 @@ fn quick_name(h: &PHost, e: &Engine, s: &State, pvs: &Fields, node: i64) -> Opti
 
 /// Whether any running process offers quick tasks, so Home leaves the button out where nobody uses them.
 pub fn has_quick_tasks(h: &PHost) -> Result<bool> {
-    Ok(h.c.borrow_mut().query_one("select exists(select from pp_process where status='active' and state ? 'quick')", &[])?.get(0))
+    Ok(h.c.borrow_mut().query_one("select exists(select from pp_process where status='active' and held_by='{}' and state ? 'quick')", &[])?.get(0))
 }
 /// The steps this person may start, with the process name their task list would show. Working out who may start a step
 /// takes time, so only the newest processes are looked at; an older one still lists its own.
 pub fn quick_tasks(h: &PHost, process: Option<i64>) -> Result<Vec<J>> {
     let rows = h.c.borrow_mut().query("select id,model,model_version,state,pvs,type_versions,initiator,started_at,name
-        from pp_process where status='active' and state ? 'quick' and ($1::bigint is null or id=$1) order by id desc limit 300", &[&process])?;
+        from pp_process where status='active' and held_by='{}' and state ? 'quick' and ($1::bigint is null or id=$1) order by id desc limit 300", &[&process])?;
     let mut tasks = vec![];
     for row in rows {
         let id = row.get(0);
@@ -354,7 +358,7 @@ pub fn start_quick(h: &PHost, id: i64, node: i64) -> Result<i64> {
     Ok(row.get(0))
 }
 
-pub struct Task { pub can_go_back: bool, pub restored: bool, pub process_name: String, pub started: chrono::NaiveDateTime, pub priority: i32, pub instance: Option<J>, pub types: J, pub version: i32, pub shared: bool, pub can_return: bool, pub people: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
+pub struct Task { pub held: bool, pub can_go_back: bool, pub restored: bool, pub process_name: String, pub started: chrono::NaiveDateTime, pub priority: i32, pub instance: Option<J>, pub types: J, pub version: i32, pub shared: bool, pub can_return: bool, pub people: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }
 impl Task {
     fn allows_back(&self) -> bool { self.instance.is_none() && self.model.nodes.iter().any(|n| n.id == self.node && n.allows_back) }
     /// Who can get this task from its owner: "any", "pool", "return" for only the group it came from, or "none".
@@ -389,11 +393,12 @@ fn task_with(h: &PHost, id: i64, lock: bool) -> Result<Task> {
         (select tok from jsonb_array_elements(p.state->'tokens') tok where tok->>'id'=t.token::text and tok->'instance' <> 'null'::jsonb),t.priority,p.name,p.started_at,t.status in ('assigned','accepted') and jsonb_array_length(p.state->'tokens')=1
             and exists(select 1 from pp_task b where b.id=t.previous and b.status='completed' and lower(b.owner)=lower($2))
             and (select count(*)=1 and bool_and(kind='user' and lower(id)=lower($2)) from pp_task_assignee where task=t.id),t.restored,
-        coalesce(exists(select 1 from unnest(t.pool) p where p like 'user:%'),false)
+        coalesce(exists(select 1 from unnest(t.pool) p where p like 'user:%'),false),p.held_by<>'{}'
         from pp_task t join pp_process p on p.id=t.process where t.id=$1 and (exists(select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($2)) or (a.kind='group' and a.id=any($3)))) or $4)", &[&id, &h.user.username, &groups, &h.user.admin()])?;
     let Some(r) = r else { bail!("This task doesn't exist or isn't assigned to you") };
     if !matches!(r.get::<_, String>(5).as_str(), "assigned" | "accepted") { return crate::http::deny(409, "This task is already finished") }
-    Ok(Task { can_go_back: r.get(17), restored: r.get(18), process_name: r.get(15), started: r.get::<_, chrono::DateTime<chrono::Utc>>(16).naive_utc(), priority: r.get(14), instance: r.get(13), types: r.get(12), version: r.get(7), shared: r.get(10), can_return: r.get(11), people: r.get(19), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
+    if lock && r.get::<_,bool>(20) { return pause::stopped() }
+    Ok(Task { held: r.get(20), can_go_back: r.get(17), restored: r.get(18), process_name: r.get(15), started: r.get::<_, chrono::DateTime<chrono::Utc>>(16).naive_utc(), priority: r.get(14), instance: r.get(13), types: r.get(12), version: r.get(7), shared: r.get(10), can_return: r.get(11), people: r.get(19), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
 }
 pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
     use crate::http::deny;
@@ -537,14 +542,14 @@ pub fn cancel(h: &PHost, id: i64) -> Result<()> {
     // A parent would wait forever for results that no longer come. Its step shows why, and can be retried or skipped
     if let (Some(parent), Some(token)) = (r.get::<_, Option<i64>>(0), r.get::<_, Option<i64>>(1)) {
         let why = format!("The subprocess {} was cancelled", r.get::<_, String>(2));
-        resume(h, parent, &|e, s, _| Ok(e.fail(s, token, "sub", &why)))?;
+        pause::child_result(h, parent, token, Fields::new(), Some(why))?;
     }
     Ok(())
 }
 fn cancel_tree(h: &PHost, id: i64) -> Result<()> {
     lock_tree(h, id)?;
     let mut c = h.c.borrow_mut();
-    if c.execute("update pp_process set status='cancelled', ended_at=now(), type_versions=null where id=$1 and status in ('active','paused')", &[&id])? == 0 { bail!("This process has already ended") }
+    if c.execute("update pp_process set status='cancelled', ended_at=now(), type_versions=null, held_by='{}', pending_children='[]' where id=$1 and status in ('active','paused')", &[&id])? == 0 { bail!("This process has already ended") }
     close(&mut c, vec![id])
 }
 /// Ends the tasks, timers and subprocesses of processes that were just cancelled.
@@ -558,7 +563,7 @@ fn close(c: &mut Conn, mut level: Vec<i64>) -> Result<()> {
         let keys: Vec<_> = level.iter().map(i64::to_string).collect();
         c.execute("delete from pp_job where id in (select id from pp_job where kind in ('timer','delay','escalation','message')
             and payload->>'process'=any($1) for update skip locked)", &[&keys])?;
-        level = c.query("update pp_process set status='cancelled', ended_at=now(), type_versions=null
+        level = c.query("update pp_process set status='cancelled', ended_at=now(), type_versions=null, held_by='{}', pending_children='[]'
             where parent=any($1) and status in ('active','paused') returning id", &[&level])?.iter().map(|r| r.get(0)).collect();
     }
     Ok(())
@@ -570,7 +575,8 @@ fn close(c: &mut Conn, mut level: Vec<i64>) -> Result<()> {
 pub fn work(app: &App, mail: bool) -> Result<bool> {
     let mut c = app.pool.get()?;
     c.batch_execute("begin")?;
-    let row = c.query_opt("select id,kind,payload,attempts from pp_job where run_at <= now() and ($1 or kind not like 'email%') order by run_at limit 1 for update skip locked", &[&mail]);
+    let row = c.query_opt("select id,kind,payload,attempts from pp_job_queue where run_at <= now() and not held
+        and ($1 or kind not like 'email%') order by run_at,id limit 1 for update skip locked", &[&mail]);
     let row = match row { Ok(Some(r)) => r, o => { let _ = c.batch_execute("rollback"); o?; return Ok(false) } };
     let (id, kind, p, tries): (i64, String, J, i32) = (row.get(0), row.get(1), row.get(2), row.get(3));
     c.batch_execute("savepoint job")?;
@@ -639,6 +645,8 @@ fn a_crash_becomes_a_failed_job() {
 fn finish_job(app: &App, c: &mut Conn, id: i64, kind: &str, tries: i32, r: Result<bool>) -> Result<()> {
     match r {
         Ok(true) => (), // recurring start advanced in place
+        // A pause won the tree lock after this worker claimed the job.
+        Err(e) if matches!(e.downcast_ref::<crate::http::Http>(), Some(crate::http::Http(423,_))) => (),
         Ok(false) => { c.execute("delete from pp_job where id=$1", &[&id])?; }
         Err(e) => {
             app.log.error(&format!("job {id} ({kind}) failed: {e:#}"));
@@ -792,15 +800,14 @@ fn run_job(app: &App, c: &mut Conn, kind: &str, p: &J) -> Result<()> {
             let user = initiator(c, row.get(0))?;
             let h = PHost::new(app, app.pool.get()?, user)?;
             h.begin()?;
-            lock_tree(&h, id)?;
-            if h.c.borrow_mut().query_opt("select 1 from pp_process where id=$1 and status='active' for update", &[&id])?.is_some() {
-                resume(&h, id, &|e, s, v| {
-                    let Some(t) = s.tokens.iter().find(|x| x.id == token && x.state == "message").cloned() else { return Ok(false) };
-                    let inputs = [("Sender".into(), p["sender"].as_str().map(|u| Value::obj("user", u)).unwrap_or(Value::Null)), ("Body".into(), Value::from_json(&p["body"])), ("Correlation".into(), Value::text(&t.correlation))];
-                    e.arrive(s, v, &t, inputs.into_iter().collect())?;
-                    Ok(true)
-                })?;
-            }
+            // A parallel branch may have failed since the sender matched.
+            // Deliver to the original live token without retrying that branch.
+            resume(&h, id, &|e, s, v| {
+                let Some(t) = s.tokens.iter().find(|x| x.id == token && x.state == "message").cloned() else { return Ok(false) };
+                let inputs = [("Sender".into(), p["sender"].as_str().map(|u| Value::obj("user", u)).unwrap_or(Value::Null)), ("Body".into(), Value::from_json(&p["body"])), ("Correlation".into(), Value::text(&t.correlation))];
+                e.arrive(s, v, &t, inputs.into_iter().collect())?;
+                Ok(true)
+            })?;
             h.commit()
         }
         "message-late" => {

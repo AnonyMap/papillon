@@ -8211,7 +8211,7 @@ def main():
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_grid_parameters(Client(a,key=dk), sql)
     exercise_crossing_uploads(Client(a,key=dk),b,sql,sql_one)
-    exercise_history_and_waits(Client(a,key=dk),Client(a,"ben",passwords["ben"]),sql,sql_one)
+    exercise_history_and_waits(Client(a,key=dk),Client(a,"ben",passwords["ben"]),sql,sql_one,Client(a,"dee",passwords["dee"]))
     exercise_process_leftovers(Client(a,key=dk),*(Client(a,n,passwords[n]) for n in ("ben","zed")),sql,sql_one)
     exercise_unused_files(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
     exercise_search_pages(Client(a,"dee",passwords["dee"]), sql)
@@ -9384,7 +9384,7 @@ def exercise_crossing_uploads(adm, b, sql, sql_one):
     eq("and every file became a version",sql_one(f"select string_agg(version::text,',') from pp_document where id in ('{one}','{two}')"),"17,17")
     assert sql(f"delete from pp_document where id in ('{one}','{two}')")
 
-def exercise_history_and_waits(adm, ben, sql, sql_one):
+def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
     section("Admin history beyond the first page")
     for name in ("outbox","jobs","logins","deployments","processes","audit"):
         eq(name+" history is private",ben("GET",f"/suite/api/admin/{name}?page=1&q=admin")[0],403)
@@ -9443,6 +9443,206 @@ def exercise_history_and_waits(adm, ben, sql, sql_one):
         graph["nodes"] = nodes
         return path, publish(path,graph)["model"]
     child, _ = model("Version child",[step(0,"core.0",[11]),task(11,[12]),step(12,"core.1",[])])
+    section("Pause a process tree")
+    def control(pid, action, who=adm):
+        return who("POST",f"/suite/api/processes/{pid}/{action}",{})[0]
+    def start(path):
+        code, run = adm("POST",path+"/start",dict(inputs={}))
+        assert code == 200, run
+        return run["id"]
+    def process(pid):
+        return adm("GET",base+f"processes/{pid}")[1]
+    def tasks(pid):
+        return json.loads(sql_one(f"select json_object_agg(node,id) from pp_task where process={pid} and status='assigned'"))
+    sub = step(1,"internal.38",[2],sub=dict(model=child.split("/")[-1],asynchronous=False,inputs=[],outputs=[]))
+    tree, _ = model("Pause tree",[step(0,"core.0",[1]),sub,step(2,"core.1",[])])
+    pid = start(tree)
+    cid = int(sql_one(f"select id from pp_process where parent={pid}"))
+    eq("a reader cannot pause", control(pid,"pause",ben),403)
+    assert sql("insert into pp_node(name,address,roles,version,started_at,seen_at) values ('old-pause-test','','engine','old',now(),now())")
+    try:
+        eq("wait for the last old node to drain",control(pid,"pause"),409)
+    finally:
+        assert sql("delete from pp_node where name='old-pause-test'")
+    eq("independent child pause",control(cid,"pause"),200)
+    eq("pause the whole tree",control(pid,"pause"),200)
+    assert sql("""do $$ begin
+        insert into pp_node(name,address,roles,version,started_at,seen_at) values ('old-pause-test','','engine','old',now(),now());
+        raise exception 'old node joined';
+        exception when raise_exception then if sqlerrm not like 'Upgrade this node%' then raise; end if;
+        end $$""")
+    eq("cannot resume through an ancestor pause",control(cid,"resume"),409)
+    eq("resume the parent",control(pid,"resume"),200)
+    eq("the child keeps its own pause",process(cid)["held"],True)
+    assert control(pid,"pause")==200
+    before = process(pid)["state"]
+    eq("cancel a paused child",adm("POST",base+f"processes/{cid}/cancel",{})[0],200)
+    eq("no parent step ran",process(pid)["state"],before)
+    assert control(pid,"resume")==200
+    eq("parent receives the cancellation",process(pid)["status"],"paused")
+    assert control(pid,"pause")==200
+    eq("retry cannot unpause",adm("POST",base+f"processes/{pid}/retry",{})[0],423)
+    eq("still manually paused",process(pid)["held"],True)
+    assert control(pid,"resume")==200
+    eq("resume does not retry",process(pid)["status"],"paused")
+    eq("no child recreated",sql_one(f"select count(*) from pp_process where parent={pid}"),"1")
+    eq("one audit per successful control",sql_one(f"select count(*) from pp_audit where target='{pid}' and action in ('process-pause','process-resume')"),"6")
+    assert adm("POST",base+f"processes/{pid}/cancel",{})[0]==200
+
+    draft = task(1,[2])
+    draft["form"]["expression"] = 'a!localVariables(local!v,a!formLayout(contents:a!textField(label:"Draft",value:local!v,saveInto:local!v),buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true))))'
+    path, _ = model("Pause draft",[step(0,"core.0",[1]),draft,step(2,"core.1",[])])
+    pid = start(path)
+    form = Screen(adm,kind="task",id=tasks(pid)["1"])
+    assert form.send("Draft","keep me")[0]==200
+    assert control(pid,"pause")==200
+    eq("the open form cannot submit",form.send("Done")[0],423)
+    assert control(pid,"resume")==200
+    code, refreshed = adm("POST","/suite/api/event",dict(screen=form.r["screen"],revision=form.r["revision"],id="",refresh=True))
+    assert code==200, refreshed
+    eq("draft is still on the screen",find(refreshed["ui"],labelled("Draft"))["value"],"keep me")
+    form.r["revision"] = refreshed["revision"]
+    eq("the same form submits after resume",form.send("Done")[0],200)
+
+    wait, _ = model("Pause deliveries",[step(0,"core.0",[1,2,3]),
+        task(1,[4],escalations=[dict(amounts=[["days","1"]],priority="high",reassign=[],email=[],message="")]),
+        step(2,"core.7",[4],timers=[dict(amounts=[["days","1"]])]),
+        step(3,"papillon.receive-message",[4],params=[dict(name="Correlation",type="Any Type",expr='"hold-key"')]),
+        step(4,"core.1",[])])
+    pid = start(wait)
+    tid = tasks(pid)["1"]
+    before = process(pid)["state"]
+    assert control(pid,"pause")==200
+    eq("upgrade explains that it must wait",adm("POST",base+f"processes/{pid}/upgrade",{})[0],423)
+    eq("paused task stays visible",next(t for t in adm("GET","/suite/api/home")[1]["tasks"] if t["id"]==tid)["processPaused"],True)
+    eq("task explains the pause",Screen(adm,kind="task",id=tid).r["task"]["processPaused"],True)
+    sender = Screen(adm,kind="preview",expression=f'a!buttonWidget(label:"Send",saveInto:a!sendMessage(processModel:"{wait.split("/")[-1]}",correlation:"hold-key",body:"kept"))')
+    assert sender.send("Send")[0]==200
+    due = f"payload->>'process'='{pid}'"
+    assert sql(f"update pp_job set run_at=now() where {due}")
+    time.sleep(1.2)
+    eq("pause preserves all three jobs without retries",sql_one(f"select string_agg(kind,',' order by kind),sum(attempts) from pp_job where {due}"),"escalation,message,timer|0")
+    eq("nothing advanced",process(pid)["state"],before)
+    assert control(pid,"resume")==200
+    assert until(lambda: sql_one(f"select count(*) from pp_job where {due}")=="0")
+    eq("the escalation ran",sql_one(f"select priority from pp_task where id={tid}"),"0")
+    assert Screen(adm,kind="task",id=tid).send("Done")[0]==200
+    eq("timer and message both arrived",process(pid)["status"],"completed")
+
+    # A cancelled child reports an error when its parent resumes. It must
+    # not discard the message already accepted on the parallel branch.
+    both, _ = model("Pause parallel results",[step(0,"core.0",[1,3]),sub,step(2,"core.1",[]),
+        step(3,"papillon.receive-message",[2],params=[dict(name="Correlation",type="Any Type",expr='"two"')])])
+    pid = start(both)
+    cid = int(sql_one(f"select id from pp_process where parent={pid}"))
+    assert control(pid,"pause")==200
+    assert adm("POST",base+f"processes/{cid}/cancel",{})[0]==200
+    sender = Screen(adm,kind="preview",expression=f'a!buttonWidget(label:"Send",saveInto:a!sendMessage(processModel:"{both.split("/")[-1]}",correlation:"two",body:"ready"))')
+    assert sender.send("Send")[0]==200
+    eq("parallel message queued",sql_one(f"select count(*) from pp_job where kind='message' and payload->>'process'='{pid}'"),"1")
+    assert control(pid,"resume")==200
+    assert until(lambda: sql_one(f"select count(*) from pp_job where kind='message' and payload->>'process'='{pid}'")=="0")
+    eq("only the child failure remains",[t["state"] for t in process(pid)["state"]["tokens"]],["error"])
+    assert adm("POST",base+f"processes/{pid}/cancel",{})[0]==200
+
+    # Replay the same generated order with and without pauses at arbitrary waits.
+    for seed in (23,67,105):
+        rng = random.Random(seed)
+        branches = list(range(2,rng.randrange(5,9)))
+        rng.shuffle(branches)
+        path, _ = model(f"Pause order {seed}",[step(0,"core.0",branches+[1]),sub | dict(to=[dict(to=10)]),
+            *(task(i,[10]) for i in branches),step(10,"core.1",[])])
+        order = branches+[11]
+        rng.shuffle(order)
+        pauses = set(rng.sample(order,rng.randrange(1,len(order)+1)))
+        def replay(held):
+            pid = start(path)
+            cid = int(sql_one(f"select id from pp_process where parent={pid}"))
+            work = tasks(pid) | tasks(cid)
+            for i in order:
+                form = Screen(adm,kind="task",id=work[str(i)])
+                if held and i in pauses:
+                    assert control(pid,"pause")==200
+                    eq(f"{seed} task {i} blocked",form.send("Done")[0],423)
+                    assert control(pid,"resume")==200
+                assert form.send("Done")[0]==200
+            return [(p["status"],p["state"]["done"],p["variables"]) for p in map(process,(pid,cid))]
+        plain = replay(False)
+        eq(f"{seed} both processes finished",[p[0] for p in plain],["completed","completed"])
+        eq(f"{seed} pausing does not change results",replay(True),plain)
+
+    section("Bulk process controls")
+    endpoint = "/suite/api/studio/monitor/processes"
+    def bulk(action, ids, who=adm):
+        code, result = who("POST",endpoint,dict(action=action,ids=ids))
+        assert code==200, result
+        return result
+    def matching(q, status="", who=adm):
+        code, result = who("GET",endpoint+"?q="+enc(q)+"&status="+status)
+        assert code==200, result
+        return result["processes"]
+    queue, _ = model("Bundle queue",[step(0,"core.0",[1]),task(1,[2]),step(2,"core.1",[])])
+    roles = {"ADMIN_OWNER":{"users":["admin","dee"]}}
+    assert adm("PUT",queue,dict(version=2,roles=roles))[0]==200
+    ids = [start(queue) for _ in range(3)]
+    other = start(tree)
+    app = adm("POST","/suite/api/studio/apps",dict(name="Bundle review",prefix="BQR"))[1]["uuid"]
+    assert adm("POST",f"/suite/api/studio/apps/{app}/members",dict(uuid=queue.split("/")[-1]))[0]==200
+    scoped = endpoint+"?app="+app
+    eq("application filter",sorted(p["id"] for p in adm("GET",scoped)[1]["processes"]),ids)
+    result = adm("POST",scoped,dict(action="pause",ids=[ids[2],other]))[1]
+    eq("even an administrator stays in the chosen application",[x["ok"] for x in result["results"]],[True,False])
+    eq("monitor shows the pause",next(p for p in adm("GET","/suite/api/studio/monitor?app="+app)[1]["processes"] if p["id"]==ids[2])["held"],True)
+    assert control(ids[2],"resume")==200
+    eq("ordinary user cannot run a batch",ben("POST",endpoint,dict(action="cancel",ids=ids))[0],403)
+    for invalid in ([],ids*2,ids+[0],list(range(1,1002))):
+        eq("invalid selection refused before writes",adm("POST",endpoint,dict(action="cancel",ids=invalid))[0],400)
+    eq("filter by model",sorted(p["id"] for p in matching("bundle QUEUE","active")),ids)
+    result = bulk("pause",[ids[0],other],designer)
+    eq("check each model independently",[r["ok"] for r in result["results"]],[True,False])
+    eq("paused filter",[p["id"] for p in matching("Bundle queue","held")],[ids[0]])
+    eq("no access through an ID",process(other)["held"],False)
+    eq("only the paused process resumes",bulk("resume",ids)["done"],1)
+    # An actual SQL exception after the first commit must leave both neighbours intact.
+    assert sql(f"""create function test_refuse_pause() returns trigger language plpgsql as $$
+        begin raise exception 'fixture failure'; end $$;
+        create trigger test_refuse_pause before update of held_by on pp_process
+        for each row when (new.id={ids[1]}) execute function test_refuse_pause()""")
+    try:
+        result = bulk("pause",ids)
+        eq("two successes and a refusal",(result["done"],result["refused"]),(2,1))
+        eq("separate commits around the error",[process(i)["held"] for i in ids],[True,False,True])
+        eq("the summary identifies each outcome",[(x["id"],x["ok"]) for x in result["results"]],list(zip(ids,[True,False,True])))
+    finally:
+        assert sql("drop trigger test_refuse_pause on pp_process; drop function test_refuse_pause()")
+    cid = int(sql_one(f"select id from pp_process where parent={other}"))
+    assert control(cid,"pause")==control(other,"pause")==200
+    eq("the child shows the ancestor pause",process(cid)["parentPaused"],True)
+    result = bulk("resume",[cid,other])
+    eq("resume parents first and report in selection order",[(r["id"],r["ok"]) for r in result["results"]],[(cid,True),(other,True)])
+    eq("cancel one child",bulk("cancel",[cid])["done"],1)
+    result = bulk("retry",[ids[0],other,ids[1]])
+    eq("retry only a failed process",[r["ok"] for r in result["results"]],[False,True,False])
+    check("different reasons for refusals","paused" in result["results"][0]["message"] and "no failed" in result["results"][2]["message"],result)
+    eq("retry made one replacement child",sql_one(f"select count(*) from pp_process where parent={other} and status='active'"),"1")
+    eq("cancel paused and running processes",bulk("cancel",ids+[other])["done"],4)
+    eq("repeat cancellation reports all ended",bulk("cancel",ids)["refused"],3)
+    eq("no selected task stays open",sql_one(f"select count(*) from pp_task where process=any(array{ids}) and status='assigned'"),"0")
+    eq("audit successful cancellations",sql_one(f"select count(*) from pp_audit where action='process-cancel' and target=any(array{[str(i) for i in ids]})"),"3")
+
+    # The filtered query looks past the dashboard's 300 rows. Keep just IDs and names in the fixture.
+    model_id = queue.split("/")[-1]
+    marker = "BQR limit " + str(other) + " "
+    assert sql(f"""insert into pp_process(model,model_version,name,status,pvs,state,initiator,ended_at)
+        select '{model_id}',2,'{marker}'||i,'completed','{{}}','{{}}','admin',now() from generate_series(1,1001) i""")
+    try:
+        cap = adm("GET",scoped+"&q="+enc(marker)+"&status=completed")[1]
+        eq("show truncation at 1,000",(len(cap["processes"]),cap["more"]),(1000,True))
+        eq("narrowing finds the oldest row",matching(marker+"1", "completed")[-1]["name"],marker+"1")
+    finally:
+        assert sql(f"delete from pp_process where model='{model_id}' and starts_with(name,'{marker}')")
+
+    section("Publish while a process is waiting")
     for seed, sequential in ((107,True), (831,False)):
         rng = random.Random(seed)
         branches = [1,5,6,7,8,13]

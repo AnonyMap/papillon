@@ -1247,6 +1247,7 @@ function grid(v, cx) {
   const search = v.showSearchBox && h('form', { class: 'search', role: 'search', onsubmit: e => { e.preventDefault(); searchFor(e.target.elements[0].value); } }, h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search', value: v.search || '', data: { f: id + '/search' }, onchange: e => searchFor(e.target.value) }));
   const download = v.showExportButton && cx.gridScreen && downloads('/suite/api/grids/export?' + new URLSearchParams({ screen: cx.gridScreen, id }), downloadGrid);
   const refresh = v.showRefreshButton && h('button', { type: 'button', class: 'icon-btn', title: 'Refresh', 'aria-label': 'Refresh', onclick: () => cx.send('', { refresh: true }) }, icon('refresh'));
+  const controls = search && refresh ? h('div', { class: 'grid-controls' }, search, refresh) : [search, refresh];
   // User filters: a dropdown each, or a checklist where several choices are allowed
   // Keep both ends of a range when the second change precedes the first reply.
   const fl = list(v.filterChoices), saved = Object.fromEntries(fl.map(f => [f.id, list(f.selected)]));
@@ -1265,7 +1266,7 @@ function grid(v, cx) {
       }
     }, class: 'uf' + (sel.length ? ' on' : '') }, h('summary', {}, sel.length ? `${name} (${sel.length})` : name), h('div', { class: 'uf-pop' }, opts.length ? opts.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', data: { f: JSON.stringify([id, f.id, o.id]) }, checked: sel.includes(o.id), onchange: e => choose(f.id, e.target.checked ? [...(current()[f.id] ?? []), o.id] : (current()[f.id] ?? []).filter(x => x !== o.id)) }), text(o.label))) : h('p', { class: 'muted' }, 'No choices'), sel.length > 0 && h('button', { type: 'button', class: 'linkish', onclick: () => choose(f.id, []) }, 'Clear')));
   }), presets, active && h('button', { type: 'button', class: 'linkish', onclick: () => op({ search: '', filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
-  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label), helpTip(v)), v.recordActions && actions({ actions: v.recordActions, display: v.actionsDisplay, style: v.actionsStyle, openActionsIn: v.openActionsIn }, cx), search, refresh, download, count),
+  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label), helpTip(v)), v.recordActions && actions({ actions: v.recordActions, display: v.actionsDisplay, style: v.actionsStyle, openActionsIn: v.openActionsIn }, cx), controls, download, count),
     search && smart && h('p', { class: 'help' }, smart + ' search is unavailable. Searching by keyword.'), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
     h('div', { style: { height, border: v.borderStyle === 'LIGHT_WITH_OUTER_BORDERS' ? '1px solid var(--line)' : null }, role: 'region', tabindex: 0, 'aria-label': text(v.label) || 'Grid', class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: v.shadeAlternateRows ? 'table shaded' : 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'data-heading': c.sortKey ? text(c.label) : null, 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label), helpTip(c), c.accessibilityText && h('span', { class: 'sr' }, text(c.accessibilityText))); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
@@ -2161,7 +2162,15 @@ export function runScreen(el, opened, o) {
   };
   el.addEventListener('input', touched);
   let conflict;
+  function pauseNotice() {
+    return h('p', { class: 'notice paused-task', role: 'status' }, 'This process is paused. You can submit this form when it resumes.');
+  }
   function failed(e) {
+    if (opened.task && e.code === 423) {
+      opened.task.processPaused = true;
+      if (!el.querySelector('.paused-task')) el.prepend(pauseNotice());
+      return toast(e.message, true);
+    }
     if (e.code === 409 || opened.task && /isn.t assigned to you|no longer open/.test(e.message)) {
       if (!conflict) {
         conflict = h('p', { class: 'notice bad', role: 'alert', tabindex: -1 }, e.message, opened.task
@@ -2341,7 +2350,9 @@ export function runScreen(el, opened, o) {
           return await enter(r.nextTask);
         }
         if (r.done) { finished = true; clearTimeout(refreshTimer); o.done?.(r.nextTask, r); return; }
-        const kept = displayed === ui && !press && !picking && !held && !later && busy === 1 && !r.problems &&
+        const pauseChanged = opened.task && r.processPaused !== undefined && opened.task.processPaused !== r.processPaused;
+        if (pauseChanged) opened.task.processPaused = r.processPaused;
+        const kept = !pauseChanged && displayed === ui && !press && !picking && !held && !later && busy === 1 && !r.problems &&
           !Object.keys(cx.errors).length && echoed(ui, r.ui, id, body.value);
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
@@ -2416,7 +2427,7 @@ export function runScreen(el, opened, o) {
     const index = owner && peers(owner).indexOf(a);
     const back = keepEditor(el);
     if (drawnShifts !== shifts) for (const id of cx.invalid.keys()) if (byPlace(id)) cx.invalid.delete(id);
-    const children = [render(ui, cx), opened.task?.back && !o.design && h('p', {}, h('button', { type: 'button', class: 'btn', data: { f: '#back' }, onclick: goBack }, 'Go back'))].flat(9).filter(Boolean);
+    const children = [opened.task?.processPaused && pauseNotice(), render(ui, cx), opened.task?.back && !opened.task.processPaused && !o.design && h('p', {}, h('button', { type: 'button', class: 'btn', data: { f: '#back' }, onclick: goBack }, 'Go back'))].flat(9).filter(Boolean);
     // Chromium fires change and blur while replacing the focused input.
     // The replacement below carries its draft and saves on a real blur.
     const replacement = keep && children.flatMap(child => child.nodeType === 1 ?

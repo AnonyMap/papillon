@@ -172,8 +172,24 @@ export async function quickTasks(process) {
       go('/suite/tasks/' + r.task);
     }, 'small')));
 }
+export function pauseButton(p, reload) {
+  if (!['active', 'paused'].includes(p.status)) return null;
+  if (p.parentPaused) return h('span', { class: 'muted' }, 'Resume the parent first');
+  return btn(p.held ? 'Resume' : 'Pause', async e => {
+    const box = e.currentTarget.closest('dialog');
+    await stay(api('POST', 'processes/' + p.id + (p.held ? '/resume' : '/pause'), {}));
+    box?.close();
+    await reload();
+  }, 'small');
+}
+
+export function processStatus(p) {
+  if (p.held) return p.status === 'paused' ? 'Paused · Stopped on an error' : 'Paused';
+  return p.status === 'paused' ? 'Stopped on an error' : p.status;
+}
+
 export function upgradeButton(p, reload) {
-  if (!['active', 'paused'].includes(p.status) || !(p.latest > p.version)) return null;
+  if (p.held || !['active', 'paused'].includes(p.status) || !(p.latest > p.version)) return null;
   return btn('Upgrade', async () => {
     if (!await confirmBox('Upgrade process ' + p.id + '?', 'Move from version ' + p.version + ' to ' + p.latest + '. Existing tasks stay assigned. Anyone with a task open will need to reopen it.', 'Upgrade process')) return;
     await stay(api('POST', 'admin/processes/' + p.id + '/upgrade?version=' + p.latest));
@@ -668,7 +684,7 @@ start();
 
 // The two monitoring surfaces use the same snapshot and stale-write check.
 export function repairButton(p, reload) {
-  if (!['active', 'paused'].includes(p.status)) return null;
+  if (p.held || !['active', 'paused'].includes(p.status)) return null;
   return btn('Repair', async () => {
     const here = onPage(), url = 'processes/' + p.id + '/repair', x = await api('GET', url);
     const { typeName } = await import("./studio.js");

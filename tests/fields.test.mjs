@@ -23,3 +23,29 @@ test('locale-aware separators preserve magnitude and precision', () => {
   for (const number of ['1,2,3', '1 23', '1.234,56', '1e3', '-', '123,']) assert.throws(() => read('Decimal', number, 'en'), /number/);
   assert.throws(() => read('Integer', '1,2', 'de'), /whole number/);
 });
+
+test('the table name preview trims, lowercases ASCII and replaces each unsupported character once', () => {
+  const studio = readFileSync(new URL('../web/studio.js', import.meta.url), 'utf8');
+  const name = runInNewContext(studio.slice(studio.indexOf('function databaseName('), studio.indexOf('/** Creates an object,')) + '\ndatabaseName');
+  assert.equal(name('  Work Orders-😀42  '), 'work_orders__42');
+  assert.equal(name('café.北'), 'caf___');
+  assert.equal(name('work_orders_42'), 'work_orders_42');
+});
+
+test('an unavailable site record returns to the same page, leaving other errors to the router', async () => {
+  const run = readFileSync(new URL('../web/run.js', import.meta.url), 'utf8');
+  let code;
+  const record = runInNewContext(run.slice(run.indexOf('async function record('), run.indexOf('/**\n * A site')) + '\nrecord', {
+    api: async () => { throw Object.assign(Error('Private name'), { code }); },
+    visit: () => () => {}, h: (tag, props, text) => text, link: href => href
+  });
+  const base = '/suite/sites/test/page/my-list', args = ['type', '7'];
+  for (code of [400, 403, 404]) {
+    const { body } = await record(args, base);
+    assert.equal(body.at(-1), base);
+    assert.doesNotMatch(body.join(' '), /Private name/);
+    await assert.rejects(record(args, null), { code });
+  }
+  code = 503;
+  await assert.rejects(record(args, base), { code });
+});

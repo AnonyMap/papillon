@@ -128,6 +128,10 @@ function objectPrefix(name, prefix = '') {
 }
 function reviewApp(r, p) { if (!r.made.length) return; dialog('Review Application Security', [h('p', {}, r.made.some(m => m.kind === 'group') ? ['Administrators of the application can change and secure everything in it. Users can see and use it. Add people to these groups in ', h('a', { href: '/suite/admin/groups', target: '_blank' }, 'Users'), '.'] : 'These folders were created. No groups were made, because only administrators can create them.'), table(['Generated', 'Type', 'Purpose'], r.made.map(m => [h('span', { class: 'nm' }, kindIcon(m.kind), `${p} ${m.name}`), KIND[m.kind], { Users: 'Viewer of the application and its objects', Administrators: 'Administrator of the application and its objects', 'Process Models': 'Save process models here', 'Rules & Constants': 'Save rules, interfaces and constants here', 'Knowledge Center': 'Holds document folders', Artifacts: 'Pictures and icons', 'Application Documentation': 'Documents about the application' }[m.name]]))], [['Done', () => {}, 'primary']], 'big'); }
 const SIMPLE = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'Time', 'User'], REFS = { ProcessReport: 'processReport', Group: 'group', Document: 'document', Folder: 'folder', ProcessModel: 'processModel', RecordType: 'recordType', TempoFeed: 'tempoFeed' };
+// Match create_object in studio.rs, including one underscore per Unicode character.
+function databaseName(value) {
+  return value.trim().replace(/[^a-zA-Z0-9]/gu, '_').toLowerCase();
+}
 /** Creates an object, then shows its security unless a folder decides it, then opens it. */
 export async function createBox(kind, app, done, opener) {
   const here = onPage();
@@ -183,7 +187,12 @@ export async function createBox(kind, app, done, opener) {
     const p = input(), t = input();
     follow(p, () => n.value.trim() ? n.value.replace(/y$/, 'ie') + 's' : '');
     follow(t, () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''));
-    const manual = field('Database table', t, 'An existing table, or a new one to create');
+    const hint = h('span', { role: 'status' }, 'An existing table, or a new one to create');
+    const manual = field('Database table', t, hint);
+    t.addEventListener('input', () => {
+      const name = databaseName(t.value);
+      hint.textContent = name && name !== t.value ? 'The database table will be named ' + name + '.' : 'An existing table, or a new one to create';
+    });
     const source = select([['', 'Database table'], ...all.filter(o => o.kind === 'rule').map(o => [o.uuid, o.name])], '');
     const database = h('div', {}, manual);
     source.onchange = () => { database.hidden = !!source.value; };
