@@ -279,6 +279,12 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     for step in &state.quick { check(*step)? }
     for step in state.first.keys() { check(*step)? }
     for (step, arrivals) in &state.arrived { if !arrivals.is_empty() { check(*step)? } }
+    // The last edge into a join can survive even when a new route cuts off
+    // its source. Quick task copies finish without following that route.
+    let live: Vec<_> = state.tokens.iter().filter(|t| t.quick_by.is_none()).map(|t| t.node).collect();
+    if let Some(reason) = new.stuck_join(&state.arrived, &live) {
+        bail!("Cannot upgrade to version {target}. {reason}")
+    }
     for pv in &old.pvs {
         if !new.pvs.iter().any(|p| p.name == pv.name && p.ty == pv.ty) { bail!("Process variable {} was removed or changed type", pv.name) }
     }
@@ -501,7 +507,11 @@ pub fn back(h: &PHost, id: i64) -> Result<i64> {
     let Some(r) = r else { return no() };
     if t.instance.is_some() || next_task(h, t.process, r.get(4), r.get(0))? != Some(id) { return no() }
     let (node, origin): (i64, i64) = (r.get(1), r.get(5));
-    resume(h, t.process, &|e, s, _| { e.back(s, t.token, node, origin)?; Ok(true) })?;
+    // Skip only the initial shared assignment mail. Keep the task's notify
+    // setting for later returns, reassignments and escalations.
+    let mut reopening = h.scoped(h.reg.clone(), h.user.clone());
+    reopening.reopening = Some((t.process, node));
+    resume(&reopening, t.process, &|e, s, _| { e.back(s, t.token, node, origin)?; Ok(true) })?;
     // A task for a group is theirs again without another Accept, if they are still one of its people
     let shared = h.c.borrow_mut().query_opt("select t.id from pp_task t join pp_process p on p.id=t.process where p.id=$1 and t.id>$2 and t.status='assigned'
         and (p.state->'tokens'->0->>'id')::bigint=t.token and exists(select 1 from pp_task_assignee a where a.task=t.id and (a.kind='group' and a.id=any($3) or a.kind='user' and lower(a.id)=lower($4)))

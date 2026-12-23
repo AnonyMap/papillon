@@ -358,6 +358,12 @@ main.portal:has(> .screen > .header-page:only-child, > .screen > .form > .full-h
 .form:has(> .full-header) { max-width: none; }
 .form:has(> .full-header) > :not(.full-header) { max-width: 860px; margin-inline: auto; padding-inline: 16px; }
 .document-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; border: 1px solid var(--line); border-radius: var(--r); padding: 16px; overflow-wrap: anywhere; }
+.slide-preview { overflow: auto; min-width: 0; }
+.slide-card { margin-top: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--r); white-space: pre-wrap; }
+.slide-card h3 { margin: 0; }
+.slide-card h3 span { display: block; font-size: .85rem; font-weight: 500; }
+.slide-card ul { padding-inline-start: 1.4em; }
+.slide-card li, .slide-card p { margin-block: .4em; }
 .word-preview { overflow: auto; white-space: pre-wrap; min-width: 0; }
 .word-preview .scroll { overflow: auto; }
 .word-preview td { min-width: 72px; white-space: pre-wrap; }

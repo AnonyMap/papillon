@@ -30,16 +30,17 @@ pub fn read(cfg: &Config, row: &postgres::Row, i: usize) -> Result<Vec<u8>> {
     Ok(row.get(i))
 }
 
-/// Only read the document body or first slide. Never follow relationships,
-/// render embedded markup, or extract files to disk.
-pub fn excerpt(ext: &str, bytes: &[u8]) -> Option<String> { text(ext, bytes, 8192) }
+/// Plain text for older clients. Use the same slide selection as the viewer.
+pub fn excerpt(ext: &str, bytes: &[u8]) -> Option<String> {
+    if ext == "pptx" { return crate::slides::excerpt(bytes) }
+    text(ext, bytes, 8192)
+}
 
-/// The text of a Word, PowerPoint (first slide) or OpenDocument file, up to `limit` bytes.
+/// The text of a Word or OpenDocument file, up to `limit` bytes.
 pub fn text(ext: &str, bytes: &[u8], limit: usize) -> Option<String> {
     use std::io::{Cursor, Read};
     let part = match ext {
         "docx" => "word/document.xml",
-        "pptx" => "ppt/slides/slide1.xml",
         "odt" | "odp" => "content.xml",
         _ => return None,
     };

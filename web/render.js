@@ -1905,14 +1905,33 @@ function wordBlocks(blocks) {
   }
   return out;
 }
-function wordPreview(id, file, height, disabled) {
-  const box = h('div', { class: 'word-preview', inert: disabled, role: 'region', tabindex: 0,
+function slideCard(slide) {
+  const body = [];
+  let bullets;
+  for (const p of slide.paragraphs) {
+    if (p.bullet) {
+      if (!bullets) { bullets = h('ul', {}); body.push(bullets); }
+      bullets.append(h('li', { 'aria-level': p.level + 1, style: { marginInlineStart: p.level + 'em' } }, p.text));
+    } else { bullets = null; body.push(h('p', {}, p.text)); }
+  }
+  return h('article', { class: 'slide-card' },
+    h('h3', {}, h('span', { class: 'muted' }, 'Slide ' + slide.number), slide.title),
+    body, !body.length && !slide.title && h('p', { class: 'muted' }, 'No slide text.'));
+}
+function officePreview(id, file, height, disabled, preview) {
+  const box = h('div', { class: preview === 'word' ? 'word-preview' : 'slide-preview', inert: disabled, role: 'region', tabindex: 0,
     'aria-label': file + ' preview', style: { maxHeight: height } }, 'Loading preview…');
-  api('GET', 'documents/' + encodeURIComponent(id) + '?preview=word').then(p => {
+  api('GET', 'documents/' + encodeURIComponent(id) + '?preview=' + preview).then(p => {
     if (p.note) return fill(box, h('span', { class: 'muted' }, p.note));
-    fill(box, p.header && h('div', { class: 'word-header' }, p.header),
-      wordBlocks(p.blocks), h('div', { class: 'muted' },
-        (p.more ? 'Preview shortened. ' : '') + 'Pictures and page layout are omitted. Download the file to see everything.'));
+    if (preview === 'slides') {
+      fill(box, h('div', { class: 'muted' }, (p.more ? 'Preview shortened. ' : '') +
+        'Text only. Hidden slides and speaker notes are omitted. Download the file to see everything.'),
+        p.slides.length ? p.slides.map(slideCard) : 'No visible slides in this preview.');
+    } else {
+      fill(box, p.header && h('div', { class: 'word-header' }, p.header),
+        wordBlocks(p.blocks), h('div', { class: 'muted' },
+          (p.more ? 'Preview shortened. ' : '') + 'Pictures and page layout are omitted. Download the file to see everything.'));
+    }
   }).catch(e => fill(box, h('span', { class: 'muted' }, e.message)));
   return box;
 }
@@ -1923,7 +1942,7 @@ function viewer(v, cx) {
   const card = h('div', { class: 'document-card', 'aria-live': 'polite' }, 'Loading document…');
   api('GET', 'documents/' + encodeURIComponent(id) + '?preview=card').then(({ name, ext, size }) => {
     const kind = ext.toLowerCase(), file = ext ? name + '.' + ext : name;
-    const office = ['pptx', 'odt', 'odp'].includes(kind);
+    const office = ['odt', 'odp'].includes(kind);
     const sheet = ['xlsx', 'xls', 'csv', 'tsv'].includes(kind);
     const inline = office || ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'txt', 'md', 'json', 'log'].includes(kind);
     const page = Number(plain(v.initialPageDisplay)), phrase = text(v.highlightedText).trim();
@@ -1933,10 +1952,10 @@ function viewer(v, cx) {
     const fragment = kind === 'pdf' && options.length ? '#' + options.join('&') : '';
     const symbol = { doc: 'file-word', docx: 'file-word', xls: 'file-excel', xlsx: 'file-excel', csv: 'file-excel', ppt: 'file-powerpoint', pptx: 'file-powerpoint', pdf: 'file-pdf' }[kind] || 'file';
     fill(card, h('div', {}, icon(symbol), ' ', h('strong', {}, file), h('span', { class: 'muted' }, ' · ' + size.toLocaleString() + ' bytes')),
-      office && h('div', { class: 'muted' }, kind === 'pptx' ? 'Text preview of slide 1' : 'Text preview'),
+      office && h('div', { class: 'muted' }, 'Text preview'),
       inline && h('iframe', { src: url + '?preview=1' + fragment, inert: v.disabled, title: text(v.altText || v.label) || file,
         style: { width: '100%', border: '0', height: HEIGHT[v.height] || '420px' } }),
-      kind === 'docx' && wordPreview(id, file, HEIGHT[v.height] || '420px', v.disabled),
+      ['docx', 'pptx'].includes(kind) && officePreview(id, file, HEIGHT[v.height] || '420px', v.disabled, kind === 'docx' ? 'word' : 'slides'),
       sheet && sheetPreview(id, file, HEIGHT[v.height] || '420px', v.disabled),
       !v.disabled && !v.hideDownload && h('a', { href: url, download: true }, icon('download'), ' Download document'));
   }).catch(e => fill(card, h('span', { class: 'muted' }, e.message)));

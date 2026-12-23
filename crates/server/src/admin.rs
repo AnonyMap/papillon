@@ -150,6 +150,93 @@ pub fn load_calendar(c: &mut impl postgres::GenericClient, key: &str) -> Result<
     cal.validate()?;
     Ok(cal)
 }
+// Older API callers expect a bare array. The console asks for one extra row
+// so it can offer another page without counting (or fetching) every match.
+fn history(c: &mut crate::db::Conn, r: &Req, list: &str) -> Result<Resp> {
+    let paged = r.q("page").as_deref() == Some("1");
+    let limit: i64 = if paged { 51 } else if matches!(list, "logins" | "deployments" | "outbox") { 100 } else { 200 };
+    let q = r.q("q").unwrap_or_default();
+    let q = q.trim();
+    let status = r.q("status").unwrap_or_default();
+    let before = r.q("before");
+    let mut rows: Vec<J> = if list == "deployments" {
+        // Deployment IDs are UUIDs. Keep the timestamp and the tie breaker,
+        // even if the last deployment is reviewed between requests.
+        let (at, id) = match before.as_deref() {
+            None => (None, ""),
+            Some(v) => match v.split_once('|') {
+                Some((at, id)) if !id.is_empty() => (Some(at.parse::<Time>().map_err(|_| crate::http::Http(400, "Invalid deployment cursor".into()))?), id),
+                _ => return deny(400, "Invalid deployment cursor"),
+            },
+        };
+        c.query("select id,kind,name,status,by,at,summary from pp_deployment
+            where ($1::timestamptz is null or (at,id)<($1,$2)) and ($3='' or status=$3)
+            and ($4='' or strpos(lower(concat_ws(' ',name,kind,by,id)),lower($4))>0)
+            order by at desc,id desc limit $5", &[&at,&id,&status,&q,&limit])?.iter().map(|x| json!({
+                "id": x.get::<_, String>(0), "kind": x.get::<_, String>(1), "name": x.get::<_, String>(2),
+                "status": x.get::<_, String>(3), "by": x.get::<_, String>(4), "at": x.get::<_, Time>(5), "summary": x.get::<_, J>(6)
+            })).collect()
+    } else {
+        let before = before.map(|v| v.parse::<i64>()).transpose().map_err(|_| crate::http::Http(400, "Invalid history ID".into()))?;
+        let args: &[&(dyn postgres::types::ToSql + Sync)] = &[&before,&status,&q,&limit];
+        match list {
+            "logins" => c.query("select * from (select id,case when ok or exists (select 1 from pp_user u where lower(u.username)=lower(l.username))
+                then l.username else '(no such account)' end as account,ip,ok,at from pp_login l
+                where ($1::bigint is null or id<$1) and ($2='' or case when ok then 'success' else 'failed' end=$2)) masked
+                where $3='' or strpos(lower(account || ' ' || ip),lower($3))>0 order by id desc limit $4", args)?.iter().map(|x| json!({
+                    "id": x.get::<_, i64>(0), "username": x.get::<_, String>(1), "ip": x.get::<_, String>(2),
+                    "ok": x.get::<_, bool>(3), "at": x.get::<_, Time>(4)
+                })).collect(),
+            "processes" => c.query("select p.id,p.name,p.status,p.initiator,p.started_at,p.ended_at,p.state->'tokens',o.name,p.model_version,o.version
+                from pp_process p left join pp_object o on o.uuid=p.model and not o.deleted
+                where ($1::bigint is null or p.id<$1) and ($2='' or p.status=$2)
+                and ($3='' or strpos(lower(p.name || ' ' || p.initiator || ' ' || p.id),lower($3))>0
+                    or p.model in (select uuid from pp_object where not deleted and strpos(lower(name),lower($3))>0))
+                order by p.id desc limit $4", args)?.iter().map(|x| {
+                    let mut tokens = papillon_expr::encrypted::masked(x.get::<_, Option<J>>(6).unwrap_or_default());
+                    for t in tokens.as_array_mut().into_iter().flatten().filter_map(J::as_object_mut) { t.remove("results"); }
+                    json!({ "id": x.get::<_, i64>(0), "name": x.get::<_, String>(1), "status": x.get::<_, String>(2),
+                        "initiator": x.get::<_, String>(3), "startedAt": x.get::<_, Time>(4), "endedAt": x.get::<_, Option<Time>>(5),
+                        "model": x.get::<_, Option<String>>(7), "tokens": tokens, "version": x.get::<_, i32>(8), "latest": x.get::<_, Option<i32>>(9) })
+                }).collect(),
+            "jobs" => {
+                let order = if paged { "id desc" } else { "run_at,id" };
+                c.query(&format!("select id,kind,attempts,error,case when run_at='infinity' then null else run_at end from pp_job
+                    where ($1::bigint is null or id<$1) and ($2='' or case when run_at='infinity' then 'failed' else 'waiting' end=$2)
+                    and ($3='' or strpos(lower(concat_ws(' ',kind,error,id)),lower($3))>0) order by {order} limit $4"), args)?.iter().map(|x| json!({
+                        "id": x.get::<_, i64>(0), "kind": x.get::<_, String>(1), "attempts": x.get::<_, i32>(2),
+                        "error": x.get::<_, Option<String>>(3), "runAt": x.get::<_, Option<Time>>(4)
+                    })).collect()
+            }
+            "outbox" => c.query("select id,recipients,subject,body,status,at,error from pp_outbox
+                where ($1::bigint is null or id<$1) and ($2='' or status=$2)
+                and ($3='' or strpos(lower(concat_ws(' ',recipients,subject,body,error)),lower($3))>0)
+                order by id desc limit $4", args)?.iter().map(|x| json!({
+                    "id": x.get::<_, i64>(0), "to": x.get::<_, String>(1), "subject": x.get::<_, String>(2), "body": x.get::<_, String>(3),
+                    "status": x.get::<_, String>(4), "at": x.get::<_, Time>(5), "error": x.get::<_, Option<String>>(6)
+                })).collect(),
+            "audit" => c.query("select a.id,a.at,a.username,a.action,a.target,a.detail,o.name from pp_audit a
+                left join pp_object o on o.uuid=a.target and not o.deleted
+                where a.action not like 'sign-in%' and ($1::bigint is null or a.id<$1) and ($2='' or a.action=$2)
+                and ($3='' or strpos(lower(a.username || ' ' || a.action || ' ' || a.target || ' ' || a.detail),lower($3))>0
+                    or a.target in (select uuid from pp_object where not deleted and strpos(lower(name),lower($3))>0))
+                order by a.id desc limit $4", args)?.iter().map(|x| json!({
+                    "id": x.get::<_, i64>(0), "at": x.get::<_, Time>(1), "user": x.get::<_, String>(2), "action": x.get::<_, String>(3),
+                    "target": x.get::<_, String>(4), "detail": x.get::<_, String>(5), "name": x.get::<_, Option<String>>(6)
+                })).collect(),
+            _ => unreachable!(),
+        }
+    };
+    if !paged { return Ok(Resp::json(J::Array(rows))) }
+    let next = if rows.len() == limit as usize {
+        rows.pop();
+        let last = rows.last().unwrap();
+        Some(if list == "deployments" { format!("{}|{}", last["at"].as_str().unwrap(), last["id"].as_str().unwrap()) }
+            else { last["id"].to_string() })
+    } else { None };
+    Ok(Resp::json(json!({ "rows": rows, "next": next })))
+}
+
 pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp> {
     let js = |j: J| Ok(Resp::json(j));
     let ok = || Ok(Resp::json(json!({ "ok": true })));
@@ -250,9 +337,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             note("two-step-reset", n);
             ok()
         }
-        ("GET", ["logins"]) => js(json!(c.query("select case when ok or exists (select 1 from pp_user u where lower(u.username)=lower(l.username)) then l.username else '(no such account)' end,ip,ok,at from pp_login l order by at desc limit 100", &[])?.iter().map(|x| json!({
-            "username": x.get::<_, String>(0), "ip": x.get::<_, String>(1), "ok": x.get::<_, bool>(2), "at": x.get::<_, Time>(3)
-        })).collect::<Vec<_>>())),
+        ("GET", [list @ ("logins" | "processes" | "jobs" | "deployments" | "outbox" | "audit")]) => history(&mut c, r, list),
         ("GET", ["users"]) => js(json!(c.query("select username,first_name,last_name,email,role,active,created_at,last_sign_in, exists(select 1 from pp_user_locks(u.username,$1,$2)), supervisor, department, zone, expires_on::text from pp_user u order by lower(username)", &[&auth::policy().lockout_minutes, &auth::policy().max_failures])?.iter().map(|x| json!({ "username": x.get::<_, String>(0), "firstName": x.get::<_, String>(1), "lastName": x.get::<_, String>(2), "email": x.get::<_, String>(3), "role": x.get::<_, String>(4), "active": x.get::<_, bool>(5), "lastLogin": x.get::<_, Option<Time>>(7), "locked": x.get::<_, bool>(8), "supervisor": x.get::<_, Option<String>>(9), "department": x.get::<_, String>(10), "zone": x.get::<_, String>(11), "expires": x.get::<_,Option<String>>(12) })).collect::<Vec<_>>())),
         ("POST", ["users"]) => {
             let j = r.json()?;
@@ -444,13 +529,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["keys"]) => js(json!(c.query("select id,name,username,created_at,last_used,expires from pp_api_key order by created_at desc", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "name": x.get::<_, String>(1), "username": x.get::<_, String>(2), "createdAt": x.get::<_, Time>(3), "lastUsed": x.get::<_, Option<Time>>(4), "expires": x.get::<_, Option<Time>>(5) })).collect::<Vec<_>>())),
         ("POST", ["keys"]) => { let j = r.json()?; let days = serde_json::from_value(j["days"].clone()).context("Enter a whole number of days")?; let k = add_key(&mut c, j["name"].as_str().unwrap_or(""), j["username"].as_str().unwrap_or(""), days, &u.username)?; note("api-key-create", j["name"].as_str().unwrap_or("")); js(json!({ "key": k })) }
         ("DELETE", ["keys", id]) => { revoke_key(&mut c,id,&u.username)?; note("api-key-delete", id); ok() }
-        ("GET", ["processes"]) => {
-            let st = r.q("status").unwrap_or_default();
-            js(json!(c.query("select p.id,p.name,p.status,p.initiator,p.started_at,p.ended_at,p.state,o.name,p.model_version,o.version from pp_process p left join pp_object o on o.uuid=p.model and not o.deleted where ($1='' or p.status=$1) order by p.id desc limit 200", &[&st])?.iter().map(|x| { let mut s = papillon_expr::encrypted::masked(x.get(6)); for t in s["tokens"].as_array_mut().into_iter().flatten().filter_map(J::as_object_mut) { t.remove("results"); } json!({ "id": x.get::<_, i64>(0), "name": x.get::<_, String>(1), "status": x.get::<_, String>(2), "initiator": x.get::<_, String>(3), "startedAt": x.get::<_, Time>(4), "endedAt": x.get::<_, Option<Time>>(5), "model": x.get::<_, Option<String>>(7), "tokens": s["tokens"], "version": x.get::<_, i32>(8), "latest": x.get::<_, Option<i32>>(9) }) }).collect::<Vec<_>>()))
-        }
         ("GET", ["processes", id]) => { let x = c.query_opt("select name,status,state,pvs,model from pp_process where id=$1", &[&id.parse::<i64>()?])?.context("No such process")?; js(json!({ "name": x.get::<_, String>(0), "status": x.get::<_, String>(1), "state": papillon_expr::encrypted::masked(x.get(2)), "variables": papillon_expr::encrypted::masked(x.get(3)), "model": x.get::<_, String>(4) })) }
         ("POST", ["processes", id, act]) => { drop(c); let id: i64 = id.parse()?; tx(app, u, |h| match *act { "upgrade" => proc::upgrade(h, id, r.q("version").map(|v| v.parse()).transpose()?), "retry" => proc::retry(h, id), "cancel" => proc::cancel(h, id), _ => deny(404, "Not found") })?; note(&format!("process-{act}"), &id.to_string()); ok() }
-        ("GET", ["jobs"]) => js(json!(c.query("select id,kind,attempts,error,case when run_at='infinity' then null else run_at end from pp_job order by run_at limit 200", &[])?.iter().map(|x| json!({ "id": x.get::<_, i64>(0), "kind": x.get::<_, String>(1), "attempts": x.get::<_, i32>(2), "error": x.get::<_, Option<String>>(3), "runAt": x.get::<_, Option<Time>>(4) })).collect::<Vec<_>>())),
         ("POST", ["jobs", "retry"]) => {
             let mut t = c.transaction()?;
             // A step takes one message. Of several parked for the same one, the first is enough
@@ -475,20 +555,17 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if n == 0 { return deny(409, "This job is gone, or another message is already on its way to the same step") }
             ok()
         }
-        ("GET", ["deployments"]) => js(json!(c.query("select id,kind,name,status,by,at,summary from pp_deployment order by at desc limit 100", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "kind": x.get::<_, String>(1), "name": x.get::<_, String>(2), "status": x.get::<_, String>(3), "by": x.get::<_, String>(4), "at": x.get::<_, Time>(5), "summary": x.get::<_, J>(6) })).collect::<Vec<_>>())),
         ("POST", ["deployments", id, verdict @ ("approve" | "reject")]) => {
             let j = r.json().unwrap_or(json!({}));
             crate::deploy::review(app, id, &u.username, *verdict == "approve", j["note"].as_str().unwrap_or("").trim())?;
             ok()
         }
-        ("GET", ["outbox"]) => js(json!(c.query("select id,recipients,subject,body,status,at,error from pp_outbox order by id desc limit 100", &[])?.iter().map(|x| json!({ "id": x.get::<_, i64>(0), "to": x.get::<_, String>(1), "subject": x.get::<_, String>(2), "body": x.get::<_, String>(3), "status": x.get::<_, String>(4), "at": x.get::<_, Time>(5), "error": x.get::<_, Option<String>>(6) })).collect::<Vec<_>>())),
         ("GET", ["unused-files"]) => crate::documents::list_unused(&mut c),
         ("POST", ["unused-files", "delete"]) => {
             let j = r.json()?;
             let ids: Vec<String> = serde_json::from_value(j["ids"].clone()).context("Send the files to delete")?;
             crate::documents::delete_unused(&mut c, &u.username, &ids)
         }
-        ("GET", ["audit"]) => { let reg = app.store.fresh(&mut c)?; js(json!(c.query("select at,username,action,target,detail from pp_audit where action not like 'sign-in%' order by id desc limit 200", &[])?.iter().map(|x| json!({ "at": x.get::<_, Time>(0), "user": x.get::<_, String>(1), "action": x.get::<_, String>(2), "target": x.get::<_, String>(3), "name": reg.get(&x.get::<_, String>(3)).map(|o| o.name.clone()), "detail": x.get::<_, String>(4) })).collect::<Vec<_>>())) },
         ("GET", ["logs", f]) => match app.log.tail(f, 500) { Some(l) => js(json!(l)), None => deny(404, "No such log") },
         ("POST", ["plugins","components"]) => {
             let file = r.parts.iter().find(|p| p.name=="file").context("Choose a component ZIP")?;

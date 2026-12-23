@@ -37,6 +37,8 @@ pub struct PHost<'a> { pub app: &'a App, pub c: Rc<RefCell<Conn>>, pub reg: Arc<
     /// Serving a portal visitor, including while their page first opens, before it has a screen
     pub in_portal: Cell<bool>, tx: Cell<bool>, depth: Cell<u32>, guards: RefCell<Option<Arc<records::Guards>>>, guarding: Cell<bool>, in_source: Cell<bool>, render_users: RefCell<Option<RenderUsers>>, calendar: RefCell<std::collections::HashMap<String, Arc<Calendar>>>, /// Set when this request changed data through a smart service or a record write
     pub wrote: Cell<bool>,
+    /// Process and step being reopened by Back. Shared work is immediately accepted.
+    pub reopening: Option<(i64, i64)>,
     /// Processes further up that wait, unsaved, for what runs now
     completing: Rc<RefCell<Vec<i64>>>,
     /// Who moves the process on, while a step runs as its designer
@@ -47,12 +49,12 @@ pub struct Nested(Option<Rc<RefCell<Vec<i64>>>>);
 impl Drop for Nested { fn drop(&mut self) { if let Some(l) = &self.0 { l.borrow_mut().pop(); } } }
 impl<'a> PHost<'a> {
     pub fn new(app: &'a App, mut c: Conn, user: User) -> Any<Self> { let reg = app.store.fresh(&mut c)?; Ok(Self::connected(app, c, user, reg, false)) }
-    pub fn connected(app: &'a App, c: Conn, user: User, reg: Arc<Registry>, in_transaction: bool) -> Self { Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, completing: Default::default(), runner: None, pid: Cell::new(0), portal_screen: RefCell::new(None), in_portal: Cell::new(false), tx: Cell::new(in_transaction), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false), uploads: Default::default() } }
+    pub fn connected(app: &'a App, c: Conn, user: User, reg: Arc<Registry>, in_transaction: bool) -> Self { Self { app, c: Rc::new(RefCell::new(c)), current: reg.clone(), reg, user, reopening: None, completing: Default::default(), runner: None, pid: Cell::new(0), portal_screen: RefCell::new(None), in_portal: Cell::new(false), tx: Cell::new(in_transaction), depth: Cell::new(0), guards: RefCell::new(None), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false), uploads: Default::default() } }
     // Share the transaction, never cached permissions. A nested process starts
     // against the current registry even when its caller uses old data types.
     pub fn scoped(&self, reg: Arc<Registry>, user: User) -> Self {
         Self { app: self.app, c: self.c.clone(), reg, current: self.current.clone(), user,
-            pid: self.pid.clone(), completing: self.completing.clone(), runner: None, portal_screen: self.portal_screen.clone(), in_portal: self.in_portal.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
+            pid: self.pid.clone(), reopening: self.reopening, completing: self.completing.clone(), runner: None, portal_screen: self.portal_screen.clone(), in_portal: self.in_portal.clone(), tx: self.tx.clone(), depth: self.depth.clone(),
             guards: Default::default(), guarding: Cell::new(false), in_source: Cell::new(false), render_users: Default::default(), calendar: Default::default(), wrote: Cell::new(false), uploads: Default::default() }
     }
     /// What record-level security lets this person see. Administrators see every record.
@@ -2471,12 +2473,16 @@ impl ProcHost for PHost<'_> {
     fn create_task(&self, t: TaskSpec) -> R<()> {
         let mut c = self.c.borrow_mut();
         let id: i64 = c.query_one("insert into pp_task(process,token,node,name,inputs,deadline,notify,priority) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id", &[&self.pid.get(), &t.token, &t.node, &t.name, &Value::map(t.inputs).to_storage(), &t.deadline.map(|d| d.and_utc()), &t.notify, &(t.priority as i32)]).map_err(records::db)?.get(0);
+        let mut people = 0;
+        let mut group = false;
         for a in t.assignees {
             // Plain text can name a user or a group
             let (k, i) = self.task_assignee(&a);
-            c.execute("insert into pp_task_assignee values ($1,$2,$3) on conflict do nothing", &[&id, &k, &i]).map_err(records::db)?;
+            group |= k == "group";
+            people += c.execute("insert into pp_task_assignee values ($1,$2,$3) on conflict do nothing", &[&id, &k, &i]).map_err(records::db)?;
         }
         drop(c);
+        if (group || people > 1) && self.reopening == Some((self.pid.get(), t.node)) { return Ok(()) }
         self.assignment_mail(id, &t.name)
     }
     fn set_escalation(&self, token: i64, index: usize, due: chrono::NaiveDateTime) -> R<()> { self.c.borrow_mut().execute("insert into pp_job(kind,payload,run_at) values ('escalation',$1,$2)", &[&json!({ "process": self.pid.get(), "token": token, "index": index }), &due.and_utc()]).map_err(records::db)?; Ok(()) }
