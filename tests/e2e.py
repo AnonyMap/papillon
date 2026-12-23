@@ -2841,7 +2841,7 @@ def exercise_task_pages(adm, sql, sql_one):
         eq("overdue high priority",page("priority=0&overdue=true&q=Inbox"),(["Check 3"],False))
         eq("priority breaks ties by newest",page("sort=priority&q=Inbox")[0][:2],["Check 201","Check 198"])
         tid = sql_one(f"select id from pp_task where process={pid} and token=1")
-        check("task ID finds the oldest assignment","Check 1" in page("q="+tid)[0])
+        eq("an exact task ID comes first, even the oldest",page("q="+tid)[0][:1],["Check 1"])
     finally:
         assert sql(f"delete from pp_process where id={pid}")
 

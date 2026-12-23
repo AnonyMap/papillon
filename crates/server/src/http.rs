@@ -504,6 +504,8 @@ fn tasks(h: &PHost, request: Option<&Req>) -> Result<(Vec<J>, bool)> {
     let q = search.trim();
     let id = q.parse::<i64>().ok();
     let g: Vec<String> = h.user.groups.iter().cloned().collect();
+    // The task with exactly the number typed comes before names that contain it
+    let exact = if id.is_some() { "t.id=$6 desc," } else { "" };
     let sql = format!("select t.id,t.name,p.name,t.created_at,p.id,t.deadline,t.priority,p.held_by<>'{{}}'
         from pp_task t join pp_process p on p.id=t.process
         where t.status in ('assigned','accepted')
@@ -511,7 +513,7 @@ fn tasks(h: &PHost, request: Option<&Req>) -> Result<(Vec<J>, bool)> {
             ((a.kind='user' and lower(a.id)=lower($1)) or (a.kind='group' and a.id=any($2))))
         and ($3::int is null or t.priority=$3) and (not $4 or t.deadline < now())
         and ($5='' or t.id=$6 or p.id=$6 or strpos(lower(t.name),lower($5))>0 or strpos(lower(p.name),lower($5))>0)
-        order by {order} t.created_at desc,t.id desc limit $7 offset $8");
+        order by {exact} {order} t.created_at desc,t.id desc limit $7 offset $8");
     let mut rows = h.c.borrow_mut().query(&sql, &[&h.user.username, &g, &priority, &overdue, &q, &id, &(limit+1), &offset])?;
     let more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
