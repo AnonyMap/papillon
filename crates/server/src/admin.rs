@@ -12,7 +12,7 @@ pub fn branding(c: &mut crate::db::Conn) -> Result<J> {
         .map_or_else(|| json!({}), |r| r.get(0)))
 }
 
-fn image_type(bytes: &[u8]) -> Result<&'static str> {
+pub(crate) fn image_type(bytes: &[u8]) -> Result<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { Ok("image/png") }
     else if bytes.starts_with(b"\xff\xd8\xff") { Ok("image/jpeg") }
     else { bail!("Upload a PNG or JPEG logo") }
@@ -26,7 +26,7 @@ pub fn logo(c: &mut crate::db::Conn, hash: &str) -> Result<Resp> {
         .with("cache-control", "public, max-age=31536000, immutable"))
 }
 
-fn save_branding(c: &mut crate::db::Conn, j: &J, by: &str) -> Result<()> {
+pub(crate) fn check_branding(j: &J) -> Result<(J, Option<Vec<u8>>)> {
     use sha2::{Digest, Sha256};
     use base64::Engine;
     let get = |k: &str| j[k].as_str().unwrap_or("").trim();
@@ -40,8 +40,6 @@ fn save_branding(c: &mut crate::db::Conn, j: &J, by: &str) -> Result<()> {
         }
         out[key] = json!(v);
     }
-    let mut t = c.transaction()?;
-    t.execute("select pg_advisory_xact_lock(7271004)", &[])?;
     let logo = get("logo");
     if !logo.is_empty() {
         let (kind, data) = logo.split_once(',').context("Upload a PNG or JPEG logo")?;
@@ -50,23 +48,36 @@ fn save_branding(c: &mut crate::db::Conn, j: &J, by: &str) -> Result<()> {
         if bytes.len() > 256 * 1024 { bail!("Use a logo up to 256 KiB") }
         if kind != format!("data:{};base64", image_type(&bytes)?) { bail!("The logo has the wrong image type") }
         let hash = format!("{:x}", Sha256::digest(&bytes));
+        out["logoHash"] = json!(hash);
+        return Ok((out, Some(bytes)))
+    }
+    if !get("logoHash").is_empty() { out["logoHash"] = json!(get("logoHash")); }
+    Ok((out, None))
+}
+
+pub(crate) fn write_branding(t: &mut impl postgres::GenericClient, out: &J, image: Option<&[u8]>, by: &str) -> Result<()> {
+    t.execute("select pg_advisory_xact_lock(7271004)", &[])?;
+    if let Some(bytes) = image {
         t.execute("delete from pp_logo", &[])?;
-        t.execute("insert into pp_logo values ($1,$2)", &[&hash, &bytes])?;
-        out["logoHash"] = json!(hash);
-    } else if !get("logoHash").is_empty() {
-        let hash = get("logoHash");
+        t.execute("insert into pp_logo values ($1,$2)", &[&out["logoHash"].as_str().unwrap(), &bytes])?;
+    } else if let Some(hash) = out["logoHash"].as_str() {
         if t.query_opt("select hash from pp_logo where hash=$1", &[&hash])?.is_none() { return deny(409, "The logo changed. Reload before saving") }
-        out["logoHash"] = json!(hash);
     } else {
         t.execute("delete from pp_logo", &[])?;
     }
     t.execute("insert into pp_setting(key,value) values ('branding',$1) on conflict (key) do update set value=excluded.value", &[&out])?;
-    store::audit(&mut t,by,"branding-change","environment","")?;
+    store::audit(t,by,"branding-change","environment","")
+}
+
+fn save_branding(c: &mut crate::db::Conn, j: &J, by: &str) -> Result<()> {
+    let (out, image) = check_branding(j)?;
+    let mut t = c.transaction()?;
+    write_branding(&mut t, &out, image.as_deref(), by)?;
     t.commit()?;
     Ok(())
 }
 
-// Profiles are local to this environment. Packages only carry the chosen name.
+// The revision belongs to this environment. Sites and portals refer to profiles by name.
 pub fn profiles(c: &mut crate::db::Conn) -> Result<J> {
     Ok(c.query_opt("select value from pp_setting where key='css-profiles'", &[])?
         .map_or_else(|| json!({"revision":0, "default":"", "profiles":[]}), |r| r.get(0)))
@@ -81,7 +92,7 @@ pub fn profile(c: &mut crate::db::Conn, name: &str) -> Result<J> {
     Ok(profile)
 }
 
-fn save_profiles(c: &mut crate::db::Conn, j: &J, by: &str) -> Result<()> {
+pub(crate) fn check_profiles(j: &J) -> Result<J> {
     let list = j["profiles"].as_array().context("Expected a list of CSS profiles")?;
     if list.len() > 100 { bail!("Use up to 100 CSS profiles") }
     let mut names = std::collections::HashSet::new();
@@ -107,15 +118,24 @@ fn save_profiles(c: &mut crate::db::Conn, j: &J, by: &str) -> Result<()> {
     }
     let default = j["default"].as_str().context("Select a default CSS profile or leave it blank")?;
     if !default.is_empty() && !list.iter().any(|p| p["name"] == default) { bail!("The default profile is missing") }
-    let revision = j["revision"].as_u64().context("Reload CSS profiles before saving")?;
-    let mut t = c.transaction()?;
+    Ok(json!({"default":default, "profiles":list}))
+}
+
+pub(crate) fn write_profiles(t: &mut impl postgres::GenericClient, mut value: J, revision: u64, by: &str) -> Result<()> {
     // Initialize once and compare revisions under the row lock.
     t.execute("insert into pp_setting(key,value) values ('css-profiles',$1) on conflict do nothing", &[&json!({"revision":0})])?;
     let current: J = t.query_one("select value from pp_setting where key='css-profiles' for update", &[])?.get(0);
     if current["revision"] != revision { return deny(409, "CSS profiles changed. Reload before saving") }
-    let value = json!({"revision":revision+1, "default":default, "profiles":list});
+    value["revision"] = json!(revision+1);
     t.execute("update pp_setting set value=$1 where key='css-profiles'", &[&value])?;
-    store::audit(&mut t,by,"css-profiles","environment","")?;
+    store::audit(t,by,"css-profiles","environment","")
+}
+
+fn save_profiles(c: &mut crate::db::Conn, j: &J, by: &str) -> Result<()> {
+    let value = check_profiles(j)?;
+    let revision = j["revision"].as_u64().context("Reload CSS profiles before saving")?;
+    let mut t = c.transaction()?;
+    write_profiles(&mut t, value, revision, by)?;
     t.commit()?;
     Ok(())
 }
@@ -149,6 +169,29 @@ pub fn load_calendar(c: &mut impl postgres::GenericClient, key: &str) -> Result<
     let cal: papillon_expr::calendar::Calendar = serde_json::from_value(row.get(0))?;
     cal.validate()?;
     Ok(cal)
+}
+pub(crate) fn check_calendar(key: &str, name: &str, input: J) -> Result<J> {
+    let cal: papillon_expr::calendar::Calendar = serde_json::from_value(input).context("Check weekdays, hours and holiday dates")?;
+    cal.validate()?;
+    let mut value = json!(cal);
+    if key != "calendar" { value["name"] = json!(name) }
+    Ok(value)
+}
+
+pub(crate) fn check_setting(t: &mut impl postgres::GenericClient, key: &str, value: &str) -> Result<()> {
+    config::validate_default(key, value)?;
+    if key == "process.alerts" && !value.trim().starts_with('=') {
+        let names: Vec<_> = value.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let missing = t.query_opt("select recipient from unnest($1::text[]) as names(recipient)
+            where not exists (select from pp_object where kind='group' and not deleted
+                and (uuid=recipient or 'group:'||uuid=recipient))
+            and (starts_with(recipient,'group:') or not exists (select from pp_user where lower(username)=lower(recipient)
+                and active and (expires_on is null or expires_on>(now() at time zone 'UTC')::date))) limit 1", &[&names])?;
+        if let Some(row) = missing {
+            bail!("Unknown process alert recipient '{}'. Use an active username or group:UUID", row.get::<_, String>(0))
+        }
+    }
+    Ok(())
 }
 const SMTP_SETUP: &str = "Set smtp.host in PAPILLON_HOME/conf/custom.properties or set PAPILLON_SMTP_HOST, then restart Papillon.";
 
@@ -298,10 +341,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 note("calendar-delete", name);
                 return ok()
             }
-            let cal: papillon_expr::calendar::Calendar = serde_json::from_value(r.json()?).context("Check weekdays, hours and holiday dates")?;
-            cal.validate()?;
-            let mut value = json!(cal);
-            if key != "calendar" { value["name"] = json!(name) }
+            let value = check_calendar(&key, name, r.json()?)?;
             let sql = if r.method == "POST" { "insert into pp_setting values ($1,$2) on conflict do nothing" }
                 else { "insert into pp_setting values ($1,$2) on conflict (key) do update set value=$2" };
             let name = if key == "calendar" { "Default" } else { name };
@@ -682,18 +722,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let (action, detail) = if r.method == "PUT" {
                 let j = r.json()?;
                 let value = j["value"].as_str().context("Enter a value")?;
-                config::validate_default(key, value)?;
-                if *key == "process.alerts" && !value.trim().starts_with('=') {
-                    let names: Vec<_> = value.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-                    let missing = t.query_opt("select recipient from unnest($1::text[]) as names(recipient)
-                        where not exists (select from pp_object where kind='group' and not deleted
-                            and (uuid=recipient or 'group:'||uuid=recipient))
-                        and (starts_with(recipient,'group:') or not exists (select from pp_user where lower(username)=lower(recipient)
-                            and active and (expires_on is null or expires_on>(now() at time zone 'UTC')::date))) limit 1", &[&names])?;
-                    if let Some(row) = missing {
-                        bail!("Unknown process alert recipient '{}'. Use an active username or group:UUID", row.get::<_, String>(0))
-                    }
-                }
+                check_setting(&mut t, key, value)?;
                 t.execute("insert into pp_setting values ($1,$2) on conflict (key) do update set value=excluded.value", &[&storage,&json!(value)])?;
                 ("setting.change", value.chars().take(200).collect::<String>())
             } else {

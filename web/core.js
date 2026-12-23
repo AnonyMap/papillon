@@ -283,6 +283,14 @@ export function table(heads, rows, empty = 'Nothing here yet.') {
   return h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, heads.map(columnHead))), h('tbody', {}, rows.map(r => h('tr', {}, r.map((c, i) => h('td', { 'data-heading': typeof heads[i] === 'string' && heads[i] || null }, c)))))));
 }
 
+export function settingReview(changes) {
+  if (!changes?.length) return null;
+  const value = x => h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxWidth: '32em' } },
+    x == null ? '–' : typeof x === 'string' ? x || '(empty)' : JSON.stringify(x, null, 2));
+  return table(['Admin console setting', 'Current', 'Incoming', 'Result'], changes.map(x =>
+    [x.name, value(x.old), value(x.new), x.error || x.warning || x.status.toLowerCase()]));
+}
+
 // Administrative lists are snapshots. Filter the entire result before
 // paging and reuse the original controls, including their event handlers.
 // For expensive controls, a cell can be a factory. Only visible rows need

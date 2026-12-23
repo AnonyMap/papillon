@@ -47,7 +47,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if ids.is_empty() { bail!("Choose something to export") }
             for i in &ids { need(h, i, Level::Viewer)?; }
             let name = if ids.len() == 1 { h.reg.get(&ids[0]).map_or("objects".into(), |o| o.name.clone()) } else { "objects".to_string() };
-            let e = crate::studio::export(h, &ids)?;
+            let e = crate::studio::export(h, &ids, &[])?;
             Ok(Resp::bytes("application/zip", e.zip).file(&format!("{name}.zip")))
         }),
         ("GET", ["apps", a, "settings"]) => tx(app, u, |h| { need(h, a, Level::Viewer)?; js(settings(h, a)?) }),
@@ -115,11 +115,13 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let id = uuid::Uuid::new_v4().to_string();
             named(h, &s("app"), &s("name"), "")?; ticket(&s("ticket"))?;
             h.c.borrow_mut().execute("insert into pp_package(id,app,name,description,ticket,release,created_by,updated_by) values ($1,$2,$3,$4,$5,$6,$7,$7)", &[&id, &s("app"), &s("name"), &s("description"), &s("ticket"), &s("release"), &u.username])?;
+            select_settings(h, &id, &j)?;
             put(h, &id, &j)?;
             js(json!({ "id": id }))
         }) }
         ("PUT", ["packages", id]) => { let j = r.json()?; tx(app, u, |h| {
             let a = package(h, id, Level::Editor)?;
+            select_settings(h, id, &j)?;
             let s = |k: &str| j[k].as_str().map(|x| x.trim().to_string());
             if let Some(n) = s("name") { named(h, &a, &n, id)? } if let Some(t) = s("ticket") { ticket(&t)? }
             h.c.borrow_mut().execute("update pp_package set name=coalesce($2,name), description=coalesce($3,description), ticket=coalesce($4,ticket), release=coalesce($5,release), updated_at=now(), updated_by=$6 where id=$1", &[id, &s("name"), &s("description"), &s("ticket"), &s("release"), &u.username])?; Ok(())
@@ -132,11 +134,14 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["packages", id, "missing"]) => tx(app, u, |h| { package(h, id, Level::Viewer)?; js(missing(h, inside(h, id)?)) }),
         ("GET", ["packages", id, "export"]) => tx(app, u, |h| {
             package(h, id, Level::Viewer)?;
-            let name: String = h.c.borrow_mut().query_one("select name from pp_package where id=$1", &[id])?.get(0);
+            let row = h.c.borrow_mut().query_one("select name,console from pp_package where id=$1", &[id])?;
+            let name: String = row.get(0);
+            let selected: Vec<String> = row.get(1);
+            if !selected.is_empty() && !u.admin() { return deny(403, "Only administrators can export admin console settings") }
             // Built here from what the person may see, so a package can't be used to read other objects
             let ids: Vec<String> = inside(h, id)?.into_iter().filter(|i| h.reg.get(i).is_some_and(|o| level_of(h, &o) >= Level::Viewer)).collect();
-            if ids.is_empty() { bail!("This package has no objects yet") }
-            let e = crate::studio::export(h, &ids)?;
+            if ids.is_empty() && selected.is_empty() { bail!("This package has no objects yet") }
+            let e = crate::studio::export(h, &ids, &selected)?;
             store::audit(&mut **h.c.borrow_mut(), &u.username, "package-export", id, &name)?;
             Ok(Resp::bytes("application/zip", e.zip).file(&format!("{name}.zip")))
         }),
@@ -324,6 +329,13 @@ fn package(h: &PHost, id: &str, l: Level) -> Result<String> {
     let a: String = h.c.borrow_mut().query_opt("select app from pp_package where id=$1", &[&id])?.ok_or_else(|| anyhow!(Http(404, "This package doesn't exist".into())))?.get(0);
     need(h, &a, l)?; Ok(a)
 }
+fn select_settings(h: &PHost, id: &str, j: &J) -> Result<()> {
+    let Some(list) = j.get("adminConsoleSettings") else { return Ok(()) };
+    if !h.user.admin() { return deny(403, "Only administrators can select admin console settings") }
+    let selected = deploy::settings::selection(list)?;
+    h.c.borrow_mut().execute("update pp_package set console=$2 where id=$1", &[&id, &selected])?;
+    Ok(())
+}
 fn inside(h: &PHost, id: &str) -> Result<Vec<String>> { Ok(h.c.borrow_mut().query("select uuid from pp_package_object where package=$1", &[&id])?.iter().map(|r| r.get(0)).collect()) }
 fn named(h: &PHost, app: &str, name: &str, id: &str) -> Result<()> {
     if name.is_empty() || name.chars().count() > 120 { bail!("Give the package a name of up to 120 characters") }
@@ -343,7 +355,10 @@ fn packages(h: &PHost, app: Option<&str>) -> Result<Vec<J>> {
     Ok(rows.iter().filter_map(|r| {
         let a = h.reg.get(r.get("app")).filter(|a| level_of(h, a) >= Level::Viewer)?;
         let s = |k: &str| r.get::<_, String>(k);
-        Some(json!({ "id": s("id"), "app": a.uuid, "appName": a.name, "name": s("name"), "description": s("description"), "ticket": s("ticket"), "release": s("release"), "createdAt": r.get::<_, Time>("created_at"), "createdBy": s("created_by"), "updatedAt": r.get::<_, Time>("updated_at"), "updatedBy": s("updated_by"), "objects": r.get::<_, Vec<String>>("objs") }))
+        let mut row = json!({ "id": s("id"), "app": a.uuid, "appName": a.name, "name": s("name"), "description": s("description"), "ticket": s("ticket"), "release": s("release"), "createdAt": r.get::<_, Time>("created_at"), "createdBy": s("created_by"), "updatedAt": r.get::<_, Time>("updated_at"), "updatedBy": s("updated_by"), "objects": r.get::<_, Vec<String>>("objs") });
+        let selected: Vec<String> = r.get("console");
+        if !selected.is_empty() { row["adminConsoleSettings"] = json!(selected); }
+        Some(row)
     }).collect())
 }
 

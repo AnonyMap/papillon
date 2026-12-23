@@ -404,7 +404,7 @@ Record-backed dropdowns, multiple dropdowns, radio buttons and checkboxes offer 
 - **Its own look.** Workbench follows the layout and workflow of Appian Designer, so skills carry over. The artwork, colours, icons and help text are Papillon's own.
 - **User filters** on a field or an expression (`a!recordFilterList`) appear above record lists and narrow them. Field filters use the record type’s default expression. For `a!recordFilterList`, `defaultOption` matches option names. Date and DateTime fields offer inclusive From and To dates. An `a!recordFilterDateRange` expression can set either or both with `defaultFrom` and `defaultTo`. Clearing a default lasts for that screen. CSV and Excel downloads use the screen’s filters.
 - **Record-level security** reads active recordRowLevelSecurityCfg grants for groups, everyone and User fields. Data grants may allow all or compare a local field to a literal (integer, boolean or text). Conditions within one grant must all hold. Any matching grant permits the row. Disabled grants do not contribute. If the policy cannot be read completely or has no active grants, only administrators see records. Check the import warnings and review Record-Level Security in Workbench. Reimport older packages to load previously unreadable rules.
-- **Deployments with plug-ins or admin console settings are refused**. PostgreSQL migrations use the Papillon package convention in OPERATIONS.md or ordered databaseScripts attachments. The v3 databaseScriptsFileName archive format is unsupported.
+- **Separate plug-in and admin console attachments are refused**. Papillon can carry selected admin console settings inside the package ZIP (see below). PostgreSQL migrations use the Papillon package convention in OPERATIONS.md or ordered databaseScripts attachments. The v3 databaseScriptsFileName archive format is unsupported.
 - **Integrations can't call private addresses** unless `integrations.allow-local` is on.
 - **Admin history.** Email, Processes, Background jobs, Deployments, Design changes and Sign-ins search retained rows before showing 50 at a time. Use **Show older** and **Show newer**. Jobs are newest first by ID. Deployments use time and ID together. Sign-in searches use the displayed account name. Design changes excludes sign-ins. Back restores the submitted search and page for Processes and Design changes for the same account. Opening either list from the menu starts a fresh search.
 - **Back on a shared task** restores it to the person who went back without a new assignment email to the group. Returning it to the group later still follows the step and user email settings.
@@ -621,6 +621,39 @@ that site's menu. Loading bar and page background colours, page title case
 and account menu options use Papillon XML extensions. Their interchange with
 Appian has not been tested.
 
+### Admin console settings in packages
+
+Administrators can select **Branding and logo**, **Business calendars**,
+**CSS profiles and default** and **Saved settings** when creating or editing
+a package. Export reads the current values. A package can contain settings
+alone. Only an administrator can download one that includes settings.
+For deployment API exports, supply `adminConsoleSettings` as a list of
+`branding`, `calendars`, `css-profiles`, `settings` or individual editable
+Settings page names. Omit it for an ordinary export. In the CLI, repeat
+`--admin-console-setting` with each selection on `papillon deploy export`.
+Use `papillon deploy inspect` or `papillon deploy compare --package` to
+review the values on the destination.
+
+Branding replaces the destination logo, including clearing it when absent.
+The complete CSS profile list replaces the local list. Calendars update by
+name and leave other calendars alone. Settings includes only saved editable
+database values. Server overrides are left out on export. A file or
+environment override here or on another live node skips the incoming
+setting with a warning. Credentials, account data, roles and sign-in
+providers are outside this format.
+
+Inspect the ZIP before importing. The inspection, comparison and pending
+approval show current and incoming values in `settingChanges`. Logos are
+identified by their hashes. Imports validate and audit console changes.
+A repeat import skips unchanged settings, including the local CSS revision.
+An invalid value fails that setting by name. Other valid items can import.
+Duplicate setting names or malformed XML stop the package. If the package
+includes SQL, setting errors stop deployment before the scripts run.
+The ZIP entry `content/papillon-admin-console-settings.xml` is a Papillon
+extension. Older Papillon readers report an unknown
+`papillonAdminConsoleSettings` object. Appian interchange and separate
+`adminConsoleSettingsFileName` attachments are unsupported.
+
 ### CSS profiles
 
 In **Admin console → CSS profiles**, create a named profile. Choose a local
@@ -634,7 +667,7 @@ Choose a profile under **Branding** in a site or portal. A blank selection
 follows the current environment default, including on existing pages.
 Changes take effect on reload. The site editor previews the selected style.
 The package stores the exact name in a Papillon `cssProfile` element.
-Create the profile separately in each environment. A missing name is
+Include CSS profiles in the package or create the profile separately. A missing name is
 marked in Workbench and uses plain Papillon styling until restored.
 Interchange with Appian has not been tested.
 

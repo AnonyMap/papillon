@@ -153,8 +153,13 @@ enum DeployCmd {
     /// Check a package against the environment without changing it
     Inspect { package: PathBuf, #[arg(long)] customization: Option<PathBuf>, #[command(flatten)] to: Target },
     Import { package: PathBuf, #[arg(long)] customization: Option<PathBuf>, #[arg(long)] name: Option<String>, #[command(flatten)] to: Target },
-    /// Export an application (or single objects) by UUID
-    Export { #[arg(required = true)] uuids: Vec<String>, #[arg(short, long)] out: PathBuf, #[command(flatten)] to: Target },
+    /// Export an application or objects by UUID, optionally with admin console settings
+    Export {
+        #[arg(required_unless_present = "admin_console_setting")] uuids: Vec<String>,
+        /// Include branding, calendars, css-profiles, settings or an editable setting name. Repeat for more.
+        #[arg(long)] admin_console_setting: Vec<String>,
+        #[arg(short, long)] out: PathBuf, #[command(flatten)] to: Target
+    },
 }
 
 pub fn run() -> Result<()> {
@@ -633,24 +638,36 @@ fn wait(to: &Target, what: &str, id: &str) -> Result<J> {
 }
 impl Source {
     fn download(self) -> Result<Vec<u8>> {
-        download(&Target { url: self.from_url, key: self.from_key }, self.uuids, "Transfer".into())
+        download(&Target { url: self.from_url, key: self.from_key }, self.uuids, &[], "Transfer".into())
     }
 }
-fn download(to: &Target, uuids: Vec<String>, name: String) -> Result<Vec<u8>> {
-    let r = send(to, "deployments", "export", json!({ "exportType": "package", "uuids": uuids, "name": name }), &[])?;
+fn download(to: &Target, uuids: Vec<String>, selected: &[String], name: String) -> Result<Vec<u8>> {
+    let mut request = json!({ "exportType": "package", "uuids": uuids, "name": name });
+    if !selected.is_empty() { request["adminConsoleSettings"] = json!(selected); }
+    let r = send(to, "deployments", "export", request, &[])?;
     let id = r["uuid"].as_str().unwrap_or("").to_string();
     let r = wait(to, "deployments", &id)?;
     let u = format!("{}/suite/deployment-management/v2/deployments/{id}", to.url.trim_end_matches('/'));
     if r["status"] != "COMPLETED" { bail!("{}", get(&format!("{u}/log"), Some(&to.key))?.1) }
     let mut b = vec![];
     crate::tls::http().redirects(0).build().get(&format!("{u}/package-zip")).set("appian-api-key", &to.key).call()?.into_reader().read_to_end(&mut b)?;
+    if !selected.is_empty() && !papillon_package::read(&b)?.files.contains_key(papillon_package::ADMIN_SETTINGS) {
+        bail!("The source server did not include the requested admin console settings")
+    }
     Ok(b)
+}
+fn show_settings(report: &J) {
+    for row in report["settingChanges"].as_array().into_iter().flatten() {
+        println!("{:<12} {} {} -> {}", row["status"].as_str().unwrap_or("?"), row["name"], row["old"], row["new"]);
+        if let Some(reason) = row["warning"].as_str().or_else(|| row["error"].as_str()) { println!("  {reason}") }
+    }
 }
 fn inspect(to: &Target, j: J, f: &[(&str, Vec<u8>)]) -> Result<()> {
     let r = send(to, "inspections", "import", j, f)?;
     let r = wait(to, "inspections", r["uuid"].as_str().unwrap_or(""))?;
     let s = &r["summary"];
     println!("{}: {} objects, {} unchanged", r["status"].as_str().unwrap_or(""), s["objectsExpected"]["total"], s["objectsExpected"]["skipped"]);
+    show_settings(s);
     for row in s["databaseScripts"].as_array().into_iter().flatten() { println!("  SQL    {} {}", row["status"], row["fileName"]) }
     for (k, m) in [("errors", "errorMessage"), ("warnings", "warningMessage")] { for e in s["problems"][k].as_array().into_iter().flatten() { println!("  {:<8} {}: {}", &k[..k.len() - 1], e["objectName"].as_str().unwrap_or(""), e[m].as_str().unwrap_or("")) } }
     if r["status"] != "COMPLETED" || s["problems"]["totalErrors"].as_i64().unwrap_or(1) > 0 { bail!("The package has errors") }
@@ -692,6 +709,7 @@ fn deploy_cmd(cmd: DeployCmd) -> Result<()> {
             for row in report["objects"].as_array().context("Missing comparison results")? {
                 println!("{:<12} {} {} {}", row["status"].as_str().unwrap_or("?"), row["uuid"], row["kind"], row["name"]);
             }
+            show_settings(&report);
             for problem in report["problems"].as_array().into_iter().flatten() { eprintln!("{}", problem["message"]) }
         }
         DeployCmd::Promote { from, customization, name, to } => {
@@ -700,8 +718,8 @@ fn deploy_cmd(cmd: DeployCmd) -> Result<()> {
             inspect(&to, j.clone(), &f)?;
             import(&to, j, f)?;
         }
-        DeployCmd::Export { uuids, out, to } => {
-            let b = download(&to, uuids, base(&out))?;
+        DeployCmd::Export { uuids, admin_console_setting, out, to } => {
+            let b = download(&to, uuids, &admin_console_setting, base(&out))?;
             std::fs::write(&out, b)?;
             println!("Saved {}. It follows the package format but hasn't been tried against a live Appian environment, so inspect it there first.", out.display());
         }

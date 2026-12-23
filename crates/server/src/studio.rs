@@ -95,9 +95,9 @@ pub fn level_of(h: &PHost, o: &Obj) -> Level {
     }
     if matches!(o.kind.as_str(), "datatype" | "group" | "groupType") { l.max(Level::Viewer) } else { l }
 }
-pub fn export(h: &PHost, ids: &[String]) -> Result<deploy::Export> {
+pub fn export(h: &PHost, ids: &[String], selected: &[String]) -> Result<deploy::Export> {
     // Data types always have Viewer. Don't borrow the connection again to check edit rights.
-    deploy::export(&h.app.cfg, &mut h.c.borrow_mut(), &h.reg, ids, |o| o.kind == "datatype" || level_of(h, o) >= Level::Viewer)
+    deploy::export(&h.app.cfg, &mut h.c.borrow_mut(), &h.reg, ids, selected, |o| o.kind == "datatype" || level_of(h, o) >= Level::Viewer)
 }
 pub fn card(o: &Obj) -> J { json!({ "uuid": o.uuid, "kind": o.kind, "name": o.name, "description": o.description, "parent": o.parent, "version": o.version }) }
 
@@ -551,8 +551,15 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let id = deploy::begin(app, if go { "import" } else { "inspection" }, p.file.as_deref().unwrap_or("Package"), &u.username, p.bytes.to_vec(), custom, vec![])?;
             js(json!({ "id": id }))
         }
-        ("GET", ["deployment", id]) => { if !u.admin() { return deny(403, "Only administrators can see deployments") } let d = app.pool.get()?.query_opt("select status,summary,log from pp_deployment where id=$1", &[id])?.context("No such deployment")?; js(json!({ "status": d.get::<_, String>(0), "summary": d.get::<_, J>(1), "log": d.get::<_, String>(2) })) }
-        ("GET", ["export", id]) => tx(app, u, |h| { let o = need(h, id, Level::Viewer)?; let e = export(h, std::slice::from_ref(&o.uuid))?; Ok(Resp::bytes("application/zip", e.zip).file(&format!("{}.zip", o.name))) }),
+        ("GET", ["deployment", id]) => {
+            if !u.admin() { return deny(403, "Only administrators can see deployments") }
+            let d = app.pool.get()?.query_opt("select status,summary,log,case when status='PENDING_REVIEW' then artifact end from pp_deployment where id=$1", &[id])?.context("No such deployment")?;
+            let status: String = d.get(0);
+            let mut summary: J = d.get(1);
+            if status == "PENDING_REVIEW" { deploy::pending_settings(app, d.get(3), &mut summary)?; }
+            js(json!({ "status": status, "summary": summary, "log": d.get::<_, String>(2) }))
+        }
+        ("GET", ["export", id]) => tx(app, u, |h| { let o = need(h, id, Level::Viewer)?; let e = export(h, std::slice::from_ref(&o.uuid), &[])?; Ok(Resp::bytes("application/zip", e.zip).file(&format!("{}.zip", o.name))) }),
         ("POST", ["apps", a, "members"]) => { let j = r.json()?; tx(app, u, |h| { need(h, a, Level::Editor)?; let m = j["uuid"].as_str().unwrap_or(""); let mo = need(h, m, Level::Viewer)?;
             // Rights on a data type come from the applications it's in, so adding one to yours needs them already
             if mo.kind == "datatype" && j["remove"] != true && level_of(h, &mo) < Level::Editor { return deny(403, "You need editor rights on a data type to add it to an application") } if j["remove"] == true {

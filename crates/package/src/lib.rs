@@ -31,6 +31,8 @@ pub struct Package {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Problem { pub error: bool, pub uuid: String, pub name: String, pub message: String }
 
+// An XML object path makes older readers report the unknown root during inspection.
+pub const ADMIN_SETTINGS: &str = "content/papillon-admin-console-settings.xml";
 pub const RULE_TESTS: &str = "META-INF/papillon-tests.json";
 const MAX_FILE: u64 = 256 << 20;
 const MAX_TOTAL: u64 = 2 << 30;
@@ -151,7 +153,7 @@ fn from_normalized_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
             p.files.insert(rel, data);
             continue;
         }
-        if object_path(&rel) {
+        if object_path(&rel) && rel != ADMIN_SETTINGS {
             if data.len() as u64 > MAX_OBJECT { bail!("{rel} exceeds 16 MiB") }
             let text = match String::from_utf8(data) { Ok(t) => t, Err(_) => { p.problems.push(Problem { error: true, uuid: String::new(), name: rel, message: "This file isn't UTF-8 text".into() }); continue } };
             match parse_object(&rel, &text) {
@@ -160,7 +162,7 @@ fn from_normalized_files(all: BTreeMap<String, Vec<u8>>) -> Result<Package> {
             }
         } else { p.files.insert(rel, data); }
     }
-    if p.objects.is_empty() && p.scripts.is_empty() && p.problems.is_empty() { bail!("This ZIP has no application objects in it") }
+    if p.objects.is_empty() && p.scripts.is_empty() && p.problems.is_empty() && !p.files.contains_key(ADMIN_SETTINGS) { bail!("This ZIP has no application objects in it") }
     let order = |o: &Object| FOLDERS.iter().position(|f| o.path.starts_with(&format!("{f}/"))).unwrap_or(99);
     translations::join(&mut p.objects)?;
     p.objects.sort_by_key(order);
@@ -201,4 +203,15 @@ fn remote_skill_and_plugin_inventory_round_trip() {
     assert_eq!(p.files["META-INF/plugins.txt"], files["META-INF/plugins.txt"]);
     assert_eq!(p.files[RULE_TESTS], b"{}");
     assert!(!p.files.contains_key("META-INF/other"));
+}
+
+#[test]
+fn console_settings_can_travel_alone_and_are_visible_to_older_readers() {
+    let xml = r#"<papillonAdminConsoleSettings><setting name="tasks.email">"true"</setting></papillonAdminConsoleSettings>"#;
+    let zip = write(&[], &BTreeMap::from([(ADMIN_SETTINGS.into(), xml.as_bytes().to_vec())])).unwrap();
+    let p = read(&zip).unwrap();
+    assert!(p.objects.is_empty() && p.problems.is_empty());
+    assert_eq!(p.files[ADMIN_SETTINGS], xml.as_bytes());
+    let old = parse_object(ADMIN_SETTINGS, xml).unwrap_err().to_string();
+    assert!(old.contains("papillonAdminConsoleSettings") && old.contains("isn't an object Papillon knows"));
 }
