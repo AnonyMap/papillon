@@ -1,4 +1,5 @@
 //! Inspecting, importing and exporting application packages.
+pub(crate) mod settings;
 use crate::db::{Conn, Pool};
 use crate::records::Table;
 use crate::store::{self, Registry, Store};
@@ -140,6 +141,10 @@ pub struct Outcome { pub summary: J, pub log: String, pub failed: usize }
 /// Checks a package, and with `go` also imports it. Each object succeeds or fails on its own.
 pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str, go: bool, id: &str, extra: Vec<(String,String)>) -> Result<Outcome> {
     let mut p = papillon_package::read(pkg)?;
+    if p.files.contains_key(papillon_package::ADMIN_SETTINGS) && !crate::auth::load(c, user)?.is_some_and(|u| u.admin() && !u.must_change) {
+        bail!("Only an active administrator can deploy admin console settings")
+    }
+    let mut console = settings::inspect(&app.cfg, c, &p)?;
     let tests = p.files.remove(papillon_package::RULE_TESTS).map(|bytes| read_tests(&bytes)).transpose()?.unwrap_or_default();
     let ic = match custom { Some(t) => icf::parse(t).map_err(|b| anyhow::anyhow!("The customization file has mistakes: {}", b.join("; ")))?, None => icf::Icf::default() };
     let mut unmapped = vec![];
@@ -221,8 +226,9 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     let total = p.objects.len() + p.problems.iter().filter(|x| x.error).count();
     let (mut ok, mut skipped) = (0, 0);
     // Scripts commit before the objects. Don't change the database for a package that can't import cleanly
-    if go && !errors.is_empty() && !(p.scripts.is_empty() && extra.is_empty()) {
-        anyhow::bail!("This package has errors, so its database scripts were not run. Fix the errors and deploy again")
+    if go && !(p.scripts.is_empty() && extra.is_empty()) {
+        if let Some(key) = settings::invalid(&console) { bail!("Invalid setting {key}. Database scripts were not run") }
+        if !errors.is_empty() { bail!("This package has errors, so its database scripts were not run. Fix the errors and deploy again") }
     }
     let scripts = crate::scripts::apply(c, id, user, go, &p, extra)?;
     for row in &scripts {
@@ -297,22 +303,30 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     if go {
         if let Err(e) = clashes(c, &p, &reg, &bad) { let _ = c.batch_execute("rollback"); return Err(e) }
         if let Err(e) = tables(c, &p, &mut log, &mut warnings, user) { let _ = c.batch_execute("rollback"); return Err(e) }
-        if let Err(e) = store::audit(&mut **c, user, "import", "", &format!("{ok} imported, {skipped} skipped, {} failed", total - ok - skipped)) {
+        if let Err(e) = settings::apply(c, &mut console, user, id) { let _ = c.batch_execute("rollback"); return Err(e) }
+    }
+    let (counts, settings_failed) = settings::report(&console, &mut errors, &mut warnings, &mut log, go);
+    let failed = total - ok - skipped;
+    if go {
+        let mut detail = format!("{ok} imported, {skipped} skipped, {failed} failed");
+        if !console.is_empty() {
+            detail.push_str(&format!(". Admin console settings: {} imported, {} skipped, {settings_failed} failed", counts["imported"], counts["skipped"]));
+        }
+        if let Err(e) = store::audit(&mut **c, user, "import", "", &detail) {
             c.batch_execute("rollback")?;
             return Err(e)
         }
         c.batch_execute("commit")?;
         app.store.fresh(c)?;
     }
-    let failed = total - ok - skipped;
     for e in &errors { log.push(format!("ERROR    {}: {}", e["objectName"].as_str().unwrap_or(""), e["errorMessage"].as_str().unwrap_or(""))) }
     for e in &warnings { log.push(format!("WARNING  {}: {}", e["objectName"].as_str().unwrap_or(""), e["warningMessage"].as_str().unwrap_or(""))) }
     let count = json!({ "total": total, "imported": ok, "failed": failed, "skipped": skipped });
     let problems = json!({ "totalErrors": errors.len(), "totalWarnings": warnings.len(), "errors": errors, "warnings": warnings });
-    let zero = json!({ "total": 0, "imported": 0, "failed": 0, "skipped": 0 });
-    let mut summary = if go { json!({ "objects": count, "adminConsoleSettings": zero, "problems": problems }) } else { json!({ "objectsExpected": count, "adminConsoleSettingsExpected": zero, "problems": problems }) };
+    let mut summary = if go { json!({ "objects": count, "adminConsoleSettings": counts, "problems": problems }) } else { json!({ "objectsExpected": count, "adminConsoleSettingsExpected": counts, "problems": problems }) };
+    if !console.is_empty() { summary["settingChanges"] = console.iter().map(settings::Change::row).collect(); }
     summary["databaseScripts"] = json!(scripts);
-    Ok(Outcome { summary, log: log.join("\n"), failed })
+    Ok(Outcome { summary, log: log.join("\n"), failed: failed + settings_failed })
 }
 /// What an object's name must differ from: functions and values share one set of names, and sites go by address.
 fn place(kind: &str, name: &str, data: &J) -> Option<(&'static str, String)> {
@@ -497,7 +511,7 @@ pub fn compare(app: &App, bytes: &[u8]) -> Result<J> {
     let _slot = ImportSlot::take()?;
     let mut p = papillon_package::read(bytes)?;
     let tests = p.files.remove(papillon_package::RULE_TESTS).map(|bytes| read_tests(&bytes)).transpose()?.unwrap_or_default();
-    if p.objects.is_empty() || p.problems.iter().any(|x| x.error) {
+    if (p.objects.is_empty() && !p.files.contains_key(papillon_package::ADMIN_SETTINGS)) || p.problems.iter().any(|x| x.error) {
         return crate::http::deny(400, "Inspect the package first. It is empty or contains errors")
     }
     let mut c = app.pool.get()?;
@@ -534,12 +548,27 @@ pub fn compare(app: &App, bytes: &[u8]) -> Result<J> {
             rows.entry(id).or_insert_with(|| json!({"uuid":o.uuid,"kind":o.kind,"name":o.name,"status":"TARGET_ONLY"}));
         }
     }
-    Ok(json!({"objects":rows.into_values().collect::<Vec<_>>(),"problems":p.problems}))
+    let mut result = json!({"objects":rows.into_values().collect::<Vec<_>>(),"problems":p.problems});
+    preview_settings(app, &mut c, &p, &mut result)?;
+    Ok(result)
+}
+
+fn preview_settings(app: &App, c: &mut Conn, p: &Package, summary: &mut J) -> Result<()> {
+    let changes = settings::inspect(&app.cfg, c, p)?;
+    if !changes.is_empty() { summary["settingChanges"] = changes.iter().map(settings::Change::row).collect(); }
+    Ok(())
+}
+
+/// A held deployment may sit for days. Read current values when the reviewer opens it.
+pub fn pending_settings(app: &App, bytes: &[u8], summary: &mut J) -> Result<()> {
+    let _slot = ImportSlot::take()?;
+    let p = papillon_package::read(bytes)?;
+    preview_settings(app, &mut app.pool.get()?, &p, summary)
 }
 
 pub struct Export { pub zip: Vec<u8>, pub icf: String, pub count: usize }
 /// Packs applications (with their members) or single objects.
-pub fn export(cfg: &crate::config::Config, c: &mut Conn, reg: &Registry, ids: &[String], visible: impl Fn(&store::Obj) -> bool) -> Result<Export> {
+pub fn export(cfg: &crate::config::Config, c: &mut Conn, reg: &Registry, ids: &[String], selected: &[String], visible: impl Fn(&store::Obj) -> bool) -> Result<Export> {
     let mut want: Vec<String> = vec![];
     for i in ids {
         let o = reg.get(i).with_context(|| format!("There is no object with UUID {i}"))?;
@@ -575,7 +604,10 @@ pub fn export(cfg: &crate::config::Config, c: &mut Conn, reg: &Registry, ids: &[
     if !inventories.is_empty() {
         files.insert("META-INF/plugins.txt".into(), inventories.into_iter().collect::<Vec<_>>().join("\r\n").into_bytes());
     }
-    if objs.is_empty() { bail!("There is nothing to export") }
+    if !selected.is_empty() {
+        if objs.iter().any(|o| o.path == papillon_package::ADMIN_SETTINGS) { bail!("An object already uses the admin console settings path") }
+        files.insert(papillon_package::ADMIN_SETTINGS.into(), settings::export(cfg, c, selected)?);
+    } else if objs.is_empty() { bail!("There is nothing to export") }
     let list: Vec<(String, String)> = objs.iter().map(|o| (o.path.clone(), o.xml.clone())).collect();
     Ok(Export { zip: papillon_package::write(&list, &files)?, icf: icf::template(&objs), count: objs.len() })
 }
@@ -688,7 +720,7 @@ pub fn close_interrupted(c: &mut crate::db::Conn) -> Result<u64> {
 }
 
 /// Exports in the background. The artifact is the package; `icf` is a customization file to fill in.
-pub fn begin_export(app: &'static App, ids: Vec<String>, name: &str, by: &str) -> Result<String> {
+pub fn begin_export(app: &'static App, ids: Vec<String>, selected: Vec<String>, name: &str, by: &str) -> Result<String> {
     let id = uuid::Uuid::new_v4().to_string();
     let mut c = app.pool.get()?;
     let mut t = c.transaction()?;
@@ -698,8 +730,9 @@ pub fn begin_export(app: &'static App, ids: Vec<String>, name: &str, by: &str) -
     drop(c);
     let (i, by, name) = (id.clone(), by.to_string(), name.to_string());
     crate::db::background(move || {
-        let r = (|| -> Result<Export> { let mut c = app.pool.get()?; let reg = app.store.fresh(&mut c)?; let e = export(&app.cfg, &mut c, &reg, &ids, |_| true)?; c.execute("update pp_deployment set artifact=$2, icf=$3 where id=$1", &[&i, &e.zip, &e.icf])?; Ok(e) })();
-        let (st, sum, log) = match r { Ok(e) => ("COMPLETED", json!({ "objects": { "total": e.count, "exported": e.count, "failed": 0 } }), format!("EXPORTED {} objects\nNOTE     Papillon writes the package format it learned from real exports, but this has not been tried against a live Appian environment. Inspect the package there before importing it.", e.count)), Err(e) => ("FAILED", json!({}), format!("ERROR    {e:#}")) };
+        let r = (|| -> Result<Export> { let mut c = app.pool.get()?; let reg = app.store.fresh(&mut c)?; let e = export(&app.cfg, &mut c, &reg, &ids, &selected, |_| true)?; c.execute("update pp_deployment set artifact=$2, icf=$3 where id=$1", &[&i, &e.zip, &e.icf])?; Ok(e) })();
+        let console = if selected.is_empty() { String::new() } else { format!("\nEXPORTED admin console settings ({})", selected.join(", ")) };
+        let (st, sum, log) = match r { Ok(e) => ("COMPLETED", json!({ "objects": { "total": e.count, "exported": e.count, "failed": 0 } }), format!("EXPORTED {} objects{console}\nNOTE     Papillon writes the package format it learned from real exports, but this has not been tried against a live Appian environment. Inspect the package there before importing it.", e.count)), Err(e) => ("FAILED", json!({}), format!("ERROR    {e:#}")) };
         finish(&app.pool, &i, st, &sum, &log);
         app.log.deployment(&i, &name, st, &by);
     });

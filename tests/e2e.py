@@ -1597,6 +1597,216 @@ def exercise_imported_tables(adm, deployer):
     check("the new condition precedes the original", files[p].index(b"false()") < files[p].index(b'note="keep"') < files[p].index(b"true()"))
     return decision,process
 
+def exercise_console_package():
+    section("Admin console settings in a deployment package")
+    assert sql("create database console_test")
+    node = Node("console-test", "console_test", **{"marking.text": "local file only"})
+    assert node.configure().returncode == 0
+    start = node.cli("start")
+    assert start.returncode == 0, start.stderr
+    try:
+        def account(name, role):
+            result = node.cli("user", "add", name, "--role", role, "--password-stdin", stdin="console test pw 1\n")
+            assert result.returncode == 0, result.stderr
+            return Client(node, name, "console test pw 1")
+        admin, designer, reviewer = account("admin", "admin"), account("dee", "designer"), account("lee", "admin")
+        check_console_package(admin, designer, reviewer)
+    finally:
+        assert node.cli("stop").returncode == 0
+
+def check_console_package(admin, designer, reviewer):
+    import xml.etree.ElementTree as ET
+    base, studio = "/suite/api/admin/", "/suite/api/studio/"
+    def query(q):
+        r = psql(q, "console_test")
+        assert r.returncode == 0, r.stderr
+        return r.stdout
+    def put(path, data):
+        code, result = admin("PUT", base+path, data)
+        assert code == 200, result
+    def get(path):
+        code, result = admin("GET", base+path)
+        assert code == 200, result
+        return result
+    def setting(name):
+        return next(r for r in get("settings") if r["name"] == name)
+    def submit(package, kind="deployments"):
+        code, result = admin.form(DEP+"/"+kind, {"name":"Console", "packageFileName":"c.zip"}, [("c.zip",package)])
+        assert code == 200, result
+        return result["uuid"]
+    def deploy(package, kind="deployments"):
+        return wait_for(admin, kind, submit(package, kind))
+    path = "content/papillon-admin-console-settings.xml"
+    logo = "data:image/png;base64,iVBORw0KGgo="
+    put("branding", dict(name="A & B", accentColor="#123456", logo=logo))
+    put("css-profiles", dict(default="Paper", profiles=[dict(name="Paper",font="Georgia")], revision=0))
+    cal = dict(days=[2,3], start="08:00:00", end="14:00:00", holidays=["2030-05-01"])
+    put("calendar?name=Early", cal)
+    put("settings/export.max-rows", {"value":"112"})
+    put("settings/marking.text", {"value":"shadowed"})
+    query("""insert into pp_setting values ('config.smtp.password','"never copy"'), ('two-step','["user"]')""")
+    app = designer("POST", studio+"apps", dict(name="Package test",prefix="PKT"))[1]["uuid"]
+    selections = ["branding","calendars","css-profiles","settings"]
+    pack = dict(name="Preferences", app=app, adminConsoleSettings=selections)
+    eq("designer cannot add settings", designer("POST",studio+"packages",pack)[0],403)
+    code, result = admin("POST",studio+"packages",pack)
+    assert code == 200, result
+    url = studio+"packages/"+result["id"]
+    eq("designer cannot remove selections", designer("PUT",url,{"adminConsoleSettings":[]})[0],403)
+    eq("designer cannot download them", designer("GET",url+"/export")[0],403)
+    eq("package retains selections", admin("GET",studio+"packages?app="+app)[1][0]["adminConsoleSettings"],selections)
+    code, package, _ = admin.raw("GET",url+"/export")
+    assert code == 200, package[:300]
+    with zipfile.ZipFile(io.BytesIO(package)) as z:
+        data = {n:z.read(n) for n in z.namelist()}
+    root = ET.fromstring(data[path])
+    items = {n.attrib["name"]:json.loads(n.text) for n in root}
+    eq("only saved portable settings", sorted(items), sorted(["branding","calendar","calendar.early","css-profiles","export.max-rows"]))
+    eq("logo is embedded", items["branding"]["logo"],logo)
+    check("no config, credentials, roles or revision", all(b not in b"".join(data.values()) for b in
+          [b"never copy",b"local file only",b"shadowed",b"two-step",b"revision",b"logoHash"]))
+    eq("designer cannot deploy",designer.form(DEP+"/deployments",dict(name="Denied",packageFileName="c.zip"),[("c.zip",package)])[0],403)
+    put("branding", {"name":"Here"})
+    put("css-profiles", dict(default="", profiles=[], revision=1))
+    admin("DELETE",base+"calendar?name=Early")
+    put("settings/export.max-rows", {"value":"33"})
+    key = admin.node.cli("key","add","console-test","--user","admin")
+    assert key.returncode == 0, key.stderr
+    def cli(*args):
+        r = admin.node.cli("deploy",*args,PAPILLON_URL=admin.node.url,PAPILLON_API_KEY=key.stdout.strip())
+        assert r.returncode == 0, r.stderr
+        return r.stdout
+    local = TMP / "settings.zip"
+    cli("export","--admin-console-setting","export.max-rows","--out",local)
+    with zipfile.ZipFile(local) as z:
+        eq("CLI exports selected setting",json.loads(ET.fromstring(z.read(path))[0].text),"33")
+    local.write_bytes(package)
+    for action, args in [("inspect",[local]),("compare",["--package",local])]:
+        check("CLI "+action+" shows both values",'"export.max-rows" "33" -> "112"' in cli(action,*args))
+    def workbench(who, apply):
+        body = b'--pkg\r\nContent-Disposition: form-data; name="package"; filename="console.zip"\r\n\r\n'+package+b'\r\n--pkg--\r\n'
+        return who("POST",studio+"import"+("?go=1" if apply else ""),body,content_type="multipart/form-data; boundary=pkg")
+    def workbench_result(apply):
+        code, job = workbench(admin,apply)
+        assert code == 200, job
+        return wait_for(admin,"deployment",job["id"],studio.rstrip("/"))["summary"]
+    eq("Workbench also refuses designer imports",workbench(designer,True)[0],403)
+    inspected = workbench_result(False)
+    result = deploy(package,"inspections")
+    rows = {x["name"]:x for x in result["summary"]["settingChanges"]}
+    eq("Workbench inspection agrees with API",inspected["settingChanges"],list(rows.values()))
+    eq("review shows both values", (rows["export.max-rows"]["old"],rows["export.max-rows"]["new"]),("33","112"))
+    eq("inspection never applies", (setting("export.max-rows")["value"], get("css-profiles")["revision"], get("calendars")), ("33",2,["Default"]))
+    code, diff = admin.form(DEP+"/comparisons",dict(packageFileName="c.zip"),[("c.zip",package)])
+    eq("compare agrees with inspection",diff["settingChanges"],list(rows.values()))
+    put("settings/deploy.review", {"value":"true"})
+    held = submit(package)
+    preview = reviewer("GET",studio+"deployment/"+held)[1]
+    eq("held API review also shows changes",reviewer("GET",DEP+"/deployments/"+held)[1]["summary"]["settingChanges"],list(rows.values()))
+    eq("approval sees current values before import",preview["summary"]["settingChanges"],list(rows.values()))
+    eq("sender cannot approve",admin("POST",base+"deployments/"+held+"/approve",{})[0],403)
+    eq("another admin approves",reviewer("POST",base+"deployments/"+held+"/approve",{})[0],200)
+    result = wait_for(admin,"deployments",held)
+    eq("settings import",result["summary"]["adminConsoleSettings"],dict(total=5,imported=4,skipped=1,failed=0))
+    assert admin("DELETE",base+"settings/deploy.review")[0] == 200
+    brand = admin("GET","/suite/api/branding")[1]
+    eq("logo bytes restored",admin.raw("GET","/suite/api/branding/logo/"+brand["logoHash"])[1],bytes.fromhex("89504e470d0a1a0a"))
+    eq("calendar restored",get("calendar?name=Early"),cal)
+    eq("profile restored",get("css-profiles")["profiles"],items["css-profiles"]["profiles"])
+    eq("ordinary setting restored",setting("export.max-rows")["value"],"112")
+    check("change is audited", "Package import "+held in query("select detail from pp_audit where action='setting.change' and target='export.max-rows'"))
+    def snapshot():
+        # Check physical rows as well as the visible outcome. Deployment history still grows.
+        return query("""select key,xmin,value from pp_setting where key in
+            ('branding','css-profiles','calendar','calendar.early','config.export.max-rows') order by key;
+            select xmin,hash from pp_logo;
+            select count(*) from pp_audit where action in ('setting.change','css-profiles','branding-change','calendar')""")
+    before = snapshot()
+    code, again, _ = admin.raw("GET",url+"/export")
+    assert code == 200
+    with zipfile.ZipFile(io.BytesIO(again)) as z:
+        eq("re-export keeps portable bytes",z.read(path),data[path])
+    eq("Workbench skips all unchanged settings",workbench_result(True)["adminConsoleSettings"]["skipped"],5)
+    second = deploy(again)
+    eq("all settings skip on repeat",second["summary"]["adminConsoleSettings"],dict(total=5,imported=0,skipped=5,failed=0))
+    eq("no updates, new revisions or change audits",snapshot(),before)
+    def api_export(choices):
+        meta = dict(name="Mixed",exportType="package",uuids=[app],adminConsoleSettings=choices)
+        code, job = admin.form(DEP+"/deployments",meta,action="export")
+        assert code == 200, job
+        result = wait_for(admin,"deployments",job["uuid"])
+        assert result["status"] == "COMPLETED", result
+        return admin.raw("GET",DEP+"/deployments/"+job["uuid"]+"/package-zip")[1]
+    mixed = api_export(["export.max-rows"])
+    with zipfile.ZipFile(io.BytesIO(mixed)) as z:
+        eq("mixed API export selects one setting",[x.attrib["name"] for x in ET.fromstring(z.read(path))],["export.max-rows"])
+    mixed_result = deploy(mixed)["summary"]
+    check("mixed package keeps separate counts",mixed_result["objects"]["total"] > 0 and mixed_result["adminConsoleSettings"]["skipped"]==1)
+    ordinary = api_export([])
+    with zipfile.ZipFile(io.BytesIO(ordinary)) as z:
+        check("ordinary export has no settings entry",path not in z.namelist())
+    ordinary_result = deploy(ordinary)["summary"]
+    check("ordinary import has no settings review","settingChanges" not in ordinary_result and ordinary_result["adminConsoleSettings"]["total"] == 0)
+
+    def altered(values, script=False):
+        tree = ET.Element(root.tag)
+        for name,value in values.items():
+            ET.SubElement(tree,"setting",name=name).text = json.dumps(value)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf,"w") as z:
+            z.writestr(path,ET.tostring(tree))
+            if script: z.writestr("databaseScripts/probe.sql","create table appdata.console_probe(id integer)")
+        return buf.getvalue()
+    same_default = altered({"query.max-kb":setting("query.max-kb")["default"]})
+    eq("explicit defaults remain exportable",deploy(same_default)["summary"]["adminConsoleSettings"]["imported"],1)
+    eq("saved default skips on repeat",deploy(same_default)["summary"]["adminConsoleSettings"]["skipped"],1)
+    eq("stored default matches",setting("query.max-kb")["saved"],setting("query.max-kb")["default"])
+    scripted = submit(altered({"export.max-rows":"invalid","query.max-kb":"32"},script=True))
+    eq("invalid settings block scripts",wait_for(admin,"deployments",scripted)["status"],"FAILED")
+    check("script refusal names setting","export.max-rows" in admin("GET",DEP+"/deployments/"+scripted+"/log")[1])
+    check("database script never ran","console_probe" not in query("select to_regclass('appdata.console_probe') as probe"))
+    eq("script refusal also leaves valid setting alone",setting("query.max-kb")["saved"],setting("query.max-kb")["default"])
+    invalid = {"login.notice-title":"a\x00b", "export.max-rows":"0", "process.alerts":"absent-user",
+               "branding":{"logo":"data:image/png;base64,ZmFrZQ=="},
+               "css-profiles":{"default":"missing","profiles":[]},
+               "calendar.early":dict(cal,name="Early",days=[9])}
+    before = snapshot()
+    errors = deploy(altered(invalid))
+    eq("per-setting errors fail import", errors["status"],"COMPLETED_WITH_IMPORT_ERRORS")
+    eq("errors identify each invalid setting",sorted(x["objectName"] for x in errors["summary"]["problems"]["errors"]),sorted(invalid))
+    eq("invalid imports leave current rows intact",snapshot(),before)
+    mixed_values = deploy(altered({"export.max-rows":"0","query.max-kb":"512"}))
+    eq("valid settings import independently",mixed_values["summary"]["adminConsoleSettings"],dict(total=2,imported=1,failed=1,skipped=0))
+    eq("bad value does not replace its previous value",setting("export.max-rows")["value"],"112")
+    eq("valid sibling retained",setting("query.max-kb")["value"],"512")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf,"w") as z:
+        z.writestr(path,b'<papillonAdminConsoleSettings><setting name="query.max-kb">"8"</setting><setting name="query.max-kb">"9"</setting></papillonAdminConsoleSettings>')
+    duplicate = submit(buf.getvalue())
+    eq("ambiguous package fails before applying",wait_for(admin,"deployments",duplicate)["status"],"FAILED")
+    check("structural error names duplicate", "query.max-kb" in admin("GET",DEP+"/deployments/"+duplicate+"/log")[1])
+    eq("neither duplicate wins",setting("query.max-kb")["value"],"512")
+    # Fail after the branding writer has cleared the logo. The savepoint must restore it.
+    query("""create function stop_brand() returns trigger language plpgsql as $$
+        begin raise exception 'injected failure'; end $$;
+        create trigger stop_brand before update on pp_setting for each row
+        when (new.key='branding') execute function stop_brand()""")
+    try:
+        failed = deploy(altered({"branding":{"name":"Oops"},"export.max-rows":"72"}))
+        eq("failed write leaves a valid sibling intact",failed["summary"]["adminConsoleSettings"],dict(total=2,imported=1,failed=1,skipped=0))
+        eq("rolled back logo deletion",admin.raw("GET","/suite/api/branding/logo/"+brand["logoHash"])[0],200)
+        eq("failed branding leaves old name",admin("GET","/suite/api/branding")[1]["name"],"A & B")
+        eq("other setting committed",setting("export.max-rows")["value"],"72")
+    finally:
+        query("drop trigger stop_brand on pp_setting; drop function stop_brand()")
+    fixed = deploy(altered({"marking.text":"remote"}))["summary"]
+    check("fixed setting skipped with warning",fixed["adminConsoleSettings"]["skipped"]==1 and "server configuration" in str(fixed["problems"]["warnings"]) and "local file only" not in str(fixed))
+    eq("hidden database value stays intact",setting("marking.text")["saved"],"shadowed")
+    blocked = ["smtp.password","secret.key","sso.oidc.client-id","two-step","users","api-keys","role","papillon_secrets"]
+    bad = deploy(altered(dict.fromkeys(blocked,"denied")))
+    eq("unknown or private settings refused",bad["summary"]["adminConsoleSettings"]["failed"],len(blocked))
+    check("private row was not modified","never copy" in query("select value from pp_setting where key='config.smtp.password'"))
+
 def exercise_packages():
     import package_walk
     section("Generated package round trips, upgrades and failures")
@@ -10482,6 +10692,7 @@ if __name__ == "__main__":
         (TMP / "bin").mkdir()
         for t in ("pg_dump", "pg_restore", "psql"):
             f = TMP / "bin" / t; f.write_text(f'#!/bin/sh\nexec "{ENGINE}" run --rm {"-i " if t == "psql" else ""}--network host --security-opt label=disable -e PGPASSWORD -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE -v "{TMP}:{TMP}" {IMAGE} {t} "$@"\n'); f.chmod(0o755)
+        exercise_console_package()
         exercise_packages()
         main()
     except AssertionError as e: check("the scenario ran to the end", False, e); import traceback; traceback.print_exc()

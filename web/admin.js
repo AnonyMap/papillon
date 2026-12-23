@@ -1,7 +1,7 @@
 import { processVariables, entryControl, fieldValue } from './render.js';
 import { term, setTerminology } from './terms.js';
 // Admin console, for whoever runs the servers.
-import { setGuard, passwordBox, processSteps, pauseButton, processStatus, quickTasks, visit, stay, Left, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, loadProblem, problemDetails, field, input, select, dialog, ago, bytes, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
+import { setGuard, passwordBox, processSteps, pauseButton, processStatus, quickTasks, visit, stay, Left, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, settingReview, loadProblem, problemDetails, field, input, select, dialog, ago, bytes, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
 const enc = encodeURIComponent, PAGES = { overview: 'Overview', get health() { return term('healthcheck'); }, branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', files: 'Unused files', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 let drawing = 0;
 export async function open([p = 'overview', x]) {
@@ -448,7 +448,11 @@ const V = {
       btn('Approve', () => review(d, 'approve'), 'small primary'), btn('Reject', () => review(d, 'reject'), 'small')],
       btn('Log', async () => { const x = await stay(api('GET', 'studio/deployment/' + d.id)); dialog(d.name, h('pre', { class: 'log' }, x.log || 'Empty'), [], 'big'); }, 'small'))]), 'No deployments found.');
       // Another administrator approves or rejects a package that came in through the deployment API
-      function review(d, verdict) { const note = h('textarea', { rows: 3 }); dialog((verdict === 'approve' ? 'Approve ' : 'Reject ') + d.name, [h('p', {}, verdict === 'approve' ? 'The package is imported now, as ' + d.by + ' sent it. Compare it first if you haven’t.' : 'The package isn’t imported. The sender sees it as rejected.'), field('Note for the audit log', note)], [['Cancel', () => {}], [verdict === 'approve' ? 'Approve and deploy' : 'Reject', async () => { await api('POST', `admin/deployments/${enc(d.id)}/${verdict}`, { note: note.value }); toast(verdict === 'approve' ? 'Deploying' : 'Rejected'); reload(); }, 'primary']]); }
+      async function review(d, verdict) {
+        const note = h('textarea', { rows: 3 });
+        const deployment = verdict === 'approve' && await stay(api('GET', 'studio/deployment/' + enc(d.id)));
+        dialog((verdict === 'approve' ? 'Approve ' : 'Reject ') + d.name, [h('p', {}, verdict === 'approve' ? 'The package is imported now, as ' + d.by + ' sent it. Compare it first if you haven’t.' : 'The package isn’t imported. The sender sees it as rejected.'), settingReview(deployment?.summary?.settingChanges), field('Note for the audit log', note)], [['Cancel', () => {}], [verdict === 'approve' ? 'Approve and deploy' : 'Reject', async () => { await api('POST', `admin/deployments/${enc(d.id)}/${verdict}`, { note: note.value }); toast(verdict === 'approve' ? 'Deploying' : 'Rejected'); reload(); }, 'primary']], 'big');
+      }
     })];
   },
   async mailboxes(_, reload) {

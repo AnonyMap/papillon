@@ -1,6 +1,6 @@
 import { term, product } from './terms.js';
 // Papillon Designer: the frame around every page, object editors, and the windows objects share.
-import { where, visit, onPage, stay, Left, timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account, lastUse } from './core.js';
+import { where, visit, onPage, stay, Left, timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, settingReview, confirmBox, session, setGuard, uid, popMenu, account, lastUse } from './core.js';
 import { exprEditor, catalog, forgetNames } from './expr.js';
 import { describe } from './plan.js';
 import * as V from './views.js';
@@ -290,16 +290,23 @@ export function duplicateBox(o, app, done) {
 }
 export function importBox(done) {
   const here = onPage(), p = h('input', { type: 'file', accept: '.zip' }), c = h('input', { type: 'file', accept: '.properties,.txt' }), out = h('div', {}), go1 = h('button', { type: 'button', class: 'btn primary', disabled: true }, 'Import');
+  let generation = 0;
+  p.onchange = c.onchange = () => { generation++; go1.disabled = true; fill(out); };
   const run = async go => {
+    const current = ++generation;
+    go1.disabled = true;
     if (!p.files[0]) return toast('Choose a package first', true);
     const f = new FormData(); f.append('package', p.files[0]); if (c.files[0]) f.append('customization', c.files[0]);
     fill(out, h('p', { role: 'status' }, go ? 'Importing…' : 'Inspecting…'));
     const { id } = await api('POST', 'studio/import' + (go ? '?go=1' : ''), f);
     let d; do { await new Promise(r => setTimeout(r, 400)); d = await api('GET', 'studio/deployment/' + id); } while (d.status === 'IN_PROGRESS');
+    if (generation !== current) return;
     const s = d.summary, n = s.objects || s.objectsExpected, pr = s.problems;
     if (!n) return fill(out, h('p', { class: 'error' }, d.log));
     const msgs = (l, k, cls) => l.length > 0 && h('details', { open: cls === 'error' || l.length < 12 }, h('summary', {}, `${l.length} ${cls === 'error' ? 'errors' : 'warnings'}`), h('ul', {}, l.slice(0, 300).map(x => h('li', { class: cls === 'error' ? 'error' : '' }, h('strong', {}, x.objectName), ': ', x[k]))));
-    fill(out, h('p', {}, h('strong', {}, go ? `${n.imported} imported, ${n.skipped} unchanged, ${n.failed} failed` : `${n.total} objects: ${n.imported} to import, ${n.skipped} unchanged, ${n.failed} with errors`)), s.databaseScripts?.length > 0 && table(['Database script', 'Status', 'SHA-256'], s.databaseScripts.map(x => [x.fileName, x.status, h('code', {}, x.sha256)])), msgs(pr.errors, 'errorMessage', 'error') || '', msgs(pr.warnings, 'warningMessage', 'warn') || '');
+    const counts = (title, x) => h('p', {}, h('strong', {}, `${x.total} ${title}: ${x.imported} ${go ? 'imported' : 'to import'}, ${x.skipped} skipped, ${x.failed} failed`));
+    const settings = s.adminConsoleSettings || s.adminConsoleSettingsExpected;
+    fill(out, (n.total || !settings?.total) && counts('objects', n), settings?.total > 0 && counts('admin console settings', settings), settingReview(s.settingChanges), s.databaseScripts?.length > 0 && table(['Database script', 'Status', 'SHA-256'], s.databaseScripts.map(x => [x.fileName, x.status, h('code', {}, x.sha256)])), msgs(pr.errors, 'errorMessage', 'error') || '', msgs(pr.warnings, 'warningMessage', 'warn') || '');
     go1.disabled = go; if (go) { forgetNames(); toast('Import finished'); here(); done?.(); }
   };
   go1.onclick = act(() => run(true));

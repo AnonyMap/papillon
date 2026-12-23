@@ -653,9 +653,10 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
                 }
                 "export" => {
                     let ids: Vec<String> = j["uuids"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(Into::into)).collect();
-                    if ids.is_empty() { return deny(400, "uuids is required") }
+                    let selected = j.get("adminConsoleSettings").map(deploy::settings::selection).transpose()?.unwrap_or_default();
+                    if ids.is_empty() && selected.is_empty() { return deny(400, "uuids is required") }
                     match j["exportType"].as_str() { Some("package") => {} Some("application") => if ids.len() != 1 { return deny(400, "Export one application at a time") }, _ => return deny(400, "exportType must be package or application") }
-                    deploy::begin_export(app, ids, &name, &u.username)?
+                    deploy::begin_export(app, ids, selected, &name, &u.username)?
                 }
                 _ => return deny(400, "Action-Type must be import or export"),
             };
@@ -670,7 +671,10 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
                 [] => {
                     let u = format!("{base}/deployments/{id}");
                     let mut o = json!({ "status": st, "deploymentLogUrl": format!("{u}/log") });
-                    if kind == "import" { o["summary"] = d.get(3) } else if st == "COMPLETED" { o["packageZip"] = json!(format!("{u}/package-zip")); if !d.get::<_, Option<String>>(6).unwrap_or_default().is_empty() { o["customizationFileTemplate"] = json!(format!("{u}/customization-file-template")) } }
+                    if kind == "import" {
+                        o["summary"] = d.get(3);
+                        if st == "PENDING_REVIEW" { deploy::pending_settings(app, d.get(5), &mut o["summary"])?; }
+                    } else if st == "COMPLETED" { o["packageZip"] = json!(format!("{u}/package-zip")); if !d.get::<_, Option<String>>(6).unwrap_or_default().is_empty() { o["customizationFileTemplate"] = json!(format!("{u}/customization-file-template")) } }
                     Ok(Resp::json(o))
                 }
                 ["log"] => Ok(Resp::text(d.get::<_, String>(4))),

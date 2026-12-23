@@ -176,6 +176,7 @@ create schema if not exists appdata;
 -- Design workspace: packages, tags and application settings. They belong to this environment and are never exported
 create table if not exists pp_package (id text primary key, app text not null, name text not null, description text not null default '', ticket text not null default '', release text not null default '',
   created_at timestamptz not null default now(), created_by text not null, updated_at timestamptz not null default now(), updated_by text not null);
+alter table pp_package add column if not exists console text[] not null default '{}';
 create unique index if not exists pp_package_name on pp_package(app, lower(name));
 create table if not exists pp_package_object (package text not null references pp_package on delete cascade, uuid text not null, at timestamptz not null default now(), by text not null, primary key (package, uuid));
 create table if not exists pp_tag (id text primary key, name text not null, color text not null default '#3D5A99', description text not null default '', system boolean not null default false);
