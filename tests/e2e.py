@@ -8744,6 +8744,28 @@ def exercise_process_leftovers(adm, ben, zed, sql, sql_one):
     eq("tries on nodes that don't know a job aren't failures",sql_one(f"select attempts,isfinite(run_at),error from pp_job where {job}"),"1|t|bad job")
     assert sql(f"delete from pp_job where {job}")
 
+    # An older node's escalation gives a task to other people, but leaves who had it first
+    user = lambda *l: [dict(kind="user",value=u) for u in l]
+    shared = model("LEFT Task",[step(0,"core.0","Start",[1]),step(1,"internal.17","Left task",[2],assignees=user("ben","ana")),step(2,"core.1","End",[])])
+    def escalated():
+        pid = start(shared); task = sql_one(f"select id from pp_task where process={pid}")
+        eq("accept it",ben("POST",f"/suite/api/tasks/{task}/accept",{})[0],200)
+        assert sql(f"""delete from pp_task_assignee where task={task}; update pp_task set status='assigned',owner=null,return_groups='{{}}' where id={task};
+            insert into pp_task_assignee values ({task},'user','zed'),({task},'user','dee')""")
+        return task
+    people = lambda task: sql_one(f"select string_agg(kind||':'||id,',' order by id) from pp_task_assignee where task={task}")
+    task = escalated(); path = f"/suite/api/tasks/{task}/"
+    eq("one of the new people accepts and returns it",(zed("POST",path+"accept",{})[0],zed("POST",path+"return",{})[0]),(200,200))
+    eq("it goes back to the new people",people(task),"user:dee,user:zed")
+    task = escalated()
+    assert sql(f"delete from pp_task_assignee where task={task} and id='dee'")
+    eq("a single new person has nobody to return it to",Screen(zed,kind="task",id=int(task)).r["task"]["return"],False)
+    task = escalated()
+    assert sql(f"""delete from pp_task_assignee where task={task} and id='dee'; update pp_task set status='accepted',owner='zed',return_groups='{{left-group}}' where id={task}""")
+    eq("return one that was also accepted there",zed("POST",f"/suite/api/tasks/{task}/return",{})[0],200)
+    eq("it goes back to the new group",people(task),"group:left-group")
+    assert sql(f"update pp_process set status='cancelled' where model='{shared}'; update pp_task set status='cancelled' where process in (select id from pp_process where model='{shared}')")
+
 def exercise_unused_files(adm, designer, sql, sql_one):
     section("Files nothing uses")
     path = "/suite/api/admin/unused-files"
