@@ -8766,6 +8766,24 @@ def exercise_process_leftovers(adm, ben, zed, sql, sql_one):
     eq("it goes back to the new group",people(task),"group:left-group")
     assert sql(f"update pp_process set status='cancelled' where model='{shared}'; update pp_task set status='cancelled' where process in (select id from pp_process where model='{shared}')")
 
+    # Two processes that cancel each other, both already running when they try
+    maker = model("LEFT Folder",[step(0,"core.0","Start",[1]),step(1,"internal.9","Make",[2],params=[P("FolderName",'"left folder"')]),step(2,"core.1","End",[])])
+    start(maker); folder = sql_one("select id from pp_folder where name='left folder'")
+    duel = model("LEFT Duel",[step(0,"core.0","Start",[1]),step(1,"core.7","Wait",[2],timers=[dict(amounts=[["days","1"]],to=None,absolute="")]),
+        step(2,"internal.9","Make",[3],params=[P("FolderName",'"left "&pp!id'),P("ParentFolder",f'"{folder}"')]),
+        step(3,"a!cancelProcess","Cancel the other",[4],params=[P("ProcessId","pv!other")]),step(4,"core.1","End",[])],[("other","Integer")])
+    one, other = start(duel), start(duel)
+    for x, y in ((one,other),(other,one)): assert sql(f"update pp_process set pvs=jsonb_set(pvs,'{{other}}','{y}') where id={x}")
+    with ThreadPoolExecutor(1) as pool:
+        hold = pool.submit(sql,f"begin; select 1 from pp_folder where id='{folder}' for update; select pg_sleep(3); commit")
+        time.sleep(.5)
+        assert sql(f"update pp_job set run_at=now() where kind='timer' and payload->>'process' in ('{one}','{other}')")
+        time.sleep(1.5)
+        eq("both are under way",sql_one("select count(*) from pg_stat_activity where wait_event_type='Lock' and query like '%pp_folder%key share%'"),"2")
+        assert hold.result()
+    result = f"select string_agg(status,',' order by status) from pp_process where id in ({one},{other})"
+    check("one of two processes that cancel each other wins",until(lambda: sql_one(result)=="cancelled,completed",10),sql_one(result))
+
 def exercise_unused_files(adm, designer, sql, sql_one):
     section("Files nothing uses")
     path = "/suite/api/admin/unused-files"
