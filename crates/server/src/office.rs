@@ -77,7 +77,7 @@ fn word_explains_unsupported_templates() {
         ("docx", "WordDocument", "save it as .docx"),
     ] {
         for as_pdf in [None, Some("")] {
-            let err = template_bytes(ext, &compound(stream), &Value::Null, as_pdf).unwrap_err();
+            let err = template_bytes(ext, &compound(stream), &Value::Null, as_pdf.is_some(), "").unwrap_err();
             assert!(err.to_string().contains(hint), "{err}");
         }
     }
@@ -91,29 +91,30 @@ pub fn xml(bytes: &[u8]) -> Result<roxmltree::Document<'_>> {
     Ok(roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions{nodes_limit:500_000,..Default::default()})?)
 }
 
-/// `as_pdf` below holds the system marking for the PDF's pages, or nothing for a file of the template's own kind.
+mod marking;
 pub fn generate(h: &PHost, ext: &str, name: &str, folder: Option<&str>, template: &Value, data: &Value, interface: &Value) -> Result<Value> {
-    let marking = if ext == "pdf" { Some(crate::ui::marking(h)?) } else { None };
+    let marking = crate::ui::marking(h)?;
     let bytes = if !interface.is_null() {
         ensure!(template.is_empty() && ext == "pdf", "Use either a PDF interface or a template");
         let mut out = String::new();
         printable(interface, &mut out, 0)?;
-        pdf(&out, marking.as_deref().unwrap_or(""))?
+        pdf(&out, &marking)?
     } else {
         let (kind, bytes) = input(h, template)?;
-        template_bytes(&kind, &bytes, data, marking.as_deref())?
+        template_bytes(&kind, &bytes, data, ext == "pdf", &marking)?
     };
     save(h,ext,name,folder,&bytes)
 }
 
-fn template_bytes(ext: &str, bytes: &[u8], data: &Value, as_pdf: Option<&str>) -> Result<Vec<u8>> {
+fn template_bytes(ext: &str, bytes: &[u8], data: &Value, pdf_output: bool, marking: &str) -> Result<Vec<u8>> {
+    let as_pdf = pdf_output.then_some(marking);
     if let ("txt", Some(marking)) = (ext, as_pdf) { return pdf(&merge(std::str::from_utf8(bytes)?, data)?, marking) }
     if matches!(ext, "doc" | "docx") {
         ensure!(!ole_stream(bytes, "EncryptionInfo"), "This document is password protected, save it without a password");
         ensure!(!ole_stream(bytes, "WordDocument"), "This is an old .doc document, save it as .docx");
     }
     ensure!(ext == "docx", "Choose a Word (.docx) template, or a text file for PDF");
-    word(bytes, data, as_pdf)
+    word(bytes, data, pdf_output, marking)
 }
 
 /// A new text or HTML file from a template of the same kind. Values are escaped in HTML, so data never becomes markup.
@@ -224,11 +225,11 @@ fn template_substitutions_are_literal_and_html_safe() {
     assert!(email_template("txt", b"###absent###", &args).is_err());
 }
 
-fn word(bytes: &[u8], data: &Value, as_pdf: Option<&str>) -> Result<Vec<u8>> {
+fn word(bytes: &[u8], data: &Value, pdf_output: bool, marking: &str) -> Result<Vec<u8>> {
     let mut parts = unpack(bytes)?;
     let body = parts.get_mut("word/document.xml").context("Missing Word document body")?;
-    let result = word_part(body, "document", data, as_pdf)?;
-    if as_pdf.is_some() { return Ok(result) }
+    let result = word_part(body, "document", data, pdf_output.then_some(marking))?;
+    if pdf_output { return Ok(result) }
     *body = result;
     let mut total = 0;
     for (path, bytes) in &mut parts {
@@ -243,6 +244,7 @@ fn word(bytes: &[u8], data: &Value, as_pdf: Option<&str>) -> Result<Vec<u8>> {
         total += bytes.len();
         ensure!(total <= 32 << 20, "Generated document is too large");
     }
+    if !marking.trim().is_empty() { marking::apply(&mut parts, marking.trim())? }
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, part) in parts {
         zip.start_file(name, zip::write::SimpleFileOptions::default())?;
@@ -426,7 +428,7 @@ fn word_fills_text_boxes_separately_from_their_paragraphs() {
     let header = format!("<w:p>{shape}</w:p>");
     let template = word_template(&body, &header);
     let data = Value::from_json(&serde_json::json!({"name":"A & <B>", "item":"{{name}}"}));
-    let parts = unpack(&word(&template, &data, None).unwrap()).unwrap();
+    let parts = unpack(&word(&template, &data, false, "").unwrap()).unwrap();
     for (path, original) in [("word/document.xml",body), ("word/header1.xml",header)] {
         let doc = xml(&parts[path]).unwrap();
         let expected = original.replace("{{na","A &amp; &lt;B&gt;").replace("me}}","").replace("###item###","{{name}}");
@@ -437,19 +439,19 @@ fn word_fills_text_boxes_separately_from_their_paragraphs() {
 #[test]
 fn word_and_pdf_require_and_print_box_fields() {
     let template = word_template("<w:body><w:p><w:r><w:t>Hi</w:t><w:txbxContent><w:p><w:r><w:t>{{absent}}</w:t></w:r></w:p></w:txbxContent></w:r></w:p></w:body>", "");
-    assert_eq!(template_bytes("docx", &template, &Value::Null, Some("")).unwrap_err().to_string(), "Missing template field absent");
+    assert_eq!(template_bytes("docx", &template, &Value::Null, true, "").unwrap_err().to_string(), "Missing template field absent");
     let data = Value::from_json(&serde_json::json!({"absent":"In the box"}));
-    assert_eq!(template_bytes("docx", &template, &data, Some("")).unwrap(), pdf("Hi\nIn the box\n", "").unwrap());
-    assert_eq!(template_bytes("txt", b"Hi", &Value::Null, Some("")).unwrap(), pdf("Hi", "").unwrap());
-    assert!(template_bytes("txt", b"Hi", &Value::Null, None).is_err());
-    assert_eq!(word(&template, &Value::Null, None).unwrap_err().to_string(), "Missing template field absent");
+    assert_eq!(template_bytes("docx", &template, &data, true, "").unwrap(), pdf("Hi\nIn the box\n", "").unwrap());
+    assert_eq!(template_bytes("txt", b"Hi", &Value::Null, true, "").unwrap(), pdf("Hi", "").unwrap());
+    assert!(template_bytes("txt", b"Hi", &Value::Null, false, "").is_err());
+    assert_eq!(word(&template, &Value::Null, false, "").unwrap_err().to_string(), "Missing template field absent");
 }
 
 #[test]
 fn pdf_uses_one_copy_of_an_alternate_drawing() {
     let shape = "<w:txbxContent><w:p><w:r><w:t>Box</w:t></w:r></w:p></w:txbxContent>";
     let body = format!("<w:p><w:r><w:t>Hi</w:t><w:AlternateContent><w:Choice>{shape}</w:Choice><w:Fallback>{shape}</w:Fallback></w:AlternateContent></w:r></w:p>");
-    assert_eq!(word(&word_template(&body, ""), &Value::Null, Some("")).unwrap(), pdf("Hi\nBox\n", "").unwrap());
+    assert_eq!(word(&word_template(&body, ""), &Value::Null, true, "").unwrap(), pdf("Hi\nBox\n", "").unwrap());
 }
 
 #[test]
@@ -462,9 +464,9 @@ fn nested_word_boxes_share_the_document_depth_limit() {
         "<w:sdt>".repeat(extra), "</w:sdt>".repeat(extra)), "");
     let data = Value::from_json(&serde_json::json!({"item":"inside"}));
     let padding = DEEPEST - 5 - 3*boxes;
-    let parts = unpack(&word(&template(padding), &data, None).unwrap()).unwrap();
+    let parts = unpack(&word(&template(padding), &data, false, "").unwrap()).unwrap();
     assert!(std::str::from_utf8(&parts["word/document.xml"]).unwrap().contains("<w:t>inside</w:t>"));
-    assert!(word(&template(padding+1), &data, None).unwrap_err().to_string().contains("nest at most"));
+    assert!(word(&template(padding+1), &data, false, "").unwrap_err().to_string().contains("nest at most"));
 }
 
 #[test]

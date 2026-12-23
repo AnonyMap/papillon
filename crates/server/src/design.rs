@@ -449,7 +449,7 @@ pub(crate) fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<
         }
         if o.kind == "recordType" {
             if let Some(field) = crate::records::Table::record(&h.reg, o).ok().and_then(|t| t.moving_rule()) {
-                add(o, "warning", "Security", format!("A row rule uses {field}, which is worked out while reading. That works for up to 10,000 records; larger lists are refused. Use a stored field and a date filter for a table that grows"))
+                add(o, "warning", "Security", format!("A row rule uses {field}, which is worked out while reading. That works for up to 100,000 records after filtering on stored fields. Larger lists are refused. Use a stored field and a date filter for a table that grows"))
             }
         }
         if o.description.trim().is_empty() && !matches!(o.kind.as_str(), "datatype" | "document") { add(o, "recommendation", "Descriptions", "It has no description".into()) }

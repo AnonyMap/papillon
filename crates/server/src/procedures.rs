@@ -257,23 +257,54 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     let sql = if procedure { format!("call {call}") }
         else if cursor_function || typed { format!("select * from {call} limit 10001") }
         else { format!("select to_jsonb(r) from (select * from {call} limit 10001) r") };
-    let rows = c.query(&sql, &args).map_err(error)?;
-    if rows.len() > 10000 { return Err(ExprError::new("Stored function returned more than 10000 rows")) }
-
     let (out, sets) = if procedure || cursor_function {
+        let rows = c.query(&sql, &args).map_err(error)?;
+        if rows.len() > 10000 { return Err(ExprError::new("Stored function returned more than 10000 rows")) }
         read_outputs(c, &rows, keep, deadline, error)?
     } else {
-        let data = if typed {
-            rows.iter().map(row_value).collect::<Result<_>>()?
-        } else {
-            // Preserve JSON conversion for functions returning other PostgreSQL types.
-            rows.iter().map(|r| Value::from_json(&r.get::<_,Option<J>>(0).unwrap_or(J::Null))).collect()
+        let mut data = vec![];
+        let mut bytes = RESULT_BYTES;
+        let mut push = |row: &postgres::Row| -> Result<()> {
+            if data.len() == 10000 { return Err(ExprError::new("Stored function returned more than 10000 rows")) }
+            let item = if typed { row_value(row)? } else {
+                // Preserve JSON conversion for other PostgreSQL types.
+                Value::from_json(&row.get::<_,Option<J>>(0).unwrap_or(J::Null))
+            };
+            charge(&mut bytes, &item, "Stored function")?;
+            data.push(item);
+            Ok(())
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use postgres::fallible_iterator::FallibleIterator;
+            let mut rows = c.query_raw(&sql, args).map_err(error)?;
+            while let Some(row) = rows.next().map_err(error)? { push(&row)? }
+        }
+        #[cfg(target_arch = "wasm32")]
+        for row in c.query(&sql, &args).map_err(error)? { push(&row)? }
         (Fields::new(), vec![Value::list(data)])
     };
     c.query_one(set, &[&old]).map_err(error)?;
     Ok(Value::map([("success".into(), Value::Bool(true)), ((if save { "resultSets" } else { "results" }).into(), Value::list(sets)),
         ("parameters".into(), Value::map(out))].into()))
+}
+
+const RESULT_BYTES: usize = 8 << 20;
+
+fn charge(bytes: &mut usize, item: &Value, source: &str) -> Result<()> {
+    *bytes = bytes.checked_sub(item.to_json().to_string().len())
+        .ok_or_else(|| ExprError::new(format!("{source} results exceed 8 MiB")))?;
+    Ok(())
+}
+
+#[test]
+fn result_budget_counts_encoded_bytes_across_rows() {
+    let row = Value::from_json(&serde_json::json!("é"));
+    let mut bytes = 8;
+    charge(&mut bytes, &row, "Stored function").unwrap();
+    charge(&mut bytes, &row, "Stored function").unwrap();
+    assert_eq!(bytes, 0);
+    assert!(charge(&mut bytes, &row, "Stored function").is_err());
 }
 
 const PORTALS: &str = "select name from pg_catalog.pg_cursors";
@@ -312,7 +343,7 @@ fn read_outputs(c: &mut Conn, rows: &[postgres::Row], mut keep: HashSet<String>,
         }
     }
     let mut remaining = 10000usize;
-    let mut bytes = 8 * 1024 * 1024usize;
+    let mut bytes = RESULT_BYTES;
     for (key, cursor) in cursors {
         let mut data = vec![];
         if let Some(name) = cursor {
@@ -328,8 +359,7 @@ fn read_outputs(c: &mut Conn, rows: &[postgres::Row], mut keep: HashSet<String>,
                 if std::time::Instant::now() > deadline { return Err(ExprError::new("The cursors took longer than the timeout to read")) }
                 remaining = remaining.checked_sub(1).ok_or_else(|| ExprError::new("Cursor returned more than 10000 rows"))?;
                 let item = row_value(&row)?;
-                let size = item.to_json().to_string().len();
-                bytes = bytes.checked_sub(size).ok_or_else(|| ExprError::new("Cursor results exceed 8 MiB"))?;
+                charge(&mut bytes, &item, "Cursor")?;
                 data.push(item);
             }
             c.batch_execute(&format!("close {name}")).map_err(error)?;
