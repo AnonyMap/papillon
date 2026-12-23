@@ -310,8 +310,8 @@ export async function modeler(st, body) {
     if (kind === 'core.7') n.timers = [{ amounts: [['minutes', '5']], to: null, absolute: '' }];
     for (const [p, t] of PARAMS[kind] || []) n.params.push({ name: p, type: t, expr: '', value: null, saveTo: '', custom: false });
     Object.assign(n, extra);
-    // Dropped on a flow, a step goes between; added after a selected step, it joins on and keeps what followed
-    const split = pos && kind !== 'core.1' && near(pos);
+    // Placed on a flow, a step goes between; added after a selected step, it joins on and keeps what followed
+    const split = (pos || !from) && kind !== 'core.1' && near(pos || [n.x, n.y]);
     if (join) join.to.push({ to: id, label: '', chained: false });
     else if (split) { const [a, c] = split; n.to = [{ to: c.to, label: '', chained: c.chained }]; for (const r of a.rules) if (r.to === c.to) r.to = id; if (a.defaultTo === c.to) a.defaultTo = id; c.to = id; }
     else if (from && !pos && from.kind !== 'core.1') {
@@ -322,8 +322,8 @@ export async function modeler(st, body) {
         if (kind !== 'core.1') n.to = [{ to: edge.to, label: '', chained: edge.chained }];
         edge.to = id;
       } else from.to.push({ to: id, label: '', chained: false });
-      while (m.nodes.some(o => Math.abs(o.x - n.x) < 90 && Math.abs(o.y - n.y) < 50)) n.y += 90;
     }
+    if (!pos && !split) while (m.nodes.some(o => Math.abs(o.x - n.x) < 90 && Math.abs(o.y - n.y) < 50)) n.y += 90;
     m.nodes.push(n); sel = new Set([id]); flow = null; touch(); draw(); panel(); return id;
   }
   /** The flow passing close to a point. */

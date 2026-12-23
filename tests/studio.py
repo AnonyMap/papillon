@@ -534,7 +534,11 @@ def studio(g, url, tag, shot, done, network=True):
     g.reload(); expect(address).to_have_value(path); expect(quota).to_have_value("120"); expect(caller).to_have_value("20"); done("Ctrl+S saves both Web API limits and address while typing")
 
     # Process
-    create("Process Model", f"{tag} Flow"); expect(g.locator(".node")).to_have_count(2); g.locator(".node").first.press("Space")
+    create("Process Model", f"{tag} Flow"); expect(g.locator(".node")).to_have_count(2)
+    # With nothing selected, a step lands in the middle, on the flow from start to end. It must join it, not only cover it.
+    g.locator(".pane .pal button", has_text="User input task").first.click(); expect(g.locator(".node")).to_have_count(3); expect(g.locator(".flow")).to_have_count(2)
+    g.locator(".modeler").focus(); g.keyboard.press("Control+z"); expect(g.locator(".node")).to_have_count(2); expect(g.locator(".flow")).to_have_count(1)
+    g.locator(".node").first.press("Space")
     expect(g.locator(".node.on")).to_be_focused()
     step = lambda n: g.locator(".pane .pal button", has_text=n).first
     step("Script task").click(); expect(g.locator(".node")).to_have_count(3); g.locator(".node.on").dblclick(); expect(dlg()).to_be_visible(); button("General", dlg()).click(); dlg().get_by_label("Name", exact=True).fill("Work it out"); press("Done"); expect(g.locator(".node", has_text="Work it out")).to_be_visible()
