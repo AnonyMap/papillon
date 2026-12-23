@@ -9,8 +9,11 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 mod ranges;
+mod theme;
 use ranges::Ranges;
+use theme::Theme;
 
+pub(super) const DEFAULT_THEME: &str = "The merge used the default Office theme for a workbook with an unreadable theme.";
 pub(super) const OMITTED: &str = "The merge omitted charts or references that could not be resolved within the source workbook.";
 
 #[derive(Default)]
@@ -18,6 +21,8 @@ struct Book {
     sheets: Vec<(String,String,Option<&'static str>)>,
     names: HashSet<String>,
     styles: Formats,
+    theme: Option<String>,
+    default_theme: bool,
     defined: String,
     globals: HashSet<String>,
     /// The last number given to names that start alike, so many of them don't each count from one
@@ -68,7 +73,8 @@ impl Book {
         let mut extra = String::new();
         if !self.defined.is_empty() { write!(extra,"<definedNames>{}</definedNames>",self.defined)?; }
         if self.omitted { write!(extra,"<!--{OMITTED}-->")?; }
-        package_with_names(self.sheets, Some(self.styles.xml()), self.mac.unwrap_or(false), &extra)
+        if self.default_theme { write!(extra,"<!--{DEFAULT_THEME}-->")?; }
+        package_with_names(self.sheets, Some(self.styles.xml()), self.mac.unwrap_or(false), &extra, self.theme.as_deref())
     }
     fn add(&mut self, files: &Parts, data: Option<&Value>, fill: Option<&Fill>, marking: &str) -> Result<()> {
         let source = xml(files.get("xl/workbook.xml").context("Missing workbook")?)?;
@@ -92,14 +98,24 @@ impl Book {
             titles.push((title,state));
         }
         ensure!(fill.is_none_or(|f| f.sheet < titles.len()), "No such template sheet");
+        let start = *self.start.get_or_insert_with(std::time::Instant::now);
+        let (part,theme) = Theme::read(files).unwrap_or_else(|_| {
+            self.default_theme = true;
+            (None,Theme::default())
+        });
+        self.default_theme |= source.root_element().children().any(|n| n.is_comment() && n.text()==Some(DEFAULT_THEME));
+        if self.sheets.is_empty() {
+            self.size += part.map_or(0,str::len);
+            self.theme = part.map(str::to_owned);
+        }
+        let theme = (part != self.theme.as_deref()).then_some(theme);
         self.size += files.get("xl/styles.xml").map_or(0,Vec::len);
         ensure!(self.size <= 30 << 20, "Merged workbook too large");
         let base = self.styles.0[6].len();
-        let styles = self.styles.append(files)?;
+        let styles = self.styles.append(files,theme.as_ref(),&mut self.size)?;
         let strings = files.get("xl/sharedStrings.xml").map(|s| shared_strings(s)).transpose()?.unwrap_or_default();
-        let ranges = Ranges { dxfs: base..self.styles.0[6].len(), ..Ranges::default() };
+        let ranges = Ranges { theme, dxfs: base..self.styles.0[6].len(), ..Ranges::default() };
         let mut input = Source { styles, strings, names, data, mac, ranges };
-        let start = *self.start.get_or_insert_with(std::time::Instant::now);
         let before = self.defined.len();
         input.define(source.root_element(), self)?;
         self.size += self.defined.len()-before;
@@ -130,7 +146,7 @@ impl Default for Formats {
     }
 }
 impl Formats {
-    fn append(&mut self, files: &Parts) -> Result<Vec<usize>> {
+    fn append(&mut self, files: &Parts, theme: Option<&Theme>, size: &mut usize) -> Result<Vec<usize>> {
         let Some(bytes) = files.get("xl/styles.xml") else { return Ok(vec![0]) };
         let styles = xml(bytes)?;
         let base = self.0.each_ref().map(Vec::len);
@@ -161,7 +177,9 @@ impl Formats {
                     }
                 }
                 let mut text = String::new();
-                element(&mut text,item,&attrs)?;
+                element(&mut text,item,&attrs,theme)?;
+                *size += text.len().saturating_sub(item.range().len());
+                ensure!(*size <= 30 << 20, "Merged workbook too large");
                 self.0[i].push(text);
             }
         }
@@ -187,14 +205,24 @@ fn attributes(out: &mut String, node: Node, skip: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn element(out: &mut String, node: Node, replace: &[(&str,usize)]) -> Result<()> {
+fn element(out: &mut String, node: Node, replace: &[(&str,usize)], theme: Option<&Theme>) -> Result<()> {
     let name = node.tag_name().name();
     write!(out,"<{name}")?;
-    attributes(out,node,&replace.iter().map(|a|a.0).collect::<Vec<_>>())?;
+    if let Some(rgb) = theme.and_then(|t| t.rgb(node)) {
+        write!(out,r#" rgb="FF{rgb:06X}""#)?;
+    } else {
+        attributes(out,node,&replace.iter().map(|a|a.0).collect::<Vec<_>>())?;
+    }
     for (k,v) in replace { write!(out,r#" {k}="{v}""#)?; }
     out.push('>');
-    for child in node.children().filter(Node::is_element) { element(out,child,&[])?; }
+    let face = theme.filter(|_| name=="font").and_then(|t| t.face(node));
+    if let Some(face) = face { write!(out,r#"<name val="{}"/>"#,escape(face))?; }
+    for child in node.children().filter(Node::is_element) {
+        if face.is_some() && matches!(child.tag_name().name(),"name"|"scheme") { continue }
+        element(out,child,&[],theme)?;
+    }
     write!(out,"</{name}>")?;
+    ensure!(out.len() <= 30 << 20, "Merged workbook too large");
     Ok(())
 }
 
@@ -319,7 +347,7 @@ impl Source<'_> {
         }
         out.push_str("</sheetData>");
         if let Some(merged) = root.children().find(|n| n.has_tag_name("mergeCells")) {
-            element(&mut out,merged,&[])?;
+            element(&mut out,merged,&[],None)?;
         }
         self.rules(root, &mut out)?;
         out.push_str(marking);

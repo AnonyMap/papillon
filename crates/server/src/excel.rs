@@ -114,9 +114,9 @@ fn sheet_preview(ext: &str, bytes: &[u8], tab: usize) -> Result<serde_json::Valu
         out
     }).collect();
     let mut result = table_preview(open.into_iter().map(|(_, n)| n).collect(), tab, cells, Some(total));
-    if book.root_element().children().any(|n| n.is_comment() && n.text() == Some(combine::OMITTED)) {
-        result["warning"] = serde_json::json!(combine::OMITTED);
-    }
+    let warnings: Vec<_> = [combine::OMITTED,combine::DEFAULT_THEME].into_iter().filter(|&warning|
+        book.root_element().children().any(|n| n.is_comment() && n.text() == Some(warning))).collect();
+    if !warnings.is_empty() { result["warning"] = serde_json::json!(warnings.join(" ")); }
     Ok(result)
 }
 
@@ -727,10 +727,10 @@ fn workbook(sheets: Vec<(String,String)>) -> Result<Vec<u8>> {
 }
 /// Sheets with their name, content and, for one that is hidden, how.
 fn package(sheets: Vec<(String,String,Option<&'static str>)>, styles: Option<String>, mac: bool) -> Result<Vec<u8>> {
-    package_with_names(sheets, styles, mac, "")
+    package_with_names(sheets, styles, mac, "", None)
 }
 
-fn package_with_names(sheets: Vec<(String,String,Option<&'static str>)>, styles: Option<String>, mac: bool, names: &str) -> Result<Vec<u8>> {
+fn package_with_names(sheets: Vec<(String,String,Option<&'static str>)>, styles: Option<String>, mac: bool, names: &str, theme: Option<&str>) -> Result<Vec<u8>> {
     use std::io::{Cursor, Write};
     ensure!(!sheets.is_empty(), "Missing worksheets");
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -761,6 +761,11 @@ fn package_with_names(sheets: Vec<(String,String,Option<&'static str>)>, styles:
         book.push_str(&format!(r#"<bookViews><workbookView firstSheet="{i}" activeTab="{i}"/></bookViews>"#));
     }
     book.push_str("<sheets>");
+    if let Some(theme) = theme {
+        write("xl/theme/theme1.xml", theme)?;
+        links.push_str(&format!(r#"<Relationship Id="theme" Type="{rel}/theme" Target="theme/theme1.xml"/>"#));
+        types.push_str(r#"<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>"#);
+    }
     let recalculate = styles.is_some();
     if let Some(styles) = styles {
         write("xl/styles.xml", &styles)?;
