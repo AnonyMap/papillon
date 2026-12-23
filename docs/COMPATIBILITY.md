@@ -138,6 +138,12 @@ A related process may also generate or move a document into an existing runtime 
 
 ### Imported forms and processes
 
+**Slow connections.** Ctrl+K opens the object search immediately. You can type while the objects load or close the dialog and start again. The Design Library uses the current search text when its list arrives.
+
+**Design mode.** Editing a property keeps comments around its value. Moving or deleting a component in a list leaves comments between components in place. Comments inside a deleted component go with it. The Chromium check compares the complete expression after undo and save, including calls with named and positional rule inputs. It also compares the saved process model after moving a step and undoing the move.
+
+**Large editors.** When a record type has more than 50 list columns or more than 50 fields eligible for field security, the corresponding table offers a filter and shows 50 rows at a time. Moving a column changes its position in the full list, including across page boundaries. A field security change updates just that field. In a site, editing the display name keeps the preview navigation in place. Moving a page within a group reuses the existing page cards. The limit of ten entries per group still applies when saving.
+
 **Record pages and grids.** An unavailable record opened inside a site keeps the site menu and a link back to the page. Grid refresh stays with the search field on narrow screens. When you enter a database table name in New Record Type, the form previews changes to lowercase and underscores before saving. Existing tables chosen from the list keep their exact names.
 
 **Pause and resume.** In Monitor or on a process page, system administrators and administrators of all affected models can pause a process and its synchronous subprocesses. Independent processes continue. Resume the parent first. A child paused separately stays paused. Open tasks remain visible and editable. Submit, assignment changes, quick tasks, repairs, retry and upgrade must wait. Cancelling still works. The engine keeps the original deadlines, queued messages and child results. Due work becomes eligible on resume. Failed steps still require a separate retry. The audit records the selected process and how many processes were affected.
