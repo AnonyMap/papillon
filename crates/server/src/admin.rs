@@ -178,15 +178,16 @@ pub(crate) fn check_calendar(key: &str, name: &str, input: J) -> Result<J> {
     Ok(value)
 }
 
-pub(crate) fn check_setting(t: &mut impl postgres::GenericClient, key: &str, value: &str) -> Result<()> {
+pub(crate) fn check_setting(t: &mut impl postgres::GenericClient, key: &str, value: &str, coming: &[String]) -> Result<()> {
     config::validate_default(key, value)?;
     if key == "process.alerts" && !value.trim().starts_with('=') {
         let names: Vec<_> = value.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
         let missing = t.query_opt("select recipient from unnest($1::text[]) as names(recipient)
             where not exists (select from pp_object where kind='group' and not deleted
                 and (uuid=recipient or 'group:'||uuid=recipient))
+            and not (recipient=any($2) or (starts_with(recipient,'group:') and substr(recipient,7)=any($2)))
             and (starts_with(recipient,'group:') or not exists (select from pp_user where lower(username)=lower(recipient)
-                and active and (expires_on is null or expires_on>(now() at time zone 'UTC')::date))) limit 1", &[&names])?;
+                and active and (expires_on is null or expires_on>(now() at time zone 'UTC')::date))) limit 1", &[&names, &coming])?;
         if let Some(row) = missing {
             bail!("Unknown process alert recipient '{}'. Use an active username or group:UUID", row.get::<_, String>(0))
         }
@@ -214,7 +215,7 @@ fn history(app: &App, c: &mut crate::db::Conn, r: &Req, list: &str) -> Result<Re
                 _ => return deny(400, "Invalid deployment cursor"),
             },
         };
-        c.query("select id,kind,name,status,by,at,summary from pp_deployment
+        c.query("select id,kind,name,status,by,at,summary-'settingChanges' from pp_deployment
             where ($1::timestamptz is null or (at,id)<($1,$2)) and ($3='' or status=$3)
             and ($4='' or strpos(lower(concat_ws(' ',name,kind,by,id)),lower($4))>0)
             order by at desc,id desc limit $5", &[&at,&id,&status,&q,&limit])?.iter().map(|x| json!({
@@ -633,7 +634,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         }
         ("POST", ["deployments", id, verdict @ ("approve" | "reject")]) => {
             let j = r.json().unwrap_or(json!({}));
-            crate::deploy::review(app, id, &u.username, *verdict == "approve", j["note"].as_str().unwrap_or("").trim())?;
+            crate::deploy::review(app, id, &u.username, *verdict == "approve", j["note"].as_str().unwrap_or("").trim(), j["settings"].as_str())?;
             ok()
         }
         ("GET", ["unused-files"]) => crate::documents::list_unused(&mut c),
@@ -722,7 +723,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let (action, detail) = if r.method == "PUT" {
                 let j = r.json()?;
                 let value = j["value"].as_str().context("Enter a value")?;
-                check_setting(&mut t, key, value)?;
+                check_setting(&mut t, key, value, &[])?;
                 t.execute("insert into pp_setting values ($1,$2) on conflict (key) do update set value=excluded.value", &[&storage,&json!(value)])?;
                 ("setting.change", value.chars().take(200).collect::<String>())
             } else {

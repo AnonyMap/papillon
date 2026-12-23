@@ -108,6 +108,7 @@ fn contains_nul(value: &J) -> bool {
 #[derive(Default)]
 pub(super) struct Change {
     name: String,
+    given: J,
     old: J,
     new: J,
     logo: Option<Vec<u8>>,
@@ -120,7 +121,9 @@ pub(super) struct Change {
 impl Change {
     fn unchanged(&self) -> bool { self.old == self.new && !self.save_default }
 
-    fn check(&mut self, cfg: &config::Config, c: &mut Conn, value: J) -> Result<()> {
+    /// `groups` are the ones the package brings, which don't exist here until it is imported.
+    fn check(&mut self, cfg: &config::Config, c: &mut Conn, groups: &[String]) -> Result<()> {
+        let value = self.given.clone();
         let key = self.name.as_str();
         if contains_nul(&value) { bail!("Remove the null character") }
         match key {
@@ -164,11 +167,23 @@ impl Change {
                 let saved = cfg.saved(c, key)?;
                 self.old = json!(saved.as_deref().unwrap_or_else(|| cfg.get(key)));
                 self.save_default = saved.is_none() && self.old == value;
-                admin::check_setting(&mut **c, key, text)?;
+                admin::check_setting(&mut **c, key, text, groups)?;
                 self.new = value;
             }
             _ => bail!("Unsupported admin console setting"),
         }
+        Ok(())
+    }
+
+    /// Scripts and objects come first, so somebody may have saved this setting since it was read.
+    fn recheck(&mut self, cfg: &config::Config, c: &mut Conn) -> Result<()> {
+        if self.name == "branding" { c.execute("select pg_advisory_xact_lock(7271004)", &[])?; }
+        let config = format!("config.{}", self.name);
+        c.query("select 1 from pp_setting where key in ($1,$2) for update", &[&self.name, &config])?;
+        let mut now = Change { name: self.name.clone(), given: self.given.clone(), ..Default::default() };
+        now.check(cfg, c, &[])?;
+        if now.warning.is_none() && now.old != self.old { bail!("Somebody changed this setting during the import. Inspect the package again") }
+        *self = now;
         Ok(())
     }
 
@@ -198,20 +213,22 @@ impl Change {
 
 pub(super) fn inspect(cfg: &config::Config, c: &mut Conn, p: &Package) -> Result<Vec<Change>> {
     let Some(bytes) = p.files.get(ADMIN_SETTINGS) else { return Ok(vec![]) };
+    let groups: Vec<String> = p.objects.iter().filter(|o| o.kind == "group").map(|o| o.uuid.clone()).collect();
     let mut changes = vec![];
-    for (name, value) in parse(bytes).context("Admin console settings")? {
-        let mut change = Change { name, ..Default::default() };
-        if let Err(e) = change.check(cfg, c, value) { change.error = Some(format!("{e:#}")); }
+    for (name, given) in parse(bytes).context("Admin console settings")? {
+        let mut change = Change { name, given, ..Default::default() };
+        if let Err(e) = change.check(cfg, c, &groups) { change.error = Some(format!("{e:#}")); }
         changes.push(change);
     }
     Ok(changes)
 }
 
-pub(super) fn apply(c: &mut Conn, changes: &mut [Change], by: &str, id: &str) -> Result<()> {
+pub(super) fn apply(cfg: &config::Config, c: &mut Conn, changes: &mut [Change], by: &str, id: &str) -> Result<()> {
     for x in changes {
-        if x.error.is_some() || x.warning.is_some() || x.unchanged() { continue }
+        if x.error.is_some() || x.warning.is_some() { continue }
         c.batch_execute("savepoint console_setting")?;
-        if let Err(e) = x.write(c, by, id) {
+        let done = x.recheck(cfg, c).and_then(|()| if x.warning.is_some() || x.unchanged() { Ok(()) } else { x.write(c, by, id) });
+        if let Err(e) = done {
             c.batch_execute("rollback to savepoint console_setting")?;
             x.error = Some(format!("{e:#}"));
         }

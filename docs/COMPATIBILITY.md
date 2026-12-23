@@ -648,8 +648,9 @@ environment override here or on another live node skips the incoming
 setting with a warning. Credentials, account data, roles and sign-in
 providers are outside this format.
 
-Inspect the ZIP before importing. The inspection, comparison and pending
-approval show current and incoming values in `settingChanges`. Logos are
+Inspect the ZIP before importing. The inspection, comparison and the
+approval page show current and incoming values. If a current value changes
+after the approval page opened, approving asks the reviewer to look again. Logos are
 identified by their hashes. Imports validate and audit console changes.
 A repeat import skips unchanged settings, including the local CSS revision.
 An invalid value fails that setting by name. Other valid items can import.

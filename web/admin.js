@@ -453,7 +453,7 @@ const V = {
       async function review(d, verdict) {
         const note = h('textarea', { rows: 3 });
         const deployment = verdict === 'approve' && await stay(api('GET', 'studio/deployment/' + enc(d.id)));
-        dialog((verdict === 'approve' ? 'Approve ' : 'Reject ') + d.name, [h('p', {}, verdict === 'approve' ? 'The package is imported now, as ' + d.by + ' sent it. Compare it first if you haven’t.' : 'The package isn’t imported. The sender sees it as rejected.'), settingReview(deployment?.summary?.settingChanges), field('Note for the audit log', note)], [['Cancel', () => {}], [verdict === 'approve' ? 'Approve and deploy' : 'Reject', async () => { await api('POST', `admin/deployments/${enc(d.id)}/${verdict}`, { note: note.value }); toast(verdict === 'approve' ? 'Deploying' : 'Rejected'); reload(); }, 'primary']], 'big');
+        dialog((verdict === 'approve' ? 'Approve ' : 'Reject ') + d.name, [h('p', {}, verdict === 'approve' ? 'The package is imported now, as ' + d.by + ' sent it. Compare it first if you haven’t.' : 'The package isn’t imported. The sender sees it as rejected.'), deployment?.summary?.settingChangesError && h('p', { class: 'notice' }, 'The admin console settings in this package can’t be shown: ', deployment.summary.settingChangesError), settingReview(deployment?.summary?.settingChanges), field('Note for the audit log', note)], [['Cancel', () => {}], [verdict === 'approve' ? 'Approve and deploy' : 'Reject', async () => { await api('POST', `admin/deployments/${enc(d.id)}/${verdict}`, { note: note.value, settings: deployment?.summary?.settingsSeen }); toast(verdict === 'approve' ? 'Deploying' : 'Rejected'); reload(); }, 'primary']], 'big');
       }
     })];
   },

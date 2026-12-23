@@ -303,7 +303,7 @@ pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str
     if go {
         if let Err(e) = clashes(c, &p, &reg, &bad) { let _ = c.batch_execute("rollback"); return Err(e) }
         if let Err(e) = tables(c, &p, &mut log, &mut warnings, user) { let _ = c.batch_execute("rollback"); return Err(e) }
-        if let Err(e) = settings::apply(c, &mut console, user, id) { let _ = c.batch_execute("rollback"); return Err(e) }
+        if let Err(e) = settings::apply(&app.cfg, c, &mut console, user, id) { let _ = c.batch_execute("rollback"); return Err(e) }
     }
     let (counts, settings_failed) = settings::report(&console, &mut errors, &mut warnings, &mut log, go);
     let failed = total - ok - skipped;
@@ -560,10 +560,20 @@ fn preview_settings(app: &App, c: &mut Conn, p: &Package, summary: &mut J) -> Re
 }
 
 /// A held deployment may sit for days. Read current values when the reviewer opens it.
-pub fn pending_settings(app: &App, bytes: &[u8], summary: &mut J) -> Result<()> {
-    let _slot = ImportSlot::take()?;
-    let p = papillon_package::read(bytes)?;
-    preview_settings(app, &mut app.pool.get()?, &p, summary)
+/// Approval sends `settingsSeen` back, so what is imported is what the reviewer saw.
+pub fn pending_settings(app: &App, bytes: &[u8], summary: &mut J) {
+    let shown = ImportSlot::take().and_then(|_slot| {
+        let p = papillon_package::read(bytes)?;
+        preview_settings(app, &mut app.pool.get()?, &p, summary)
+    });
+    match shown {
+        Ok(()) => if !summary["settingChanges"].is_null() { summary["settingsSeen"] = json!(seen(&summary["settingChanges"])) },
+        Err(e) => summary["settingChangesError"] = json!(format!("{e:#}")),
+    }
+}
+fn seen(changes: &J) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(changes.to_string()))
 }
 
 pub struct Export { pub zip: Vec<u8>, pub icf: String, pub count: usize }
@@ -667,8 +677,14 @@ pub fn hold(app: &'static App, name: &str, by: &str, pkg: Vec<u8>, custom: Optio
 }
 
 /// Approves or rejects a held deployment. Whoever sent it can't review it.
-pub fn review(app: &'static App, id: &str, reviewer: &str, approve: bool, note: &str) -> Result<()> {
+pub fn review(app: &'static App, id: &str, reviewer: &str, approve: bool, note: &str, settings: Option<&str>) -> Result<()> {
     let mut c = app.pool.get()?;
+    if let Some(settings) = settings.filter(|_| approve) {
+        let pkg: Option<Vec<u8>> = c.query_opt("select artifact from pp_deployment where id=$1 and status='PENDING_REVIEW'", &[&id])?.and_then(|r| r.get(0));
+        let mut now = json!({});
+        if let Some(pkg) = pkg { pending_settings(app, &pkg, &mut now); }
+        if now["settingsSeen"] != settings { return crate::http::deny(409, "The admin console settings changed since you opened this review. Close it and look again") }
+    }
     let mut t = c.transaction()?;
     let Some(r) = t.query_opt("select name,by,artifact,icf,scripts from pp_deployment where id=$1 and status='PENDING_REVIEW' for update", &[&id])? else { bail!(crate::http::Http(409, "This deployment isn't waiting for review".into())) };
     let (name, by): (String, String) = (r.get(0), r.get(1));

@@ -556,7 +556,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             let d = app.pool.get()?.query_opt("select status,summary,log,case when status='PENDING_REVIEW' then artifact end from pp_deployment where id=$1", &[id])?.context("No such deployment")?;
             let status: String = d.get(0);
             let mut summary: J = d.get(1);
-            if status == "PENDING_REVIEW" { deploy::pending_settings(app, d.get(3), &mut summary)?; }
+            if status == "PENDING_REVIEW" { if let Some(bytes) = d.get::<_, Option<&[u8]>>(3) { deploy::pending_settings(app, bytes, &mut summary) } }
             js(json!({ "status": status, "summary": summary, "log": d.get::<_, String>(2) }))
         }
         ("GET", ["export", id]) => tx(app, u, |h| { let o = need(h, id, Level::Viewer)?; let e = export(h, std::slice::from_ref(&o.uuid), &[])?; Ok(Resp::bytes("application/zip", e.zip).file(&format!("{}.zip", o.name))) }),

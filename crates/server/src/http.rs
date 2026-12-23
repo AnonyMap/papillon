@@ -678,7 +678,6 @@ fn deployments(app: &'static App, r: &Req, v: &str, rest: &[&str]) -> Result<Res
                     let mut o = json!({ "status": st, "deploymentLogUrl": format!("{u}/log") });
                     if kind == "import" {
                         o["summary"] = d.get(3);
-                        if st == "PENDING_REVIEW" { deploy::pending_settings(app, d.get(5), &mut o["summary"])?; }
                     } else if st == "COMPLETED" { o["packageZip"] = json!(format!("{u}/package-zip")); if !d.get::<_, Option<String>>(6).unwrap_or_default().is_empty() { o["customizationFileTemplate"] = json!(format!("{u}/customization-file-template")) } }
                     Ok(Resp::json(o))
                 }

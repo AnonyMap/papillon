@@ -1702,11 +1702,17 @@ def check_console_package(admin, designer, reviewer):
     put("settings/deploy.review", {"value":"true"})
     held = submit(package)
     preview = reviewer("GET",studio+"deployment/"+held)[1]
-    eq("held API review also shows changes",reviewer("GET",DEP+"/deployments/"+held)[1]["summary"]["settingChanges"],list(rows.values()))
+    eq("asking for the status doesn't unpack the package",reviewer("GET",DEP+"/deployments/"+held)[1]["status"],"PENDING_REVIEW")
     eq("approval sees current values before import",preview["summary"]["settingChanges"],list(rows.values()))
     eq("sender cannot approve",admin("POST",base+"deployments/"+held+"/approve",{})[0],403)
-    eq("another admin approves",reviewer("POST",base+"deployments/"+held+"/approve",{})[0],200)
+    put("settings/export.max-rows", {"value":"50"})
+    seen = {"settings":preview["summary"]["settingsSeen"]}
+    eq("approval refuses values the reviewer didn't see",reviewer("POST",base+"deployments/"+held+"/approve",seen)[0],409)
+    eq("which stay as they are",setting("export.max-rows")["value"],"50")
+    seen = {"settings":reviewer("GET",studio+"deployment/"+held)[1]["summary"]["settingsSeen"]}
+    eq("another admin approves",reviewer("POST",base+"deployments/"+held+"/approve",seen)[0],200)
     result = wait_for(admin,"deployments",held)
+    check("the list leaves the values to the details",all("settingChanges" not in d["summary"] for d in get("deployments")))
     eq("settings import",result["summary"]["adminConsoleSettings"],dict(total=5,imported=4,skipped=1,failed=0))
     assert admin("DELETE",base+"settings/deploy.review")[0] == 200
     brand = admin("GET","/suite/api/branding")[1]
@@ -1799,6 +1805,24 @@ def check_console_package(admin, designer, reviewer):
         eq("other setting committed",setting("export.max-rows")["value"],"72")
     finally:
         query("drop trigger stop_brand on pp_setting; drop function stop_brand()")
+    # The group that gets the alerts comes in the same package
+    code, team = admin("POST",studio+"objects",dict(kind="group",name="PKT Helpers",app=app))
+    assert code == 200, team
+    put("settings/process.alerts", {"value":"group:"+team["uuid"]})
+    code, job = admin.form(DEP+"/deployments",dict(name="Team",exportType="package",uuids=[team["uuid"]],adminConsoleSettings=["process.alerts","export.max-rows"]),action="export")
+    assert wait_for(admin,"deployments",job["uuid"])["status"] == "COMPLETED"
+    with_group = admin.raw("GET",DEP+"/deployments/"+job["uuid"]+"/package-zip")[1]
+    put("settings/process.alerts", {"value":""})
+    put("settings/export.max-rows", {"value":"60"})
+    eq("the group is deleted",admin("DELETE",studio+"objects/"+team["uuid"])[0],200)
+    query("""create function busy_admin() returns trigger language plpgsql as $$
+        begin update pp_setting set value='"61"' where key='config.export.max-rows'; return new; end $$;
+        create trigger busy_admin after insert or update on pp_object for each row execute function busy_admin()""")
+    try: result = deploy(with_group)["summary"]
+    finally: query("drop trigger busy_admin on pp_object; drop function busy_admin()")
+    eq("an alert group arrives with its setting",setting("process.alerts")["value"],"group:"+team["uuid"])
+    check("a setting saved during the import is kept and reported",setting("export.max-rows")["value"]=="61"
+          and [x["objectName"] for x in result["problems"]["errors"]]==["export.max-rows"],result)
     fixed = deploy(altered({"marking.text":"remote"}))["summary"]
     check("fixed setting skipped with warning",fixed["adminConsoleSettings"]["skipped"]==1 and "server configuration" in str(fixed["problems"]["warnings"]) and "local file only" not in str(fixed))
     eq("hidden database value stays intact",setting("marking.text")["saved"],"shadowed")
