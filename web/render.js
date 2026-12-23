@@ -1540,13 +1540,13 @@ function chartContents(v, cx, source, hidden, toggle) {
     const target = max / 5 - min / 5 || .2, unit = 10 ** Math.floor(Math.log10(target));
     const step = num(v.tickStep) || Math.max(v.allowDecimalAxisLabels ? 0 : 1, [1, 2, 5, 10].map(m => m * unit).find(m => m >= target) || 1);
     const lo = Math.floor(min / step + 1e-10), hi = Math.ceil(max / step - 1e-10) || (lo ? 0 : 1);
-    const left = bar ? 130 : v.tickDisplay ? 100 : L, span = bar ? W - left - 16 : H - B - 8, band = (bar ? H - B - 8 : W - left - 8) / n;
     const at = d => (bar ? left : H - B) + (bar ? 1 : -1) * span * (d / step - lo) / (hi - lo);
     const center = i => (bar ? 8 : left) + (i + .5) * band;
     const numbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5 });
     const fmt = x => numbers.format(x) + (percent ? '%' : '');
     const tick = x => Math.abs(x) >= 10000 ? x.toLocaleString(undefined, { notation: 'compact' }) : fmt(x);
     const axis = t => !percent && v.tickDisplay?.[t - lo] != null ? kpiNumber(t * step, text(v.tickDisplay[t - lo])) : tick(t * step);
+    const left = bar ? 130 : v.tickDisplay ? 100 : Math.max(L, ...[lo, hi].map(t => 12 + 9 * axis(t).length)), span = bar ? W - left - 16 : H - B - 8, band = (bar ? H - B - 8 : W - left - 8) / n;
     if (v.yAxisStyle !== 'NONE') for (let t = lo; t <= hi; t++) {
       const a = at(t * step);
       if (v.yAxisStyle !== 'MINIMAL' || !t) g.push(h('line', { class: 'axis', ...(bar ? { x1: a, x2: a, y1: 8, y2: H - B } : { x1: left, x2: W - 8, y1: a, y2: a }) }));

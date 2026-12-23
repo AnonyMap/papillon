@@ -5835,6 +5835,12 @@ def main():
     eq("malformed workbook refused",excel('readexcelsheet(todocument("'+adm.upload("bad.xlsx",b"no")+'"),0,0)')[0],400)
 
     section("Data types")
+    # A process model saved in its folder still gets the application's groups: a model takes nothing from the folder
+    c, garage = adm("POST", "/suite/api/studio/apps", {"name": "Garage", "prefix": "GRG", "description": "", "generate": True}); assert c == 200, garage
+    made = {m["name"]: m["uuid"] for m in garage["made"]}
+    c, r = adm("POST", S + "objects", {"kind": "processModel", "name": "GRG Service", "app": garage["uuid"], "parent": made["Process Models"]}); assert c == 200, r
+    roles = adm("GET", S + "objects/" + enc(r["uuid"]))[1]["data"]["roles"]
+    eq("a process model in a folder gets the application's groups", [roles[k]["groups"] for k in ("ADMIN_OWNER", "INITIATOR", "VIEWER")], [[made["Administrators"]], [made["Users"]], [made["Users"]]])
     c, mine = dee("POST", "/suite/api/studio/apps", {"name": "Fleet", "prefix": "FLT", "description": ""}); assert c == 200, mine
     c, r = dee("POST", S + "objects", {"kind": "datatype", "name": "FLT_Car", "app": mine["uuid"], "fields": [{"name": "id", "type": "Integer", "key": True}, {"name": "plate", "type": "Text"}]})
     check("a designer makes a data type in their application", c == 200 and r["uuid"] == "{urn:com:appian:types:FLT}FLT_Car", r)
