@@ -141,8 +141,8 @@ export function dialog(title, body, buttons = [], cls = '') {
 export async function quickTasks(process) {
   const tasks = await api('GET', 'quick-tasks' + (process ? '?process=' + process : ''));
   if (!tasks.length) return null;
-  return h('section', { class: 'block' }, h('h3', {}, 'Quick tasks'), tasks.map(t =>
-    btn(process ? t.name : `Process ${t.process} · ${t.name}`, async ev => {
+  return h('section', { class: 'block' }, process && h('h3', {}, 'Quick tasks'), tasks.map(t =>
+    btn(process ? t.name : `${t.name} · ${t.processName}`, async ev => {
       const box = ev.currentTarget.closest('dialog');
       const r = await api('POST', `processes/${t.process}/quick/${t.node}`, {});
       box?.close();

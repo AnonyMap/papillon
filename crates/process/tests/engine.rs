@@ -826,7 +826,7 @@ fn first_gateway_rule_keeps_the_empty_list_settings() {
     m.nodes.push(t);
     let xml = write(&xml, &m).unwrap();
     assert!(!parse(&xml).unwrap().nodes.last().unwrap().recurring);
-    assert!(parse(&xml.replace("isRecurring=\"false\"", "isRecurring=\"true\"")).unwrap().nodes.last().unwrap().repeat.is_some());
+    assert!(parse(&xml.replace("isRecurring=\"false\"", "isRecurring=\"true\"")).unwrap().nodes.last().is_some_and(|n| n.recurring && n.repeat.is_none()), "It might never end");
 }
 #[test] fn a_step_reached_again_while_open() {
     // The first task's two paths both lead to the review, one after the other
@@ -978,12 +978,13 @@ fn recurring_steps_resume_once_and_observe_limits() {
 }
 
 #[test]
-fn imported_interval_repeats_but_legacy_wait_and_termination_stop_it() {
+fn a_repeat_without_an_end_stops_with_the_process_and_older_waits_fire_once() {
     let (_, xml) = blank("Ticks", "", "");
     let mut m = parse(&xml).unwrap();
     m.nodes = vec![n(0, "core.0", &[1]), n(1, "internal.16", &[2]), n(2, "core.1", &[])];
     m.nodes[1].timers = vec![Timer { amounts: vec![("days".into(), "1".into())], ..Default::default() }];
-    let xml = write(&xml, &m).unwrap().replace("isRecurring=\"false\"", "isRecurring=\"true\"");
+    m.nodes[1].repeat = Some(Repeat { amounts: vec![("days".into(), "1".into())], ..Default::default() });
+    let xml = write(&xml, &m).unwrap();
     for legacy in [false, true] {
         let mut m = parse(&xml).unwrap();
         m.nodes[2].terminate = !legacy;

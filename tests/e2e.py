@@ -168,7 +168,7 @@ def exercise_activity_options(adm, ben, model, started, step, sql, sql_one):
     eq("only the main task opens",sql_one(f"select name {tasks}"),"Main review")
     get = f"/suite/api/quick-tasks?process={pid}"
     post = f"/suite/api/processes/{pid}/quick/1"
-    eq("eligible user sees the action",ben("GET",get),(200,[dict(process=pid,node=1,name="Add update")]))
+    eq("eligible user sees the action",ben("GET",get),(200,[dict(process=pid,node=1,name="Add update",processName="Optional updates")]))
     eq("other people see no actions",adm("GET",get),(200,[]))
     eq("even an administrator cannot start for another user",adm("POST",post,{})[0],404)
     eq("cannot launch a regular task",ben("POST",post[:-1]+"2",{})[0],404)
@@ -182,11 +182,12 @@ def exercise_activity_options(adm, ben, model, started, step, sql, sql_one):
     eq("outputs saved",sql_one(f"select pvs->>'answer' from pp_process where id={pid}"),"updated")
     eq("no second outgoing flow",sql_one(f"select count(*) {tasks} and node=2"),"1")
     eq("assignment rechecked after a variable changes",ben("POST",post,{})[0],404)
-    eq("new assignee sees the action",adm("GET",get),(200,[dict(process=pid,node=1,name="Add update")]))
+    eq("new assignee sees the action",adm("GET",get),(200,[dict(process=pid,node=1,name="Add update",processName="Optional updates")]))
     main = int(sql_one(f"select id {tasks} and node=2"))
     eq("main task finishes",Screen(adm,kind="task",id=main).send("Done")[0],200)
     eq("open quick work closes",sql_one(f"select status {tasks} and id={r['task']}"),"cancelled")
     check("closed form cannot submit",stale.send("Done")[0]!=200)
+    eq("Home says whether there are quick tasks",ben("GET","/suite/api/home")[1]["quickTasks"],False)
     eq("finished process cannot offer more work",adm("POST",post,{})[0],404)
 
 def exercise_process_races(adm, ben, b, model, started, step, param):

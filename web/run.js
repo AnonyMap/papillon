@@ -39,7 +39,7 @@ async function home() {
   here();
   shell('home', [h('div', { class: 'head' }, h('h1', {}, 'Home')),
     processAlerts(d),
-    btn('Quick tasks', async () => dialog('Available process actions', await quickTasks() || 'No quick tasks are available to you.')),
+    d.quickTasks && btn('Quick tasks', async () => dialog('Quick tasks', await quickTasks() || 'No quick tasks are available to you.')),
     (d.replyAlerts || []).map(a => h('div', { class: 'row block' }, h('strong', {}, a.actor + ' replied in event history'), h('span', {}, a.comment),
       btn('Dismiss', async ev => { const row = ev.currentTarget.closest('.block'); await api('POST', 'reply-alerts/' + a.id + '/dismiss', {}); row.remove(); }, 'small'))),
     d.mentions.map(m => h('div', { class: 'row block' }, link('/suite/news?entry=' + m.entry, 'You were mentioned in ' + m.feed),

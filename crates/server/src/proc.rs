@@ -292,6 +292,8 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     crate::store::audit(&mut **c, &h.user.username, "process-upgrade", &id.to_string(), &format!("Version {version} to {target}"))
 }
 
+/// How many copies of one quick task a person can have open in one process. Each is kept in the process's state.
+const QUICK_OPEN: usize = 50;
 fn quick_name(h: &PHost, e: &Engine, s: &State, pvs: &Fields, node: i64) -> Option<String> {
     let (name, people) = h.step(|| e.quick_offer(s, pvs, node)).ok()?;
     people.iter().any(|v| {
@@ -300,10 +302,15 @@ fn quick_name(h: &PHost, e: &Engine, s: &State, pvs: &Fields, node: i64) -> Opti
     }).then_some(name)
 }
 
-/// Only the eligible actions are public to their assignees, never process data.
+/// Whether any running process offers quick tasks, so Home leaves the button out where nobody uses them.
+pub fn has_quick_tasks(h: &PHost) -> Result<bool> {
+    Ok(h.c.borrow_mut().query_one("select exists(select from pp_process where status='active' and state ? 'quick')", &[])?.get(0))
+}
+/// The steps this person may start, with the process name their task list would show. Working out who may start a step
+/// takes time, so only the newest processes are looked at; an older one still lists its own.
 pub fn quick_tasks(h: &PHost, process: Option<i64>) -> Result<Vec<J>> {
     let rows = h.c.borrow_mut().query("select id,model,model_version,state,pvs,type_versions,initiator,started_at,name
-        from pp_process where status='active' and state ? 'quick' and ($1::bigint is null or id=$1) order by id desc", &[&process])?;
+        from pp_process where status='active' and state ? 'quick' and ($1::bigint is null or id=$1) order by id desc limit 300", &[&process])?;
     let mut tasks = vec![];
     for row in rows {
         let id = row.get(0);
@@ -315,7 +322,7 @@ pub fn quick_tasks(h: &PHost, process: Option<i64>) -> Result<Vec<J>> {
         let e = Engine { model: &m, host: &scoped, pid: id, initiator: row.get(6), started: row.get::<_, chrono::DateTime<chrono::Utc>>(7).naive_utc(), name: row.get(8) };
         for &node in &s.quick {
             if let Some(name) = quick_name(&scoped, &e, &s, &pvs, node) {
-                tasks.push(serde_json::json!({"process":id,"node":node,"name":name}));
+                tasks.push(serde_json::json!({"process":id,"node":node,"name":name,"processName":e.name}));
             }
         }
     }
@@ -328,6 +335,9 @@ pub fn start_quick(h: &PHost, id: i64, node: i64) -> Result<i64> {
         // resume holds the process row lock. A listing may predate reassignment or completion.
         if h.c.borrow_mut().query_opt("select 1 from pp_process where id=$1 and status='active'", &[&id])?.is_none()
             || quick_name(h, e, s, pvs, node).is_none() { return Ok(false) }
+        if s.tokens.iter().filter(|t| t.node == node && t.quick_by.as_deref() == Some(h.user.username.as_str())).count() >= QUICK_OPEN {
+            return crate::http::deny(409, format!("You have {QUICK_OPEN} of these open. Finish some of them first"))
+        }
         token.set(e.start_quick(s, node, &h.user.username)?);
         Ok(true)
     })?;

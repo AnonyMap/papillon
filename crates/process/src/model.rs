@@ -117,7 +117,7 @@ pub struct Node {
     /// Whoever finishes this task and goes straight on to the next one can come back to it from there
     pub allows_back: bool,
     #[serde(skip_serializing_if = "Option::is_none")] pub repeat: Option<Repeat>,
-    /// Unsupported foreign schedules still warn on import.
+    /// An imported step that starts again on a schedule. How Appian writes the end of it is unknown, so it starts once and warns
     #[serde(skip)] pub recurring: bool,
 }
 pub const NORMAL: i64 = 1;
@@ -254,11 +254,8 @@ fn node(n: X) -> Node {
         o.recurring = !o_start(ac) && p.kids("timer-trigger").iter().any(|t| t.child("schedule").and_then(|s| s.attr("isRecurring")).as_deref() == Some("true"));
         o.timers = p.kids("timer-trigger").iter().filter(|t| !scheduled(**t)).map(|t| timer(*t, None)).collect();
         if o.recurring && o.delays() && o.timers.len() == 1 {
-            let t = &o.timers[0];
             if let Some(r) = p.kids("timer-trigger")[0].path(&["schedule", "papillonRepeat"]) {
                 o.repeat = Some(Repeat { amounts: read_interval(r.child("interval")), end: r.txt("end"), value: r.txt("value") });
-            } else if !t.amounts.is_empty() && t.amounts.iter().all(|(u,_)| matches!(u.as_str(), "minutes" | "hours" | "days" | "seconds" | "weeks")) {
-                o.repeat = Some(Repeat { amounts: t.amounts.clone(), ..Default::default() });
             }
         }
         o.conditions = p.kids("rule-trigger").iter().flat_map(|t| t.child("rules").map(|r| r.kids("rule")).unwrap_or_default()).map(|r| r.txt("expression")).filter(|s| !s.is_empty()).collect();
