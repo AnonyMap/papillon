@@ -376,7 +376,7 @@ impl Table {
         let g = q.guard_on(self, 0)?;
         let only = format!("t0.{}=$1::text::{} and t0.{}=$2::text::bigint", ident(&key.column), pg(&key.ty), ident(&col.column));
         let sql = format!("select 1 from {} t0 where {only}{g} limit 1", self.sql());
-        q.only = Some((self.id.clone(), only, 2));
+        q.only = Some((self.id.clone(), only, q.args[..2].to_vec()));
         q.prepare_live(c)?;
         Ok(!run(c, &sql, &q.args)?.is_empty())
     }
@@ -389,7 +389,7 @@ impl Table {
         let g = q.guard_on(self, 0).map_err(|e| anyhow::anyhow!("{e}"))?;
         let only = format!("$1::text in ({})", cols.join(","));
         let sql = format!("select 1 from {} t0 where {only}{g} limit 1", self.sql());
-        q.only = Some((self.id.clone(), only, 1));
+        q.only = Some((self.id.clone(), only, q.args[..1].to_vec()));
         q.prepare_live(c)?;
         Ok(!run(c, &sql, &q.args).map_err(|e| anyhow::anyhow!("{e}"))?.is_empty())
     }
@@ -828,7 +828,7 @@ impl EntityGroups {
 }
 
 struct Q<'a> { reg: &'a Registry, args: Vec<Option<String>>, guards: &'a Guards, guarding: bool, reader: Option<&'a dyn papillon_expr::Host>, /** Row rules and measures being written out, so one that leads back to itself is an error. */ active: Vec<String>, measuring: bool, live: Vec<Live>,
-    /** Conditions every row read from this record type also meets, and how many arguments they use, so a row rule needs values for fewer rows. */ only: Option<(String, String, usize)> }
+    /** Stored conditions necessary for a root row to match, with their own parameter numbering. */ only: Option<(String, String, Vec<Option<String>>)> }
 impl<'a> Q<'a> {
     fn new(reg: &'a Registry, guards: &'a Guards, reader: Option<&'a dyn papillon_expr::Host>) -> Self {
         Self { reg, guards, reader, args: vec![], guarding: false, active: vec![], measuring: false, live: vec![], only: None }
@@ -914,12 +914,16 @@ impl<'a> Q<'a> {
                 // A concurrent insert or update cannot get through a null
                 // test on a value calculated for an older row.
                 // Nor can a row whose own value couldn't be worked out.
-                if let Some(l) = self.live.iter().find(|l| l.security && l.table.id == full.id) {
+                if let Some(l) = self.live.iter().find(|l| l.security() && l.table.id == full.id) {
                     format!("(case when (select ${}::text::jsonb) ? md5(t0::text) then ({rule}) else false end)", l.index + 1)
                 } else { format!("({rule})") }
             }
         };
         if n == 0 { return Ok(Some(sql)) }
+        // A related guard also uses alias t0 inside its own subquery.
+        for l in &mut self.live {
+            if l.security() && l.table.id == t.id { l.wide = true }
+        }
         // An uncorrelated subquery, so the rule's own aliases can't be confused with the outer query's
         let k = ident(&t.key()?.column);
         Ok(Some(format!("t{n}.{k} in (select t0.{k} from {} t0 where {sql})", t.sql())))
@@ -1228,15 +1232,21 @@ fn rows(c: &mut impl GenericClient, t: &Table, cols: &[String], tail: &str, args
 }
 
 /// The most rows whose read-time fields are worked out so one query can filter, sort or group by them.
-const CURRENT: usize = 10_000;
+const CURRENT: usize = 100_000;
+const LIVE_BATCH: usize = 256;
+const LIVE_BYTES: usize = 16 << 20;
+/// Row rules may take this long, and stop the query after it. Ordinary fields get less, then use the values last saved.
+const LIVE_SECONDS: u64 = 15;
+const LIVE_PATIENCE: u64 = 10;
 // SQL predicates, sorts and aggregations need values before paging. Reserve
 // one parameter per record type as SQL is built, including inside row rules.
 // Projection alone stays cheap: refresh just the page after reading it.
 struct Live {
     table: Table,
     index: usize,
-    security: bool,
-    /// The fields asked for
+    /// A failure in any of these fields excludes the row, even on a null test.
+    required: std::collections::HashSet<String>,
+    /// The fields asked for, including any used only for sorting or totals
     used: std::collections::HashSet<String>,
     /// Asked for through a relationship too, so any row of the table may be needed
     wide: bool,
@@ -1245,72 +1255,224 @@ struct Live {
 impl Q<'_> {
     fn source(&mut self, t: &Table, alias: &str, col: &Col) -> R<String> {
         if col.live.is_none() { return Ok(format!("{alias}.{}", ident(&col.column))) }
-        let wide = alias != "t0";
-        let i = match self.live.iter_mut().find(|l| l.table.id == t.id && l.security == self.guarding) {
-            Some(l) => { l.used.insert(col.name.clone()); l.wide |= wide; l.index }
-            None => {
+        // A grouped measure can also name its child t0.
+        let wide = alias != "t0" || self.measuring;
+        // Direct filters, sorts and totals can read the same map that
+        // guard() already requires for this row. Never make a failure in a
+        // sort field count as a failed rule. Related aliases can need rows
+        // outside the root filter and keep their own lookup.
+        let i = self.live.iter().position(|l| l.table.id == t.id &&
+            (l.security() == self.guarding || !self.guarding && !wide && !l.wide))
+            .unwrap_or_else(|| {
                 let index = self.args.len();
                 self.args.push(None);
-                self.live.push(Live { table: t.clone(), index, security: self.guarding, used: [col.name.clone()].into(), wide });
-                index
-            }
-        };
+                self.live.push(Live { table: t.clone(), index, required: Default::default(), used: Default::default(), wide });
+                self.live.len()-1
+            });
+        let lookup = &mut self.live[i];
+        lookup.used.insert(col.name.clone());
+        if self.guarding { lookup.required.insert(col.name.clone()); }
+        lookup.wide |= wide;
         let slot = t.cols.iter().filter(|c| c.live.is_some()).position(|c| c.name == col.name)
             .ok_or_else(|| ExprError::new("Unknown calculated field"))?;
         // An uncorrelated subquery parses the parameter once. A SQL null
         // parameter means the whole table exceeded the calculation limit.
-        let p = i + 1;
-        // A rule never falls back to an old or missing value: a related row without one stops the query
+        let p = lookup.index + 1;
+        // guard() wraps this row's predicates in a membership check. Only
+        // related lookups need pp_current to raise on a missing fingerprint.
+        if lookup.security() && alias == "t0" && (!self.guarding || self.active.last() == Some(&t.id)) {
+            return Ok(format!("((select ${p}::text::jsonb) -> md5(t0::text) ->> {slot})::{}", pg(&col.ty)))
+        }
         if self.guarding { return Ok(format!("pp_current((select ${p}::text::jsonb), md5({alias}::text), {slot})::{}", pg(&col.ty))) }
         let key = format!("{alias}.{}::text", ident(&t.key()?.column));
         Ok(format!("(case when ${p}::text is null then {alias}.{} else ((select ${p}::text::jsonb) -> {key} ->> {slot})::{} end)", ident(&col.column), pg(&col.ty)))
     }
 
+    // Split conjunctions only. A mixed OR or NAND must survive intact.
+    // Compile with the normal filter rules and a separate set of arguments.
+    fn narrow(&mut self, t: &Table, f: &Value, skip: bool, out: &mut Vec<String>) -> R<()> {
+        if let Value::List(items) = f {
+            for x in items.iter() { self.narrow(t, x, skip, out)? }
+        } else if f.field("#t").is_some_and(|v| v.to_text() == "queryLogicalExpression") {
+            let op = f.field("operator").map(Value::to_text).unwrap_or_default();
+            if op.is_empty() || op.eq_ignore_ascii_case("AND") {
+                let skip = skip || f.field("ignoreFiltersWithEmptyValues").is_some_and(Value::truthy);
+                for k in ["filters", "logicalExpressions"] {
+                    if let Some(x) = f.field(k) { self.narrow(t, x, skip, out)? }
+                }
+            } else if self.local_filter(t, f) {
+                out.extend(self.filter(t, f, skip)?);
+            }
+        } else if self.local_filter(t, f) {
+            out.extend(self.filter(t, f, skip)?);
+        }
+        Ok(())
+    }
+
+    fn local_filter(&self, t: &Table, f: &Value) -> bool {
+        if f.is_null() { return true }
+        if let Value::List(items) = f { return items.iter().all(|x| self.local_filter(t, x)) }
+        if f.field("#t").is_some_and(|v| v.to_text() == "queryLogicalExpression") {
+            return ["filters","logicalExpressions"].iter().all(|k| f.field(k).is_none_or(|x| self.local_filter(t,x)))
+        }
+        f.field("field").is_some_and(|field| self.field(t,field).is_ok_and(|(rels,col)|
+            rels.is_empty() && col.live.is_none() && !col.measured()))
+    }
+
     fn prepare_live(&mut self, c: &mut impl GenericClient) -> R<()> {
+        if self.live.is_empty() { return Ok(()) }
+        self.prepare_until(c, &mut LiveBudget::new())
+    }
+
+    fn prepare_until(&mut self, c: &mut impl GenericClient, budget: &mut LiveBudget) -> R<()> {
         for l in &self.live {
             let t = &l.table;
             let reader = self.reader.ok_or_else(|| ExprError::new("Missing record reader"))?;
-            // A rule using a calculated field needs the candidate rows before
-            // the rule can run. Never prefilter those rows by stale values.
             let mut q = Q::new(self.reg, self.guards, self.reader);
-            let g = match &self.only {
-                Some((id, sql, args)) if l.security && !l.wide && *id == t.id => {
-                    q.args = self.args[..*args].to_vec();
-                    // PostgreSQL wants every argument used
-                    let touch: Vec<_> = (1..=*args).map(|i| format!("${i}::text")).collect();
-                    format!(" and ({sql}) and coalesce({}, '') is not null", touch.join(", "))
-                }
-                _ if l.security => String::new(),
-                _ => q.guard_on(t, 0)?,
-            };
+            let mut g = String::new();
+            if let Some((_, sql, args)) = self.only.as_ref().filter(|(id,_,_)| !l.wide && *id == t.id) {
+                q.args = args.clone();
+                q.only = self.only.clone();
+                g = format!(" and ({sql})");
+            }
+            // A row rule needs candidates before the rule can run. Ordinary
+            // calculations see only rows admitted by the current rule.
+            if !l.security() { g += &q.guard_on(t, 0)? }
             let counted = q.args.len();
             let measured = t.cols.iter().any(|col| l.used.contains(&col.name) && col.live.as_ref().is_some_and(|x| x.2.measured));
             let columns = if measured { q.columns(t, &[]) } else { stored(t) };
-            q.prepare_live(c)?;
+            q.prepare_until(c, budget)?;
+            budget.check()?;
             let tail = format!("from {} t0 where true{g} limit {}", t.sql(), CURRENT + 1);
             if run(c, &format!("select count(*) from (select 1 {tail}) x"), &q.args[..counted])?[0].get::<_, i64>(0) > CURRENT as i64 {
-                if l.security { return err(format!("A row rule uses a field of {} that is worked out while reading, which is limited to {CURRENT} records. Filter the records first, or use a stored field in the rule", t.name)) }
+                if l.security() { return err(format!("A row rule uses a field of {} that is worked out while reading, which is limited to {CURRENT} records. Filter the records first, or use a stored field in the rule", t.name)) }
                 continue
             }
-            let key = if l.security { "md5(t0::text)".into() } else { format!("t0.{}::text", ident(&t.key()?.column)) };
+            let key = if l.security() { "md5(t0::text)".into() } else { format!("t0.{}::text", ident(&t.key()?.column)) };
             let sql = format!("select {key}, {} {tail}", columns.join(", "));
-            let rows = run(c, &sql, &q.args)?;
-            if rows.len() > CURRENT { return err("Records changed during calculation. Try again") }
-            let mut rs: Vec<Fields> = rows.iter().map(|r| t.cols.iter().enumerate().map(|(i, col)|
-                (col.name.clone(), read(r.get(i+1), &col.ty))).collect()).collect();
-            let ctx = papillon_expr::Ctx::new(reader);
-            let old = t.refresh(&ctx, &mut rs)?;
-            if l.security && ctx.spent() { return err(format!("The calculated fields in the row rule on {} take too much work", t.name)) }
-            let mut data = serde_json::Map::new();
-            for (n, (row, r)) in rows.iter().zip(rs).enumerate() {
-                if l.security && !old.is_empty() && l.used.iter().any(|f| old.contains(&(n, f.clone()))) { continue }
-                let key = row.get::<_, Option<String>>(0).ok_or_else(|| ExprError::new("Missing record key"))?;
-                let values = t.cols.iter().filter(|col| col.live.is_some()).map(|col| bind(&r[&col.name], &col.ty)).collect::<R<Vec<_>>>()?;
-                data.insert(key, serde_json::json!(values));
+            if l.security() { self.args[l.index] = l.calculate(c, &sql, &q.args, reader, budget)?; continue }
+            // Too much for the time or memory allowed: the saved values, as above the ceiling
+            let mut own = LiveBudget { start: std::time::Instant::now(), remaining: budget.remaining, seconds: LIVE_PATIENCE, spent: false };
+            match l.calculate(c, &sql, &q.args, reader, &mut own) {
+                Err(_) if own.spent => {}
+                done => { self.args[l.index] = done?; budget.remaining = own.remaining; }
             }
-            self.args[l.index] = Some(J::Object(data).to_string());
+            // The time an ordinary field took doesn't count against a rule
+            budget.start += own.start.elapsed();
         }
         Ok(())
+    }
+}
+
+// Nested guards and measures share the same deadline and encoded size limit.
+struct LiveBudget {
+    start: std::time::Instant,
+    remaining: usize,
+    seconds: u64,
+    /// Set when the budget, and not the data, stopped the work
+    spent: bool,
+}
+impl LiveBudget {
+    fn new() -> Self { Self { start: std::time::Instant::now(), remaining: LIVE_BYTES, seconds: LIVE_SECONDS, spent: false } }
+    fn stop(&mut self, why: String) -> R<()> { self.spent = true; err(why) }
+    fn charge(&mut self, bytes: usize) -> R<()> {
+        match self.remaining.checked_sub(bytes) {
+            Some(left) => self.remaining = left,
+            None => return self.stop("Current fields exceed 16 MiB. Filter the records first".into()),
+        }
+        self.check()
+    }
+    fn check(&mut self) -> R<()> {
+        if self.start.elapsed().as_secs() < self.seconds { return Ok(()) }
+        self.stop(format!("Calculating current fields took longer than {} seconds. Filter the records first", self.seconds))
+    }
+}
+
+impl Live {
+    fn security(&self) -> bool { !self.required.is_empty() }
+
+    fn calculate(&self, c: &mut impl GenericClient, sql: &str, args: &[Option<String>],
+        reader: &dyn papillon_expr::Host, budget: &mut LiveBudget) -> R<Option<String>> {
+        let t = &self.table;
+        let ctx = papillon_expr::Ctx::new(reader);
+        budget.charge(2)?; // opening and closing braces
+        let mut data = String::from("{");
+        let mut keys = Vec::new();
+        let mut rows = Vec::new();
+        let mut count = 0;
+        let mut held = 0;
+        // Encode into the parameter as we go. Keep slot numbers stable but
+        // don't copy unrelated calculated values into the lookup.
+        let live: Vec<_> = t.cols.iter().filter(|col| col.live.is_some()).collect();
+        // A short input can expand into a long calculated string. Limit the
+        // number held before encoding and charging them to the query.
+        let batch = if live.iter().any(|col| pg(&col.ty) == "text") { 8 } else { LIVE_BATCH };
+        let slots = live.iter().rposition(|col| self.used.contains(&col.name))
+            .ok_or_else(|| ExprError::new("Unknown calculated field"))? + 1;
+        let mut flush = |keys: &mut Vec<String>, rows: &mut Vec<Fields>| -> R<()> {
+            budget.check()?;
+            let old = t.refresh(&ctx, rows)?;
+            if ctx.spent() { return budget.stop(format!("The calculated fields on {} take too much work. Filter the records first", t.name)) }
+            for (n,(key,r)) in keys.drain(..).zip(rows.drain(..)).enumerate() {
+                if !old.is_empty() && self.required.iter().any(|f| old.contains(&(n, f.clone()))) { continue }
+                let before = data.len();
+                if before > 1 { data.push(',') }
+                data.push_str(&J::String(key).to_string());
+                data.push_str(":[");
+                for (i,col) in live[..slots].iter().enumerate() {
+                    if i > 0 { data.push(',') }
+                    if self.used.contains(&col.name) {
+                        if let Some(s) = bind(&r[&col.name], &col.ty)? {
+                            data.push_str(&J::String(s).to_string());
+                            continue
+                        }
+                    }
+                    data.push_str("null");
+                }
+                data.push(']');
+                budget.charge(data.len() - before)?;
+            }
+            budget.check()
+        };
+        let mut push = |row: postgres::Row| -> R<()> {
+            count += 1;
+            if count > CURRENT { return err("Records changed during calculation. Try again") }
+            keys.push(row.get::<_, Option<String>>(0).ok_or_else(|| ExprError::new("Missing record key"))?);
+            rows.push(t.cols.iter().enumerate().map(|(i, col)| {
+                let value: Option<String> = row.get(i+1);
+                held += value.as_ref().map_or(0, String::len) + 128;
+                (col.name.clone(), read(value, &col.ty))
+            }).collect());
+            if rows.len() >= batch || held >= 2 << 20 {
+                flush(&mut keys, &mut rows)?;
+                held = 0;
+            }
+            Ok(())
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use postgres::fallible_iterator::FallibleIterator;
+            let mut stream = c.query_raw(sql, args.iter()).map_err(db)?;
+            while let Some(row) = stream.next().map_err(db)? { push(row)? }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            // PGlite buffers a whole result per call. Keep one cursor and
+            // snapshot, even if the caller has no surrounding transaction.
+            let mut tx = c.client().transaction().map_err(db)?;
+            run(&mut tx, &format!("declare pp_live_rows no scroll cursor for {sql}"), args)?;
+            let fetch = format!("fetch {LIVE_BATCH} from pp_live_rows");
+            loop {
+                let chunk = run(&mut tx, &fetch, &[])?;
+                if chunk.is_empty() { break }
+                for row in chunk { push(row)? }
+            }
+            tx.batch_execute("close pp_live_rows").map_err(db)?;
+            tx.commit().map_err(db)?;
+        }
+        flush(&mut keys, &mut rows)?;
+        data.push('}');
+        Ok(Some(data))
     }
 }
 
@@ -1337,14 +1499,19 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
             }
         }
     }
-    let (held, first) = (q.live.len(), wh.len());
-    for k in ["filters", "filter", "logicalExpression"] { wh.extend(q.filter(t, &get(k), false)?) }
-    // Without calculated fields of their own, the filters come before a row rule's
-    if held > 0 && q.live.len() == held && wh.len() > first && !wh[first..].iter().any(|w| w.contains("::jsonb)")) { q.only = Some((t.id.clone(), wh[first..].join(" and "), q.args.len())) }
+    let filters = [get("filters"), get("filter"), get("logicalExpression")];
+    for f in &filters { wh.extend(q.filter(t, f, false)?) }
     let s = get("searchText").to_text();
     let searching = !s.trim().is_empty();
-    if searching {
-        wh.push(q.search(t, s.trim()));
+    if searching { wh.push(q.search(t, s.trim())); }
+    if t.rt.is_some() && (!q.live.is_empty() || t.cols.iter().any(|c| c.live.is_some())) {
+        let mut early = Q::new(reg, guards, Some(&restricted));
+        let mut predicates = vec![];
+        for f in &filters { early.narrow(t, f, false, &mut predicates)? }
+        if searching { predicates.push(early.search(t, s.trim())) }
+        if !predicates.is_empty() {
+            q.only = Some((t.id.clone(), predicates.join(" and "), early.args));
+        }
     }
     let wh = if wh.is_empty() { String::new() } else { format!("where {}", wh.join(" and ")) };
     let p = get("pagingInfo");
@@ -1908,7 +2075,7 @@ pub fn visible(c: &mut impl GenericClient, reg: &Registry, t: &Table, id: &Value
     let k = t.key()?;
     let only = format!("t0.{} = {}", ident(&k.column), q.arg(id, &k.ty)?);
     let g = q.guard_on(t, 0)?;
-    q.only = Some((t.id.clone(), only.clone(), 1));
+    q.only = Some((t.id.clone(), only.clone(), q.args[..1].to_vec()));
     q.prepare_live(c)?;
     Ok(!run(c, &format!("select 1 from {} t0 where {only}{g}", t.sql()), &q.args)?.is_empty())
 }
@@ -1970,6 +2137,18 @@ pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn live_budget_is_shared_across_batches() {
+        use super::*;
+        let mut budget = LiveBudget::new();
+        budget.charge(LIVE_BYTES-1).unwrap();
+        budget.charge(1).unwrap();
+        assert!(budget.charge(1).unwrap_err().to_string().contains("16 MiB"));
+        let mut budget = LiveBudget::new();
+        budget.start -= std::time::Duration::from_secs(LIVE_SECONDS);
+        assert!(budget.check().unwrap_err().to_string().contains("seconds") && budget.spent);
+    }
+
     #[test]
     fn refresh_clock_dependencies() {
         use super::*;

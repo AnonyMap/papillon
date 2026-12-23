@@ -2396,8 +2396,8 @@ def main():
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
     b.set.update({"ai.provider": "openai", "ai.url": fake_ai(), "ai.model": "test-model", "ai.calls-per-user-hour": "3", "ai.max-tokens":"8192"})
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
-    a.set["procedures.query"] = "preview_note,log_note,pick_list,schedule_rows,list_rows,two_lists,named_list"
-    a.set["procedures.save"] = "log_note,seed_portal,quiet,pal_add,round_trip,list_rows,two_lists,open_list"
+    a.set["procedures.query"] = "preview_note,log_note,pick_list,schedule_rows,list_rows,two_lists,named_list,bulk_rows,bulk_json"
+    a.set["procedures.save"] = "log_note,seed_portal,quiet,pal_add,round_trip,list_rows,two_lists,open_list,change_session"
     b.set["integrations.allow-local"] = "true"
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
     b.env["PAPILLON_NODE_FORGET_HOURS"] = "37"
@@ -8657,6 +8657,68 @@ def exercise_hidden_folder(adm, dee, sql):
     eq("folder picker stops before the hidden child", dee("POST","/suite/api/studio/test",dict(expression=listing))[1]["value"], 63)
     assert sql("update pp_object set deleted=true,rev=nextval('pp_rev') where uuid='deep-denied'; delete from pp_document where id in ('deep-open','deep-hidden','deep-private','deep-owned'); delete from pp_folder where id in (select 'deep-'||i from generate_series(1,65)i)")
 
+def exercise_limits(adm, dee, sql, year, ids):
+    section("Function result limits and pooled sessions")
+    assert sql("""
+        create function appdata.bulk_rows(n int) returns table(payload text) language sql stable as $$
+            select repeat('x',1048576) from generate_series(1,n) $$;
+        create function appdata.bulk_json(n int) returns table(payload text, extra point) language sql stable as $$
+            select repeat('x',1048576),point(1,2) from generate_series(1,n) $$;
+        create procedure appdata.change_session(in fail boolean, out clean boolean) language plpgsql as $$
+        begin
+            clean := current_setting('application_name') <> 'leftover' and current_setting('statement_timeout') <> '7s';
+            perform set_config('application_name','leftover',false);
+            perform set_config('statement_timeout','7s',false);
+            if fail then raise exception 'oops'; end if;
+        end $$;
+    """)
+    for name in ["bulk_rows","bulk_json"]:
+        expr = f'a!executeStoredProcedureForQuery(dataSource:"appdata",procedureName:"{name}",inputs:a!storedProcedureInput("n",8)).error'
+        eq(name+" counts all eight encoded rows",adm("POST","/suite/api/studio/test",dict(expression=expr))[1].get("value"),
+           "Stored function results exceed 8 MiB")
+    for fail in ["false","false","true","false"]:
+        screen = Screen(adm,kind="preview",expression=f"""a!localVariables(local!result,
+            {{a!buttonWidget(label:"Run",saveInto:a!executeStoredProcedureOnSave(dataSource:"appdata",
+                procedureName:"change_session",inputs:a!storedProcedureInput("fail",{fail}),
+                onSuccess:a!save(local!result,if(fv!parameters.clean,"clean","dirty")),
+                onError:a!save(local!result,fv!errorMessage))),
+              a!textField(label:"Result",readOnly:true,value:local!result)}})""")
+        assert screen.send("Run")[0]==200
+        eq("session after checkout",find(screen.ui,labelled("Result"))["value"],
+           "Stored procedure execution failed" if fail=="true" else "clean")
+    assert sql("drop function appdata.bulk_rows,appdata.bulk_json; drop procedure appdata.change_session")
+
+    section("Current values at the calculation limit")
+    assert sql(f"""insert into appdata.rtc_item(id,box,delta,cf_stamp,cf_risky)
+        select g,9,g,0,{year} from generate_series(4,40000) g""")
+    stamp = "'recordType!RTC Item.fields.stamp'"
+    key = "'recordType!RTC Item.fields.id'"
+    page = f"pagingInfo:a!pagingInfo(1,2,a!sortInfo({stamp},false))"
+    start = time.monotonic()
+    eq("filter and sort use the current stamp",ids(adm,"Item",f'filters:a!queryFilter({stamp},">",{year+39997}),'+page),[40000,39999])
+    total = f"""a!queryRecordType(recordType:'recordType!RTC Item',fields:a!aggregationFields(
+        measures:a!measure(function:"SUM",field:{stamp},alias:"s")),pagingInfo:a!pagingInfo(1,1)).data.s"""
+    eq("total uses all current stamps",adm("POST","/suite/api/studio/test",dict(expression=total))[1].get("value"),
+       [40000*year + 40000*40001//2])
+    # Rules have a longer time budget than ordinary fields, so only they are tried with as many as are allowed
+    assert sql(f"""insert into appdata.rtc_item(id,box,delta,cf_stamp,cf_risky)
+        select g,9,g,0,{year} from generate_series(40001,100000) g""")
+    eq("failed row stays hidden at the limit",ids(dee,"Item",f"pagingInfo:a!pagingInfo(1,4,a!sortInfo({key},true))"),[1,2,4,5])
+    eq("row rule and live sort together",ids(dee,"Item",page),[100000,99999])
+    print(f"  up to 100,000 records, four queries in {time.monotonic()-start:.2f}s")
+    assert sql(f"insert into appdata.rtc_item(id,box,delta,cf_stamp,cf_risky) values(100001,9,100001,0,{year})")
+    terms = f'{{a!queryFilter({stamp},">",{year}),a!queryFilter({key},">=",100000)}}'
+    for who in [adm,dee]:
+        eq("stored conjunct narrows before calculation",ids(who,"Item",f'filters:a!queryLogicalExpression(operator:"AND",filters:{terms}),'+page),
+           [100001,100000])
+    eq("above the limit an ordinary filter keeps its snapshot fallback",
+       ids(adm,"Item",f'filters:a!queryFilter({stamp},">",{year+99997}),'+page),[])
+    for op in ["OR","NAND"]:
+        expr = f"""a!queryRecordType(recordType:'recordType!RTC Item',
+            filters:a!queryLogicalExpression(operator:"{op}",filters:{terms}),{page}).data.id"""
+        r = dee("POST","/suite/api/studio/test",dict(expression=expr))[1]
+        check("a mixed "+op+" cannot narrow the rule","limited to 100000 records" in json.dumps(r),r)
+
 def exercise_live_fields(adm, dee, made, sql, sql_one):
     import xml.etree.ElementTree as ET
     section("Read-time fields in relationships, row rules and downloads")
@@ -8744,16 +8806,15 @@ def exercise_live_fields(adm, dee, made, sql, sql_one):
     eq("a loop in a loop gives one list of values to leave out", (ids_of(adm,"Item","not in",nested),ids_of(adm,"Item","in",nested)), ([],[1,2]))
     risky = dict(name="risky",type="Integer",custom=True,expr=f"if(rv!record['{F}delta']=3,error(\"no\"),year(today()))")
     update(item,rowSecurity=[],fields=item["data"]["fields"]+[live,risky]); assert ready(item["uuid"])
+    update(item,rowSecurity=[dict(everyone=True,expr=f"a!queryFilter('{F}risky',\"=\",{year})")]); assert ready(item["uuid"])
     assert sql(f"insert into appdata.rtc_item(id,box,delta) values (3,1,3); update appdata.rtc_item set cf_risky={year}")
-    update(item,rowSecurity=[dict(everyone=True,expr=f"a!queryFilter('{F}risky',\"=\",{year})")]); ready(item["uuid"])
-    assert sql(f"update appdata.rtc_item set cf_risky={year}")
     every = "pagingInfo:a!pagingInfo(1,5,a!sortInfo('%s',true))"
     eq("a row whose value fails is hidden, whatever was saved", ids(dee,"Item",every % (F+"id")), [1,2])
-    assert sql(f"insert into appdata.rtc_item(id,box,delta,cf_risky) select g,9,0,{year} from generate_series(10,10010) g")
+    exercise_limits(adm, dee, sql, year, ids)
     r = dee("POST",studio+"test",dict(expression="a!queryRecordType(recordType:'recordType!RTC Item',pagingInfo:a!pagingInfo(1,5)).data.id"))[1]
-    check("too many rows to work out are refused with a reason", "limited to 10000 records" in json.dumps(r), r)
+    check("too many rows to work out are refused with a reason", "limited to 100000 records" in json.dumps(r), r)
     eq("a filter brings them within reach", ids_of(dee,"Item","in","{1,3,10}"), [1,10])
-    assert sql("delete from appdata.rtc_item where id>=10")
+    assert sql("delete from appdata.rtc_item where id>=4")
     found = [f["text"] for f in adm("GET",studio+"health")[1]["findings"] if f["uuid"]==item["uuid"]]
     check("Design Guidance warns before that happens", any("uses risky" in t for t in found), found)
     now = adm("GET",studio+"objects/"+item["uuid"])[1]["data"]["fields"]

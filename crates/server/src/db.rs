@@ -12,8 +12,27 @@ mod native {
     use anyhow::{Context, Result};
     use tokio_postgres_rustls::MakeRustlsConnect;
     use r2d2_postgres::PostgresConnectionManager;
-    pub type Pool = r2d2::Pool<PostgresConnectionManager<MakeRustlsConnect>>;
-    pub type Conn = r2d2::PooledConnection<PostgresConnectionManager<MakeRustlsConnect>>;
+    use r2d2::ManageConnection;
+    pub type Pool = r2d2::Pool<Manager>;
+    pub type Conn = r2d2::PooledConnection<Manager>;
+
+    pub struct Manager {
+        pg: PostgresConnectionManager<MakeRustlsConnect>,
+        routines: bool,
+    }
+    impl ManageConnection for Manager {
+        type Connection = postgres::Client;
+        type Error = postgres::Error;
+        fn connect(&self) -> Result<postgres::Client, postgres::Error> { self.pg.connect() }
+        fn has_broken(&self, c: &mut postgres::Client) -> bool { self.pg.has_broken(c) }
+        fn is_valid(&self, c: &mut postgres::Client) -> Result<(), postgres::Error> {
+            // Replace the checkout ping on nodes exposing routines. SET can
+            // survive commit even when followed by SET LOCAL. Wait until the
+            // transaction is over. A failed reset discards the connection.
+            // This is DISCARD ALL without dropping prepared statements: the client keeps some to look up custom types.
+            if self.routines { c.batch_execute("close all; set session authorization default; reset all; unlisten *; select pg_advisory_unlock_all(); discard temp; discard sequences") } else { self.pg.is_valid(c) }
+        }
+    }
     pub fn pool(c: &Config) -> Result<Pool> {
         limited_pool(c, c.int("db.pool") as u32, 2)
     }
@@ -23,8 +42,10 @@ mod native {
     }
     fn limited_pool(c: &Config, max: u32, idle: u32) -> Result<Pool> {
         // Open connections as they're needed and close idle ones, so a rollout's extra pods fit under PostgreSQL's max_connections.
-        r2d2::Pool::builder().max_size(max).min_idle(Some(idle)).idle_timeout(Some(std::time::Duration::from_secs(300)))
-            .connection_timeout(std::time::Duration::from_secs(10)).build(PostgresConnectionManager::new(c.pg(), crate::tls::postgres(c)?))
+        let pg = PostgresConnectionManager::new(c.pg(), crate::tls::postgres(c)?);
+        let routines = !c.get("procedures.query").is_empty() || !c.get("procedures.save").is_empty();
+        r2d2::Pool::builder().test_on_check_out(true).max_size(max).min_idle(Some(idle)).idle_timeout(Some(std::time::Duration::from_secs(300)))
+            .connection_timeout(std::time::Duration::from_secs(10)).build(Manager { pg, routines })
             .with_context(|| format!("Can't connect to PostgreSQL at {}:{}. Check db.host, db.port, db.user and db.password", c.get("db.host"), c.get("db.port")))
     }
     /// The status to answer with when the database caused this error: 503 if no connection was free.
