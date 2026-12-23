@@ -111,8 +111,37 @@ create index if not exists pp_process_running_model on pp_process(model,model_ve
 create index if not exists pp_object_version_at on pp_object_version(at);
 -- One batch per advance, independent of the rolling log older nodes rewrite.
 create table if not exists pp_process_steps (
-  process bigint not null references pp_process on delete cascade,
-  seq bigserial, events jsonb not null, primary key(process,seq));
+  process bigint not null, seq bigserial, events jsonb not null, primary key(process,seq));
+-- One process can have millions of batches. Queue the work atomically with
+-- removal instead of cascading an unbounded delete inside the archive transaction.
+alter table pp_process_steps drop constraint if exists pp_process_steps_process_fkey;
+create table if not exists pp_step_cleanup (process bigint primary key);
+create or replace function pp_queue_steps() returns trigger language plpgsql as $$
+begin
+  if tg_op='UPDATE' and old.id=new.id then return null; end if;
+  if tg_op<>'DELETE' then
+    if exists(select from pp_step_cleanup where process=new.id) then
+      raise foreign_key_violation using message='Process ID still has step history';
+    end if;
+  end if;
+  if tg_op<>'INSERT' and exists(select from pp_process_steps where process=old.id) then
+    if tg_op='UPDATE' then raise foreign_key_violation using message='Cannot move process history'; end if;
+    insert into pp_step_cleanup values(old.id);
+  end if;
+  return null;
+end $$;
+drop trigger if exists pp_queue_steps on pp_process;
+create trigger pp_queue_steps after insert or delete or update of id on pp_process for each row execute function pp_queue_steps();
+-- Preserve the insert side of the foreign key, including on older writers.
+create or replace function pp_step_parent() returns trigger language plpgsql as $$
+begin
+  perform from pp_process where id=new.process for key share;
+  if not found then raise foreign_key_violation using message='No process for step history'; end if;
+  return new;
+end $$;
+drop trigger if exists pp_step_parent on pp_process_steps;
+create trigger pp_step_parent before insert or update of process on pp_process_steps
+  for each row execute function pp_step_parent();
 create table if not exists pp_task (id bigserial primary key, process bigint not null references pp_process on delete cascade, token bigint not null, node bigint not null, name text not null, status text not null default 'assigned',
   owner text, inputs jsonb not null, created_at timestamptz not null default now(), completed_at timestamptz);
 create index if not exists pp_task_process on pp_task(process);
