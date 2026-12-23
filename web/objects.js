@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Editors for everything that isn't an interface or a process model.
-import { fill, h, columnHead, api, session, icon, input, select, field, btn, toast, dialog, undoStack, popMenu, splitter, table, act, pageIcon, PAGE_ICONS, ago, brand, link, stay } from './core.js';
+import { fill, h, columnHead, api, session, icon, input, select, field, btn, toast, dialog, undoStack, popMenu, splitter, table, listTable, act, pageIcon, PAGE_ICONS, ago, brand, link, stay } from './core.js';
 import { KIND, enc, objects, kindIcon, pick, typeName, defaults, valueRows, inputsPanel, testCases, pane, handle, usesBox, securityBox, propertiesBox } from './studio.js';
 import { exprEditor, quoted, forgetNames } from './expr.js';
 import * as S from './source.js';
@@ -202,6 +202,7 @@ async function recordType(st, body) {
   const ruleSource = d.sourceType === 'EXPRESSION' || d.source?.startsWith('urn:appian:record:source:expression:');
   const ruleName = ruleSource && (all.find(r => d.source?.endsWith(':' + r.uuid))?.name || d.source);
   d.eventLabels ??= {};
+  d.fieldSecurity = (d.fieldSecurity && typeof d.fieldSecurity === 'object' && !Array.isArray(d.fieldSecurity)) ? d.fieldSecurity : {};
   // Existing labels are expressions. A newly entered label is plain text.
   for (const f of d.filters) if (f.label) f.labelExpr = f.label;
   const KEYS = ['headerColor', 'fieldSecurity', 'eventLabels', 'fields', 'relationships', 'views', 'actions', 'filters', 'rowSecurity', 'events'], TAGS = { listExpr: 'listViewTemplateExpr', titleExpr: 'titleExpr', filterExpr: 'defaultFiltersExpr', plural: 'pluralName', urlStub: 'urlStub' };
@@ -238,18 +239,32 @@ async function recordType(st, body) {
       !ruleSource && fieldSecurity(), h('div', { style: { height: '20px' } }), head('Object Security', 'Who can open, edit and administer the record type itself.', btn('Manage Security', () => securityBox(o.uuid, st), 'small')));
   };
   // Field-level security: a field with groups is seen only by their members and administrators
+  let fieldList;
   const fieldSecurity = () => {
-    d.fieldSecurity = (d.fieldSecurity && typeof d.fieldSecurity === 'object' && !Array.isArray(d.fieldSecurity)) ? d.fieldSecurity : {};
-    const fs = d.fieldSecurity, admin = st.o.level === 'admin', lock = ro || !admin, groups = all.filter(x => x.kind === 'group').sort((x, y) => x.name.localeCompare(y.name)), box = h('div', {});
+    const fs = d.fieldSecurity, lock = ro || st.o.level !== 'admin';
+    const groups = all.filter(x => x.kind === 'group').sort((x, y) => x.name.localeCompare(y.name));
     const joins = new Set(d.relationships.flatMap(r => [r.from, r.to]));
-    const draw = () => fill(box, table(['Field', 'Who sees it'], d.fields.filter(f => !f.key && !joins.has(f.uuid)).map(f => {
-      const g = fs[f.uuid] || [], set = v => { if (v.length) fs[f.uuid] = v; else delete fs[f.uuid]; touch('fieldSecurity'); draw(); }, name = id => groups.find(x => x.uuid === id)?.name || id;
-      return [h('span', { class: 'nm' }, f.label || f.name), h('div', { class: 'row wrap' }, !g.length && h('span', { class: 'muted' }, 'Everyone who sees the record'),
-        g.map(id => h('span', { class: 'chip' }, icon('users'), ' ', name(id), !lock && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${name(id)} from ${f.label || f.name}`, onclick: () => set(g.filter(x => x !== id)) }, icon('x')))),
-        !lock && select([['', g.length ? 'Add a group…' : 'Only these groups…'], ...groups.filter(x => !g.includes(x.uuid)).map(x => [x.uuid, x.name])], '', { 'aria-label': `Who sees ${f.label || f.name}`, onchange: e => { if (e.target.value) set([...g, e.target.value]); } }))];
-    }), 'No fields can be hidden.'));
-    draw();
-    return [h('div', { style: { height: '20px' } }), head('Field-Level Security', 'Hide a field from everyone outside the groups you choose. Lists, record views, filters, sorts, exports and history leave it out for them, and their saves can’t change it. The identifier and fields that join relationships are always shown.'), box];
+    const name = id => groups.find(x => x.uuid === id)?.name || id;
+    const controls = f => {
+      const cell = h('div', { class: 'row wrap' }), label = f.label || f.name;
+      const set = v => {
+        if (v.length) fs[f.uuid] = v; else delete fs[f.uuid];
+        touch('fieldSecurity');
+        draw();
+        cell.querySelector('select')?.focus({ preventScroll: true });
+      };
+      const draw = () => {
+        const g = fs[f.uuid] || [];
+        fill(cell, !g.length && h('span', { class: 'muted' }, 'Everyone who sees the record'),
+          g.map(id => h('span', { class: 'chip' }, icon('users'), ' ', name(id), !lock && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${name(id)} from ${label}`, onclick: () => set(g.filter(x => x !== id)) }, icon('x')))),
+          !lock && select([['', g.length ? 'Add a group…' : 'Only these groups…'], ...groups.filter(x => !g.includes(x.uuid)).map(x => [x.uuid, x.name])], '', { 'aria-label': `Who sees ${label}`, onchange: e => { if (e.target.value) set([...g, e.target.value]); } }));
+      };
+      draw();
+      return cell;
+    };
+    const rows = d.fields.filter(f => !f.key && !joins.has(f.uuid)).map(f => [h('span', { class: 'nm' }, f.label || f.name), () => controls(f)]);
+    fieldList = listTable(['Field', 'Who sees it'], rows, 'No fields can be hidden.', false, fieldList?.place?.());
+    return [h('div', { style: { height: '20px' } }), head('Field-Level Security', 'Hide a field from everyone outside the groups you choose. Lists, record views, filters, sorts, exports and history leave it out for them, and their saves can’t change it. The identifier and fields that join relationships are always shown.'), fieldList];
   };
   const model = b => fill(b, d.recordSecurity && !d.rowSecurity?.length && h('p', { class: 'notice' }, 'This record type came with Appian record-level security rules that Papillon can’t read. To be safe, only administrators see its records until you add rules under Record-Level Security.'), head('Fields', ruleSource ? ['Read-only expression rule ', h('code', {}, ruleName)] : ['Table ', h('code', {}, (d.source || d.entity || '?').split('@')[0]), '. Saving adds missing columns, and never removes any.'], !ro && [!ruleSource && btn('New custom field', () => customField(), 'small'), ' ', btn('New field', addField, 'primary small')]),
     table(['Name', 'Display name', 'Type', 'Column', h('span', { class: 'sr' }, 'Field actions')], d.fields.map((f, i) => [h('span', { class: 'nm' }, f.key && icon('key', 'Primary key'), inp(f, 'name', 'fields', 'Name')), inp(f, 'label', 'fields', 'Display name'), typeName(f.type) + (f.custom ? ', custom' : ''), f.custom ? h('button', { type: 'button', class: 'link', title: f.expr, onclick: () => customField(f) }, 'Worked out from the record') : h('code', {}, f.column || ''), menu('fields', i, f.name, f.custom ? [['pencil', 'Edit expression', () => customField(f)]] : [])])),
@@ -427,7 +442,7 @@ async function recordType(st, body) {
   };
   const firstLevel = () => Promise.all(S.relatedOptions(d).more.map(related));
   const relatedFields = async () => (await firstLevel()).flatMap(x => x.fields);
-  let expressionMode = false;
+  let expressionMode = false, columnList;
   function listPage(b) {
     const rt = quoted('recordType!' + o.name);
     const ref = f => quoted('recordType!' + o.name + '.' + (f.path || 'fields.' + f.name));
@@ -542,29 +557,31 @@ async function recordType(st, body) {
     };
     const design = () => {
       if (!parsed) return h('p', { class: 'notice' }, 'Use Expression mode for this grid. Design mode needs a!gridField or a!recordGridField with individual a!gridColumn calls and named arguments.');
-      const initialSort = S.args(src, parsed.grid).initialSorts;
-      const sorts = [['', 'Default order']];
+      const { initialSort } = parsed;
+      const sorts = new Map([['', 'Default order']]);
       for (const { args } of parsed.columns) {
         if (!args.sortField || typeof S.literal(args.label) !== 'string') continue;
         for (const ascending of [true, false]) {
           const value = `a!sortInfo(field: ${args.sortField}, ascending: ${ascending})`;
-          if (!sorts.some(([v]) => v === value)) sorts.push([value, S.literal(args.label) + (ascending ? ' · Ascending' : ' · Descending')]);
+          if (!sorts.has(value)) sorts.set(value, S.literal(args.label) + (ascending ? ' · Ascending' : ' · Descending'));
         }
       }
-      if (initialSort && !sorts.some(([v]) => v === initialSort)) sorts.push([initialSort, 'Custom sort from expression']);
-      const order = select(sorts, initialSort || '', { disabled: ro, 'aria-label': 'Initial sort', onchange: e => change(S.setArg(src, parsed.grid, 'initialSorts', e.target.value || null)) });
+      if (initialSort && !sorts.has(initialSort)) sorts.set(initialSort, 'Custom sort from expression');
+      const order = select([...sorts], initialSort || '', { disabled: ro, 'aria-label': 'Initial sort', onchange: e => change(S.setArg(src, parsed.grid, 'initialSorts', e.target.value || null)) });
+      const rows = parsed.columns.map(({ args, span }, i) => {
+        const label = S.literal(args.label) ?? args.label ?? 'Column ' + (i + 1), binding = S.columnBinding(rt, args.value);
+        const short = f => f?.replace(/^'?recordType![^.]+\./, '').replace(/'$/, '').replaceAll('relationships.', '').replace('fields.', '').replaceAll('.', ' › ');
+        const move = by => change(S.move(src, span, by).src);
+        return [ro ? label : btn(label, () => edit(parsed.columns[i]), 'small'), [binding?.link && icon('link', 'Link to record'), short(binding?.field) || 'Custom expression'],
+          short(args.sortField) || '–', S.literal(args.width) || args.width || 'AUTO', S.literal(args.align) || args.align || 'START',
+          !ro && (() => h('div', { class: 'row tight' },
+            btn(icon('arrow-up'), () => move(-1), 'small', { 'aria-label': 'Move up ' + label, disabled: !i }),
+            btn(icon('arrow-down'), () => move(1), 'small', { 'aria-label': 'Move down ' + label, disabled: i === parsed.columns.length - 1 }),
+            btn(icon('trash'), () => change(S.remove(src, span)), 'small', { 'aria-label': 'Remove ' + label, disabled: parsed.columns.length === 1 })))];
+      });
+      columnList = listTable(['Label', 'Field', 'Sort by', 'Width', 'Alignment', ''], rows, undefined, false, columnList?.place?.());
       return [h('div', { class: 'head slim' }, h('h3', {}, 'Columns'), !ro && btn('Add column', () => edit(), 'primary small')),
-        table(['Label', 'Field', 'Sort by', 'Width', 'Alignment', ''], parsed.columns.map(({ args, span }, i) => {
-          const label = S.literal(args.label) ?? args.label ?? 'Column ' + (i + 1), binding = S.columnBinding(rt, args.value);
-          const short = f => f?.replace(/^'?recordType![^.]+\./, '').replace(/'$/, '').replaceAll('relationships.', '').replace('fields.', '').replaceAll('.', ' › ');
-          const move = by => change(S.move(src, span, by).src);
-          return [ro ? label : btn(label, () => edit(parsed.columns[i]), 'small'), [binding?.link && icon('link', 'Link to record'), short(binding?.field) || 'Custom expression'],
-            short(args.sortField) || '–', S.literal(args.width) || args.width || 'AUTO', S.literal(args.align) || args.align || 'START',
-            !ro && h('div', { class: 'row tight' },
-              btn(icon('arrow-up'), () => move(-1), 'small', { 'aria-label': 'Move up ' + label, disabled: !i }),
-              btn(icon('arrow-down'), () => move(1), 'small', { 'aria-label': 'Move down ' + label, disabled: i === parsed.columns.length - 1 }),
-              btn(icon('trash'), () => change(S.remove(src, span)), 'small', { 'aria-label': 'Remove ' + label, disabled: parsed.columns.length === 1 }))];
-        })), field('Initial sort', order)];
+        columnList, field('Initial sort', order)];
     };
     const mode = h('div', { class: 'tabs2', role: 'group', 'aria-label': 'List editor' },
       ['Design mode', 'Expression mode'].map((label, i) => h('button', { type: 'button', 'aria-pressed': String(expressionMode === !!i), onclick: () => {
@@ -662,41 +679,52 @@ async function site(st, body) {
     return children.length ? [{ ...p, children }] : [];
   });
   const kindOf = p => names[p.targetType] || p.targetType;
+  const cards = new WeakMap();
   const move = (p, from, into, at) => {
     if (from !== into && into.length >= 10) return toast('There is room for ten', true);
     if (isGroup(p) && flat([p]).some(g => g.children === into)) return toast('A group cannot contain itself', true);
     const i = from.indexOf(p);
     if (i < 0) return;
+    const target = into[at];
     from.splice(i, 1);
     into.splice(at, 0, p);
-    touch();
+    if (from !== into) return touch();
+    // Within one group the controls, counts and parent stay the same.
+    const sibling = cards.get(target), card = cards.get(p);
+    if (at < i) sibling.before(card); else sibling.after(card);
+    sent(); record(); drawPreview();
   };
-  const pageCard = (p, list, i) => {
+  const pageCard = (p, list) => {
     const group = isGroup(p), edit = () => group ? groupBox(p) : pageBox(p);
     const children = p.children ??= [];
-    const actions = () => [
-      ['pencil', 'Edit…', edit],
-      !group && p.target && ['external', 'Open its content', () => window.open('/suite/design/object/' + enc(p.target), '_blank', 'noopener')],
-      null, ['arrow-up', 'Move up', i > 0 && (() => move(p, list, list, i - 1))],
-      ['arrow-down', 'Move down', i < list.length - 1 && (() => move(p, list, list, i + 1))],
-      list !== d.pages && ['minus', 'Take out of the group', d.pages.length < 10 && (() => move(p, list, d.pages, d.pages.length))],
-      ...flat().filter(g => isGroup(g) && g.children !== list && !flat([p]).includes(g)).map(g =>
-        ['folder', 'Move into ' + g.name, g.children.length < 10 && (() => move(p, list, g.children, g.children.length))]),
-      null, ['trash', 'Remove', () => { list.splice(i, 1); touch(); }, { danger: true }]
-    ];
-    return h('li', { class: group ? 'group-card' : '', draggable: !ro && 'true',
+    const actions = () => {
+      const i = list.indexOf(p);
+      return [
+        ['pencil', 'Edit…', edit],
+        !group && p.target && ['external', 'Open its content', () => window.open('/suite/design/object/' + enc(p.target), '_blank', 'noopener')],
+        null, ['arrow-up', 'Move up', i > 0 && (() => move(p, list, list, i - 1))],
+        ['arrow-down', 'Move down', i < list.length - 1 && (() => move(p, list, list, i + 1))],
+        list !== d.pages && ['minus', 'Take out of the group', d.pages.length < 10 && (() => move(p, list, d.pages, d.pages.length))],
+        ...flat().filter(g => isGroup(g) && g.children !== list && !flat([p]).includes(g)).map(g =>
+          ['folder', 'Move into ' + g.name, g.children.length < 10 && (() => move(p, list, g.children, g.children.length))]),
+        null, ['trash', 'Remove', () => { list.splice(i, 1); touch(); }, { danger: true }]
+      ];
+    };
+    const card = h('li', { class: group ? 'group-card' : '', draggable: !ro && 'true',
       ondragstart: e => { e.stopPropagation(); dragged = [p, list]; e.dataTransfer.setData('text/plain', p.name); },
       ondragend: () => { dragged = null; },
       ondragover: e => { if (dragged) { e.preventDefault(); e.stopPropagation(); } },
-      ondrop: e => { e.preventDefault(); e.stopPropagation(); if (dragged && dragged[0] !== p) move(...dragged, list, i); dragged = null; } },
+      ondrop: e => { e.preventDefault(); e.stopPropagation(); if (dragged && dragged[0] !== p) move(...dragged, list, list.indexOf(p)); dragged = null; } },
       h('div', { class: 'card-row' }, pageIcon(p.icon),
         h('button', { type: 'button', class: 'grow', onclick: act(edit) }, h('strong', {}, p.name),
           h('small', {}, group ? children.length + ' items' : (p.hidden ? 'Hidden from navigation · ' : '') + (TYPES[kindOf(p)] || 'Page') + ' · ' + (t.find(x => x.uuid === p.target)?.name || 'a missing object'))),
         !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Actions for ' + p.name, onclick: e => popMenu(e.currentTarget, actions()) }, icon('dots'))),
-      group && h('ul', { class: 'cards' }, children.map((c, n) => pageCard(c, children, n)),
+      group && h('ul', { class: 'cards' }, children.map(c => pageCard(c, children)),
         !ro && h('li', { class: 'add' },
           btn('Add page to ' + p.name, () => pageBox(null, children), 'small', { disabled: children.length >= 10 }),
           btn('Add group to ' + p.name, () => groupBox(null, children), 'small', { disabled: children.length >= 10 }))));
+    cards.set(p, card);
+    return card;
   };
   const address = n => { let u = n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'page', i = 2; while (flat().some(p => p.url === u)) u = u.replace(/-\d+$/, '') + '-' + i++; return u; };
   const vis = x => labelled('Visibility', exprEditor(x.visible, { label: 'Visibility', readonly: ro, onchange: v => { x.visible = v; } }).el, 'Leave blank to show it to everyone with site access. False or an error hides it from the site and its links. It only tidies navigation: secure what the page shows on the object itself.');
@@ -736,7 +764,7 @@ async function site(st, body) {
   report(o.brandingErrors);
   const displayName = () => {
     const dynamic = S.isStaticDisplayName === 'false';
-    return h('div', {}, field('Display Name', input(S.displayName ?? d.displayName, { readonly: ro || dynamic, oninput: e => setting('displayName', e.target.value, drawPreview) })),
+    return h('div', {}, field('Display Name', input(S.displayName ?? d.displayName, { readonly: ro || dynamic, oninput: e => setting('displayName', e.target.value, previewName) })),
       !ro && btn('Display name expression', () => expression('displayName', 'Display name expression'), 'small'),
       dynamic && !ro && btn('Use fixed name', () => configure({ displayName: o.name, isStaticDisplayName: 'true' }), 'small'));
   };
@@ -769,7 +797,7 @@ async function site(st, body) {
   const draw = () => {
     const at = left.scrollTop;
     fill(left, warnings, pane('Configurations', null, displayName(), field('Web Address Identifier', input(S.urlStub ?? d.urlStub, { readonly: ro, oninput: e => setting('urlStub', e.target.value, null) }), 'Follows /suite/sites/. Changing it breaks saved links'), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: (S.tasksInSitesVisibility || 'HIDDEN') !== 'HIDDEN', disabled: ro, onchange: e => setting('tasksInSitesVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Show tasks in the site')),
-      pane('Pages', null, h('ul', { class: 'cards' }, d.pages.map((p, i) => pageCard(p, d.pages, i))), !d.pages.length && h('p', { class: 'muted' }, 'Pages show an interface, a record list, an action or a report.'), !ro && h('div', { class: 'row' }, btn('Add Page', () => pageBox(null), 'small', { disabled: d.pages.length >= 10 }), btn('Add Page Group', () => groupBox(null), 'small', { disabled: d.pages.length >= 10 }))),
+      pane('Pages', null, h('ul', { class: 'cards' }, d.pages.map(p => pageCard(p, d.pages))), !d.pages.length && h('p', { class: 'muted' }, 'Pages show an interface, a record list, an action or a report.'), !ro && h('div', { class: 'row' }, btn('Add Page', () => pageBox(null), 'small', { disabled: d.pages.length >= 10 }), btn('Add Page Group', () => groupBox(null), 'small', { disabled: d.pages.length >= 10 }))),
       pane('Navigation Bar', null, choice('primaryNavLayoutType', 'Layout', [['TOPBAR', 'Header Bar'], ['SIDEBAR', 'Sidebar']], side() ? 'SIDEBAR' : 'TOPBAR'), !side() && choice('navigationBarStyle', 'Style', [['STYLE1', 'Helium'], ['STYLE2', 'Mercury'], ['STYLE3', 'Oxygen']], nav()), colour('headerBackgroundColor', 'Background Color', null, side() ? '#2A3445' : { STYLE2: '#0F203A', STYLE3: '#343A40' }[nav()] || '#46708C'), colour('selectedTabBackgroundColor', 'Selected Color', 'The page that is open', '#1D659C'), picture('logo', 'Logo'), picture('favicon', 'Browser Icon (favicon)'), bool('showName', 'Show the display name', null, true),
         choice('pageLabelCase', 'Page titles', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.pageLabelCase || 'SENTENCE_CASE'),
         bool('showProfile', 'Show profile in account menu', null, true), bool('showSettings', 'Show account settings', 'Language and password', true),
@@ -778,7 +806,12 @@ async function site(st, body) {
     left.scrollTop = at;
     drawPreview();
   };
-  // Changing the name updates the preview without replacing the focused input.
+  // A name edit leaves the navigation and its page icons alone.
+  const previewName = () => {
+    const logo = right.querySelector('.site-logo'), title = logo.querySelector('strong');
+    if (title) title.textContent = S.displayName || d.displayName;
+    else logo.querySelector('img').alt = S.displayName || d.displayName;
+  };
   const drawPreview = () => {
     const style = { cssProfile: profiles.profiles.find(p => p.name === (S.cssProfile || profiles.default)), accentColor: hexOf('accentColor'), headerBackgroundColor: hexOf('headerBackgroundColor'), selectedColor: hexOf('selectedTabBackgroundColor'), layout: S.primaryNavLayoutType, nav: nav(), buttonShape: S.buttonShape, inputShape: S.inputShape, dialogShape: S.dialogShape, buttonCase: S.buttonLabelCase, pageCase: S.pageLabelCase, pageBackground: hexOf('pageBackgroundColor') }, b = brand(style);
     fill(right, h('h2', {}, 'Branding Preview'), h('div', { class: 'brand-box ' + b.cls, inert: true, style: b.vars }, siteFrame({ name: S.isStaticDisplayName === 'false' ? o.name : S.displayName || d.displayName, showName: S.showName !== 'false', logo: pics.logo, pages: preview(d.pages), style, tasks: (S.tasksInSitesVisibility || 'HIDDEN') === 'HIDDEN' ? null : 2 }, { page: flat().find(p => !isGroup(p) && !p.hidden)?.url, href: () => '#', me: h('span', { class: 'avatar' }, 'JD') }, h('div', { class: 'sample canvas' }, h('h2', {}, flat().find(p => !isGroup(p) && !p.hidden)?.name || 'Page'), field('Text', input('Value')), h('div', { class: 'two' }, field('Choice', select(['Option 1', 'Option 2'], 'Option 1')), field('Date', h('input', { type: 'date' }))), h('p', {}, 'Text with ', h('a', { href: '#' }, 'a link'), '.'), h('div', { class: 'row' }, h('span', { class: 'grow' }), btn('Cancel', () => {}), btn('Submit', () => {}, 'primary'))))));

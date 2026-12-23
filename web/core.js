@@ -268,10 +268,12 @@ export function table(heads, rows, empty = 'Nothing here yet.') {
 
 // Administrative lists are snapshots. Filter the entire result before
 // paging and reuse the original controls, including their event handlers.
-export function listTable(heads, rows, empty, whole = false) {
+// For expensive controls, a cell can be a factory. Only visible rows need
+// these controls, and their options are not part of the searchable text.
+export function listTable(heads, rows, empty, whole = false, place) {
   const box = h('div', { class: 'list-table' }), size = whole ? rows.length : 50;
   const pageTable = (slice, message) => {
-    const view = table(heads, slice, message);
+    const view = table(heads, slice.map(row => row.map(c => typeof c === 'function' ? c() : c)), message);
     if (slice.length && !view.querySelector('a,button,input,select,summary')) {
       view.tabIndex = 0;
       view.setAttribute('role', 'region');
@@ -283,7 +285,7 @@ export function listTable(heads, rows, empty, whole = false) {
     fill(box, pageTable(rows, empty));
     return box;
   }
-  const index = rows.map(row => row.flat(9).map(c => c instanceof Node ? c.textContent : c ?? '').join(' ').toLowerCase());
+  const index = rows.map(row => row.flat(9).map(c => typeof c === 'function' ? '' : c instanceof Node ? c.textContent : c ?? '').join(' ').toLowerCase());
   const search = input('', { type: 'search', placeholder: 'Filter rows', 'aria-label': 'Filter rows by ' + heads.filter(Boolean).join(', ') });
   const results = h('div', {}), count = h('span', { role: 'status' });
   let page = 0, matches = rows;
@@ -307,7 +309,7 @@ export function listTable(heads, rows, empty, whole = false) {
   // For a page that loads its lists again after a change
   box.place = () => [search.value, page];
   box.restore = ([term, at]) => { search.value = term; filter(at); };
-  draw(0);
+  if (place) box.restore(place); else draw(0);
   fill(box, h('div', { class: 'row wrap' }, search, count, !whole && [prev, next]), results);
   return box;
 }

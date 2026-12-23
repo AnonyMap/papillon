@@ -13,11 +13,12 @@ from tutorial import tutorial
 from clumsy import clumsy
 from workbench_walk import workbench_walk
 from record_walk import record_walk
-from slow_browser import slow_browser
+from slow_browser import slow_browser, slow_designer
 from late_browser import late_browser
 from network_walk import network_walk
 from large_screens import large_screens
 from editor_browser import designer_edits, expression_edits
+from editor_roundtrip import roundtrips
 from print_browser import print_pages
 from viewer_browser import spreadsheet_viewer, word_viewer
 from workbench import workbench
@@ -508,6 +509,7 @@ with sync_playwright() as p:
     slow.goto(URL + "/suite/")
     expect(slow.get_by_role("heading", name="Home")).to_be_visible()
     designer_edits(adm, URL, TAG)
+    roundtrips(adm, URL, TAG)
     workbench_walk(adm, URL, TAG)
     record_walk(adm, URL, TAG)
     done("seeded Workbench and record walks")
@@ -519,6 +521,7 @@ with sync_playwright() as p:
     paper.close()
     large_screens(slow)
     slow_browser(slow, URL)
+    slow_designer(adm, URL, TAG)
     slow.close()
     done("lost replies, duplicate paging, pending uploads and model drafts")
     readers = [person(user) for user in ("admin", "dee", "ana")]

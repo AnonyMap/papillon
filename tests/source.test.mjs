@@ -214,3 +214,38 @@ test('dragging never mistakes a label for the moving component', () => {
   assert.equal(moved.src.slice(moved.at, moved.at + 16), 'a!integerField()');
   assert.ok(moved.src.includes('label:"a!papillonMoving()"'));
 });
+
+test('comments around arguments and list items survive targeted edits', () => {
+  const call = 'a!textField(label /* key */ : /* before */ "A" /* after */, /* next */ value: ",")';
+  const span = [0, call.length];
+  assert.equal(S.args(call, span).label, '"A"');
+  assert.equal(S.setArg(call, span, 'label', '"B"'), call.replace('"A"', '"B"'));
+  assert.ok(S.setArg(call, span, 'label', null).includes('/* next */ value'));
+  const src = '{a!x() /* , */, /* note */ a!y() /* end */}';
+  const x = at(src, 'a!x'), y = at(src, 'a!y');
+  assert.equal(S.move(src, x, 1).src, '{a!y() /* , */, /* note */ a!x() /* end */}');
+  const out = S.remove(src, x);
+  assert.equal(out, '{ /* , */ /* note */ a!y() /* end */}');
+  assert.equal(S.neighbor(src, x), out.indexOf('a!y'));
+  assert.equal(S.remove(src, y), '{a!x() /* , */ /* note */  /* end */}');
+  assert.equal(S.remove(out, at(out, 'a!y')), '{ /* , */ /* note */  /* end */}');
+  assert.equal(S.remove('{a!x() /* , */,}', [1, 6]), '{ /* , */}');
+  const locals = 'a!localVariables(local!n:1 /* , */, /* body */ a!x())';
+  assert.equal(S.setLocal(locals, 'n'), 'a!localVariables( /* , */ /* body */ a!x())');
+  const empty = 'a!x(/* empty */)';
+  assert.equal(S.setArg(empty, [0, empty.length], 'label', '1'), 'a!x(/* empty */label: 1)');
+});
+
+test('a wide grid keeps the sort, comments and nested arguments through a column move', () => {
+  const cols = Array.from({ length: 200 }, (_, i) =>
+    `a!gridColumn(label: "Field ${i}", value: if(local!ok, rule!format(${i}, limit: 3), "–"))`);
+  const sort = 'a!sortInfo(field: "f199", ascending: false)';
+  const grid = () => `a!gridField(initialSorts: ${sort}, columns: {${cols.join(' /* , */ , ')}})`;
+  const src = grid(), { initialSort, columns } = S.gridColumns(src);
+  assert.equal(initialSort, sort);
+  assert.equal(columns.length, 200);
+  assert.equal(columns[199].args.value, 'if(local!ok, rule!format(199, limit: 3), "–")');
+  [cols[198], cols[199]] = [cols[199], cols[198]];
+  assert.equal(S.move(src, columns[199].span, -1).src, grid());
+  assert.equal(S.gridColumns(grid().replace('label: "Field 199"', 'label: "A", label: "B"')), null);
+});

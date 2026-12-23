@@ -46,14 +46,14 @@ export function frame({ app, obj, on, back, title, mark, tools, settings, body, 
   const at = where(), view = at[app ? 3 : 1] || '', same = [['monitor', 'insights'], ['objects', 'build', 'plugins', 'tags', 'deleted']].some(l => l.includes(view) && l.includes(on));
   if (obj ? !at.includes(obj.uuid) : at[0] !== 'design' || app && at[2] !== app.uuid || view !== (on || '') && !same) throw new Left('This page was left');
   const top = h('header', { class: 'dz-top' + (obj ? ' ed-head' : '') }, back && h('a', { class: 'icon-btn', href: back[0], title: 'Back to ' + back[1], 'aria-label': 'Back to ' + back[1], onclick: e => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); go(back[0]); } }, icon('chevron-left')), h('span', { class: 'dz-mark' }, obj || app ? kindIcon(obj?.kind || 'application') : h('img', { src: '/suite/static/logo.svg', alt: '' })), title, mark, tools,
-    h('div', { class: 'dz-end' }, tool('search', 'Go to an object (Ctrl+K)', act(switcher)), settings && tool('cog', obj ? 'Object settings' : app ? 'Application settings' : `${term('designer')} settings`, e => popMenu(e.currentTarget, settings()), { 'aria-haspopup': 'menu' }), tool('grid', 'Navigation menu', act(elsewhere), { 'aria-haspopup': 'menu' }), account(), h('span', { class: 'dz-word' }, h('img', { src: '/suite/static/logo.svg', alt: '' }), 'papillon')));
+    h('div', { class: 'dz-end' }, tool('search', 'Go to an object (Ctrl+K)', switcher), settings && tool('cog', obj ? 'Object settings' : app ? 'Application settings' : `${term('designer')} settings`, e => popMenu(e.currentTarget, settings()), { 'aria-haspopup': 'menu' }), tool('grid', 'Navigation menu', act(elsewhere), { 'aria-haspopup': 'menu' }), account(), h('span', { class: 'dz-word' }, h('img', { src: '/suite/static/logo.svg', alt: '' }), 'papillon')));
   const item = ([i, l, p, who]) => { if (who === 'admin' && session.user.role !== 'admin') return null; const a = link(p === 'users' ? '/suite/admin/users' : root + (p ? '/' + p : ''), icon(i), h('span', {}, l)); a.title = l; if ((on || '') === p) a.setAttribute('aria-current', 'page'); return a; };
   const nav = !obj && h('nav', { class: 'dz-nav' + (small ? ' small' : ''), 'aria-label': 'Navigation' }, NAV[app ? 'app' : 'env'].map(item), h('span', { class: 'grow' }), h('button', { type: 'button', class: 'dz-fold', 'aria-label': small ? 'Show names' : 'Show icons only', onclick: e => { const s = nav.classList.toggle('small'); localStorage.setItem('pp-nav', s ? 'small' : ''); e.currentTarget.setAttribute('aria-label', s ? 'Show names' : 'Show icons only'); } }, icon('chevron-left')));
   mount(h('div', { class: 'dz' }, top, h('div', { class: 'dz-body' }, nav, h('main', { class: full ? 'full' : 'dz-page' }, body), side)), obj?.name || [app?.name, NAV[app ? 'app' : 'env'].find(n => n[2] === (on || ''))?.[1]].filter(Boolean).join(' – '), product('designer'));
   document.onkeydown = e => {
     if (!top.isConnected) { document.onkeydown = null; return; }
     const c = (e.ctrlKey || e.metaKey ? 'ctrl+' : '') + (e.altKey ? 'alt+' : '') + (e.shiftKey ? 'shift+' : '') + e.key.toLowerCase();
-    if (c === 'ctrl+k') { e.preventDefault(); if (!$('dialog[open]')) act(switcher)(); return; }
+    if (c === 'ctrl+k') { e.preventDefault(); if (!$('dialog[open]')) switcher(); return; }
     if ($('dialog[open]')) return; if (keys?.[c]?.(e)) e.preventDefault();
   };
 }
@@ -66,11 +66,21 @@ const recent = () => { try { return JSON.parse(localStorage.getItem('pp-recent')
 // Only ids, as they stay in the browser after signing out
 const visited = (o, app) => localStorage.setItem('pp-recent', JSON.stringify([{ uuid: o.uuid, app }, ...recent().filter(r => r.uuid !== o.uuid).map(({ uuid, app }) => ({ uuid, app }))].slice(0, 12)));
 async function switcher() {
-  const all = await stay(objects()), old = recent().map(r => { const o = all.find(x => x.uuid === r.uuid); return o && { ...o, app: r.app }; }).filter(Boolean);
-  const q = input('', { type: 'search', placeholder: 'Name of an object', 'aria-label': 'Find an object' }), out = h('div', { class: 'pal switch' }), hint = h('p', { class: 'muted' }); let at = 0;
+  // Open before the first await so repeated Ctrl+K sees this dialog and
+  // keystrokes during the lookup already go to the search field.
+  const q = input('', { type: 'search', placeholder: 'Name of an object', 'aria-label': 'Find an object' }), out = h('div', { class: 'pal switch' }), hint = h('p', { class: 'muted', role: 'status' }, 'Loading objects…');
+  const d = dialog('Go to an object', [q, hint, out]); q.focus();
+  let all, at = 0;
+  try { all = await stay(objects()); }
+  catch (e) {
+    if (d.el.open && !(e instanceof Left)) { hint.textContent = e.message; hint.setAttribute('role', 'alert'); }
+    return;
+  }
+  if (!d.el.open) return;
+  const old = recent().map(r => { const o = all.find(x => x.uuid === r.uuid); return o && { ...o, app: r.app }; }).filter(Boolean);
   const draw = () => { const t = q.value.toLowerCase(), l = t ? all.filter(o => o.name.toLowerCase().includes(t)).sort((a, b) => !a.name.toLowerCase().startsWith(t) - !b.name.toLowerCase().startsWith(t)).slice(0, 40) : old; hint.textContent = t ? (l.length ? '' : 'Nothing matches.') : old.length ? 'Opened recently' : 'Objects you open will be listed here.'; at = 0; fill(out, l.map((o, i) => h('button', { type: 'button', class: i ? '' : 'on', onclick: () => { d.close(); openObj(o, o.app || current); } }, kindIcon(o.kind), h('span', { class: 'grow' }, o.name), h('span', { class: 'muted' }, KIND[o.kind])))); };
   q.onkeydown = e => { const b = [...out.children]; if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); b[at]?.classList.remove('on'); at = (at + (e.key === 'ArrowDown' ? 1 : -1) + b.length) % (b.length || 1); b[at]?.classList.add('on'); b[at]?.scrollIntoView({ block: 'nearest' }); } else if (e.key === 'Enter') { e.preventDefault(); b[at]?.click(); } };
-  const d = dialog('Go to an object', [q, hint, out]); q.oninput = draw; draw(); q.focus();
+  q.oninput = draw; draw();
 }
 export let current = null;
 

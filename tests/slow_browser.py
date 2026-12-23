@@ -144,3 +144,91 @@ def timing(g, url):
     pending[1].abort()
     expect(g.get_by_text("Papillon isn’t answering", exact=False)).to_be_visible()
     expect(g.locator(".dirty")).to_have_text("Unsaved changes")
+
+
+def slow_designer(home, url, tag, seed=18124):
+    """Exercise the real editor with jitter and force two unlucky reply orders."""
+    uid, name = home.evaluate("""async tag => {
+      const {api} = await import('/suite/static/core.js');
+      const make = name => api('POST', 'studio/objects',
+        {kind:'interface', name, expression:'a!textField(label:"First")'});
+      const name = 'Reuse' + tag;
+      await make(name);
+      return [(await make('Slow' + tag)).uuid, name];
+    }""", tag)
+    g = home.context.new_page()
+    errors = []
+    g.on("pageerror", lambda e: errors.append(str(e)))
+    cdp = g.context.new_cdp_session(g)
+    cdp.send("Emulation.setCPUThrottlingRate", {"rate": 6})
+    g.add_init_script("""{
+      const send = window.fetch;
+      let seed = %d;
+      window.fetch = async (...args) => {
+        const reply = await send(...args);
+        seed = (1664525 * seed + 1013904223) >>> 0;
+        await new Promise(resolve => setTimeout(resolve, seed %% 120));
+        if (reply.headers.has("X-Cancelled")) document.body.dataset.cancelledReply = "yes";
+        return reply;
+      };
+    }""" % seed)
+    try:
+        g.goto(url + "/suite/design/object/" + uid)
+        g.locator(".canvas .field").click()
+        # A preview can finish while the next property is still being typed.
+        held = []
+        g.route("**/api/screen", lambda r: held.append(r), times=1)
+        g.locator("#p-label").fill("Second")
+        instructions = g.locator("#p-instructions")
+        with g.expect_request("**/api/screen"):
+            instructions.fill("In progress")
+        held.pop().continue_()
+        expect(g.locator(".canvas .field .lbl")).to_have_text("Second")
+        expect(instructions).to_be_focused()
+        expect(instructions).to_have_value("In progress")
+        instructions.press("Tab")
+        expect(g.locator(".canvas .help")).to_have_text("In progress")
+
+        # Search before the library arrives. Only the current query may win.
+        g.route("**/studio/names", lambda r: held.append(r))
+        with g.expect_request("**/studio/names"):
+            g.get_by_role("button", name="Design Library").click()
+        search = g.get_by_label("Search components")
+        search.fill(name)
+        assert len(held) == 1, len(held)
+        held.pop().continue_()
+        expect(g.locator(".tiles2.names button")).to_have_text([name])
+        expect(search).to_be_focused()
+
+        # The toolbar and keyboard must share one dialog even before the reply.
+        g.route("**/studio/objects", lambda r: held.append(r))
+        with g.expect_request("**/studio/objects"):
+            g.get_by_role("button", name="Go to an object (Ctrl+K)").click()
+        g.keyboard.press("Control+k")
+        g.keyboard.type(name)
+        assert len(held) == 1, len(held)
+        held.pop().continue_()
+        dialog = g.locator("dialog[open]")
+        expect(dialog.locator(".switch button")).to_have_count(1)
+        expect(dialog.get_by_label("Find an object")).to_have_value(name)
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        expect(dialog).to_have_count(0)
+
+        # Cancel during loading, reopen, and resolve the cancelled request last.
+        opener = g.get_by_role("button", name="Go to an object (Ctrl+K)")
+        with g.expect_request("**/studio/objects"):
+            opener.click()
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        with g.expect_request("**/studio/objects"):
+            opener.click()
+        g.keyboard.type(name)
+        held.pop().continue_()
+        expect(dialog.locator(".switch button")).to_have_count(1)
+        with g.expect_response("**/studio/objects"):
+            held.pop().fulfill(json=[], headers={"X-Cancelled": "1"})
+        expect(g.locator("body")).to_have_attribute("data-cancelled-reply", "yes")
+        expect(dialog).to_have_count(1)
+        expect(dialog.get_by_label("Find an object")).to_be_focused()
+        assert not errors, errors
+    finally:
+        g.close()

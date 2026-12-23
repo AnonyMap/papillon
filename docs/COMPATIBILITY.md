@@ -144,6 +144,12 @@ A related process may also generate or move a document into an existing runtime 
 
 ### Imported forms and processes
 
+**Slow connections.** Ctrl+K opens the object search immediately. You can type while the objects load or close the dialog and start again. The Design Library uses the current search text when its list arrives.
+
+**Design mode.** Editing a property keeps comments around its value. Moving or deleting a component in a list leaves comments between components in place. Comments inside a deleted component go with it. The Chromium check compares the complete expression after undo and save, including calls with named and positional rule inputs. It also compares the saved process model after moving a step and undoing the move.
+
+**Large editors.** When a record type has more than 50 list columns or more than 50 fields eligible for field security, the corresponding table offers a filter and shows 50 rows at a time. Moving a column changes its position in the full list, including across page boundaries. A field security change updates just that field. In a site, editing the display name keeps the preview navigation in place. Moving a page within a group reuses the existing page cards. The limit of ten entries per group still applies when saving.
+
 **Record pages and grids.** An unavailable record opened inside a site keeps the site menu and a link back to the page. Grid refresh stays with the search field on narrow screens. When you enter a database table name in New Record Type, the form previews changes to lowercase and underscores before saving. Existing tables chosen from the list keep their exact names.
 
 **Steps so far.** Monitor > View Details and the admin process page show the initiator or a model or system administrator each step’s times, elapsed time, runner, errors, round and multiple copies. Task completion uses the submitter. Reassignments and returns use retained audit entries. Open durations are as of viewing. Times include waits. Step batches are saved with each advance and removed with the process. Older servers keep writing the same recent log (up to 500 entries). Open it for earlier steps with no detailed history. Archived summaries still use that log.

@@ -504,13 +504,26 @@ export async function designer(st, body) {
   const openTest = () => testBox(st, tests, () => { preview(); });
 
   // Frame
-  const search2 = input('', { type: 'search', class: 'slim', placeholder: 'Search components', 'aria-label': 'Search components', oninput: () => drawPal() }), pal = h('div', {}); let tab = 'Components', rules = null;
+  const search2 = input('', { type: 'search', class: 'slim', placeholder: 'Search components', 'aria-label': 'Search components', oninput: () => drawPal() }), pal = h('div', {}); let tab = 'Components', rules = null, loading = false;
   const tile = (name, i, d, payload, f) => h('button', { type: 'button', draggable: !ro && 'true', disabled: ro, title: d || null, onclick: f, ondragstart: e => { drag = payload; e.dataTransfer.setData('text/plain', name); e.dataTransfer.effectAllowed = 'copy'; }, ondragend: () => { drag = null; clear(); } }, icon(i), h('span', {}, name));
   async function drawPal() {
     const t = search2.value.toLowerCase(), hit = n => n.toLowerCase().includes(t); search2.hidden = tab === 'Structure'; tree.hidden = tab !== 'Structure'; pal.hidden = tab === 'Structure'; if (tab === 'Structure') return drawTree();
     if (tab === 'Components') return fill(pal, Object.entries(PALETTE).map(([g, l]) => { const m = l.filter(x => hit(title(x[0])) || hit(g)); return m.length > 0 && h('details', { class: 'group', open: true }, h('summary', {}, g), h('div', { class: 'tiles2' }, m.map(([n, i, code]) => tile(title(n), i, null, code === 'grid' ? { grid: true } : { code }, () => code === 'grid' ? newGrid().catch(e => toast(e.message, true)) : add(code))))); }), t && !Object.entries(PALETTE).some(([g, l]) => hit(g) || l.some(x => hit(title(x[0])))) && h('p', { class: 'muted' }, 'Nothing matches.'));
     if (tab === 'Patterns') { const l = PATTERNS.filter(x => hit(x[0])); return fill(pal, h('div', { class: 'tiles2 tall' }, l.map(([n, i, d, code]) => tile(n, i, d, { code }, () => add(code)))), !l.length && h('p', { class: 'muted' }, 'Nothing matches.')); }
-    rules ??= (await api('GET', 'studio/names')).filter(x => x.kind === 'interface' && x.uuid !== o.uuid); if (tab !== 'Design Library') return; const l = rules.filter(x => hit(x.name)).slice(0, 100);
+    if (!rules) {
+      fill(pal, h('p', { class: 'muted', role: 'status' }, 'Loading interfaces…'));
+      if (loading) return;
+      loading = true;
+      try { rules = (await api('GET', 'studio/names')).filter(x => x.kind === 'interface' && x.uuid !== o.uuid); }
+      catch (e) {
+        if (tab === 'Design Library') fill(pal, h('p', { role: 'alert' }, e.message), btn('Try again', drawPal));
+        return;
+      } finally { loading = false; }
+      // Read the current search and tab again after the request.
+      if (tab === 'Design Library') return drawPal();
+      return;
+    }
+    const l = rules.filter(x => hit(x.name)).slice(0, 100);
     fill(pal, h('p', { class: 'muted' }, 'Interfaces you can reuse in this one.'), h('div', { class: 'tiles2 names' }, l.map(x => tile(x.name, 'form', x.description, { rule: x }, () => addRule(x).catch(e => toast(e.message, true))))), !l.length && h('p', { class: 'muted' }, rules.length ? 'Nothing matches.' : 'Other interfaces appear here.'));
   }
   const tabs = h('div', { class: 'cfg-tabs', role: 'group', 'aria-label': 'Palette' }), setTab = x => { tab = x; fill(tabs, ['Components', 'Patterns', 'Design Library'].map(y => h('button', { type: 'button', 'aria-pressed': String(y === tab), onclick: () => setTab(y) }, y))); treeBtn.setAttribute('aria-pressed', String(tab === 'Structure')); drawPal().catch(() => {}); };
