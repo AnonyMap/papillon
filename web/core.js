@@ -138,6 +138,17 @@ export function dialog(title, body, buttons = [], cls = '') {
   document.body.append(d); d.showModal();
   return { close, el: d };
 }
+export async function quickTasks(process) {
+  const tasks = await api('GET', 'quick-tasks' + (process ? '?process=' + process : ''));
+  if (!tasks.length) return null;
+  return h('section', { class: 'block' }, h('h3', {}, 'Quick tasks'), tasks.map(t =>
+    btn(process ? t.name : `Process ${t.process} · ${t.name}`, async ev => {
+      const box = ev.currentTarget.closest('dialog');
+      const r = await api('POST', `processes/${t.process}/quick/${t.node}`, {});
+      box?.close();
+      go('/suite/tasks/' + r.task);
+    }, 'small')));
+}
 export function upgradeButton(p, reload) {
   if (!['active', 'paused'].includes(p.status) || !(p.latest > p.version)) return null;
   return btn('Upgrade', async () => {

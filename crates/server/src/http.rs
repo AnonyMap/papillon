@@ -264,6 +264,8 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             app.log.audit(&u.username, &r.ip, "password-change", &u.username);
             ok()
         }
+        ("GET", ["quick-tasks"]) => tx(app, &u, |h| Ok(Resp::json(json!(crate::proc::quick_tasks(h, r.q("process").map(|v| v.parse()).transpose()?)?)))),
+        ("POST", ["processes", id, "quick", node]) => tx(app, &u, |h| Ok(Resp::json(json!({ "task": crate::proc::start_quick(h, id.parse()?, node.parse()?)? })))),
         ("GET", ["processes", id, "repair"]) => tx(app, &u, |h| Ok(Resp::json(crate::proc::repair_view(h,id.parse()?)?))),
         ("POST", ["processes", id, "repair"]) => tx(app, &u, |h| {
             crate::proc::repair(h, id.parse()?, &r.json()?)?;

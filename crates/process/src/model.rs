@@ -38,6 +38,9 @@ pub struct Rule { pub expr: String, pub to: i64 }
 pub struct Assignee { pub kind: String, pub value: String }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct Repeat { pub amounts: Vec<(String, String)>, pub end: String, pub value: String }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Timer { pub amounts: Vec<(String, String)>, pub to: Option<i64>, pub absolute: String }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -56,7 +59,12 @@ pub struct Deadline { pub amount: String, pub unit: String, pub absolute: String
 /// Appian keeps these in `<escalations>`; no export with one was available, so the format is Papillon's own.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct Escalation { pub amounts: Vec<(String, String)>, pub reassign: Vec<Assignee>, pub email: Vec<Assignee>, pub message: String,
+pub struct SendMessage { pub process_model: String, pub correlation: String, pub body: String }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Escalation {
+    #[serde(skip_serializing_if = "Option::is_none")] pub send: Option<SendMessage>,
+    pub amounts: Vec<(String, String)>, pub reassign: Vec<Assignee>, pub email: Vec<Assignee>, pub message: String,
     /// `raise` or `lower` by one level, or `high`, `normal` or `low`
     pub priority: String }
 
@@ -96,6 +104,7 @@ pub struct Node {
     pub message_start: bool,
     pub message_filter: String,
     pub run_as_designer: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")] pub quick_task: bool,
     /// Which lane the step is in, and whether its own assignees win over the lane's
     pub lane: Option<i64>, pub own_assignees: bool, pub deadline: Option<Deadline>, pub escalations: Vec<Escalation>,
     /// Appian's code for a task's priority. Nothing means normal
@@ -107,7 +116,8 @@ pub struct Node {
     pub refresh: bool,
     /// Whoever finishes this task and goes straight on to the next one can come back to it from there
     pub allows_back: bool,
-    /// An imported step that starts again on a schedule. Papillon starts it once.
+    #[serde(skip_serializing_if = "Option::is_none")] pub repeat: Option<Repeat>,
+    /// Unsupported foreign schedules still warn on import.
     #[serde(skip)] pub recurring: bool,
 }
 pub const NORMAL: i64 = 1;
@@ -198,9 +208,11 @@ fn assignees_of(x: Option<X>) -> Vec<Assignee> {
         match expr { Some(e) => Assignee { kind: "expression".into(), value: e }, None => Assignee { kind: if a.txt("type") == "5" { "group" } else { "user" }.into(), value: v.map(|v| v.txt("string")).unwrap_or_default() } }
     }).collect()
 }
+fn read_interval(i: Option<X>) -> Vec<(String, String)> {
+    i.into_iter().flat_map(|x| x.children()).filter(|c| c.is_element()).map(|c| (c.tag_name().name().trim_end_matches("Expr").to_string(), c.all_text())).collect()
+}
 fn timer(t: X, to: Option<i64>) -> Timer {
-    let mut amounts = vec![];
-    if let Some(i) = t.path(&["schedule", "interval"]) { for c in i.children().filter(|c| c.is_element()) { amounts.push((c.tag_name().name().trim_end_matches("Expr").to_string(), c.all_text())) } }
+    let amounts = read_interval(t.path(&["schedule", "interval"]));
     Timer { amounts, to, absolute: t.child("schedule").map(|s| [s.txt("dateTimeExpr"), s.txt("startDateExpr"), s.txt("dateExpr")].into_iter().find(|x| !x.is_empty()).unwrap_or_default()).unwrap_or_default() }
 }
 
@@ -223,6 +235,7 @@ fn node(n: X) -> Node {
     let int = |s: String| s.trim().parse::<f64>().unwrap_or(0.0) as i64;
     let mut o = Node { id: int(n.txt("guiId")), uuid: n.attr("uuid").unwrap_or_default(), name: localized(n.child("display")), x: int(n.txt("x")), y: int(n.txt("y")), ..Default::default() };
     o.to = n.child("connections").map(|c| c.kids("connection")).unwrap_or_default().iter().map(|c| Conn { to: int(c.txt("to")), label: c.txt("flowLabel"), chained: c.txt("chained") == "true" }).collect();
+    if let Some(a) = ac { o.kind = a.txt("local-id"); }
     o.message_start = n.txt("papillonMessageStart") == "true";
     o.message_filter = n.txt("papillonMessageFilter");
     o.terminate = n.path(&["event-producers", "terminate-producer"]).is_some();
@@ -240,6 +253,14 @@ fn node(n: X) -> Node {
         }
         o.recurring = !o_start(ac) && p.kids("timer-trigger").iter().any(|t| t.child("schedule").and_then(|s| s.attr("isRecurring")).as_deref() == Some("true"));
         o.timers = p.kids("timer-trigger").iter().filter(|t| !scheduled(**t)).map(|t| timer(*t, None)).collect();
+        if o.recurring && o.delays() && o.timers.len() == 1 {
+            let t = &o.timers[0];
+            if let Some(r) = p.kids("timer-trigger")[0].path(&["schedule", "papillonRepeat"]) {
+                o.repeat = Some(Repeat { amounts: read_interval(r.child("interval")), end: r.txt("end"), value: r.txt("value") });
+            } else if !t.amounts.is_empty() && t.amounts.iter().all(|(u,_)| matches!(u.as_str(), "minutes" | "hours" | "days" | "seconds" | "weeks")) {
+                o.repeat = Some(Repeat { amounts: t.amounts.clone(), ..Default::default() });
+            }
+        }
         o.conditions = p.kids("rule-trigger").iter().flat_map(|t| t.child("rules").map(|r| r.kids("rule")).unwrap_or_default()).map(|r| r.txt("expression")).filter(|s| !s.is_empty()).collect();
     }
     if let Some(x) = n.child("exception-flow") {
@@ -252,6 +273,7 @@ fn node(n: X) -> Node {
         count: n.path(&["multiple-instance", "spawning"]).map(|x| x.txt("complexnode-merge-expression")).unwrap_or_default() }).filter(|m| !m.expr.trim().is_empty()); }
     o.assignees = assignees_of(n.child("assignments"));
     o.join = match n.txt("papillonJoin").as_str() { "all" => Join::All, "first" => Join::First, _ => Join::Each };
+    o.quick_task = o.kind == "internal.17" && n.txt("papillonQuickTask") == "true";
     o.run_as_designer = n.txt("papillonRunAsDesigner") == "true";
     o.disable_reassignment = n.txt("papillonDisableReassignment") == "true";
     o.handoff = Some(n.txt("papillonHandoff")).filter(|h| o.disable_reassignment && matches!(h.as_str(), "pool" | "none")).unwrap_or_default();
@@ -267,10 +289,10 @@ fn node(n: X) -> Node {
     }
     o.escalations = n.child("escalations").map(|e| e.kids("escalation")).unwrap_or_default().iter().map(|e| Escalation {
         amounts: e.child("interval").map(|i| i.children().filter(|c| c.is_element()).map(|c| (c.tag_name().name().trim_end_matches("Expr").to_string(), c.all_text())).collect()).unwrap_or_default(),
+        send: e.child("papillonSendMessage").map(|m| SendMessage { process_model: m.txt("processModel"), correlation: m.txt("correlation"), body: m.txt("body") }),
         reassign: assignees_of(e.child("reassign")), email: assignees_of(e.child("email")), message: e.txt("message"), priority: e.txt("priority"),
     }).collect();
     let Some(ac) = ac else { return o };
-    o.kind = ac.txt("local-id");
     o.params = params(ac, "acps", false);
     o.params.extend(params(ac, "custom-params", true));
     o.outputs = ac.child("output-exprs").map(|x| x.kids("el")).unwrap_or_default().iter().filter_map(|e| split_output(&e.all_text())).collect();
@@ -427,10 +449,11 @@ fn form_xml(f: &Form) -> String {
     let info = f.interface.as_ref().map(|u| format!("<interfaceInformation><name/><uuid>{}</uuid><ruleInputs>{}</ruleInputs></interfaceInformation>", esc(u), f.inputs.iter().map(|(n, v)| format!("<ruleInput><name>{}</name><value>{}</value></ruleInput>", esc(n), esc(v))).collect::<String>())).unwrap_or_default();
     format!("<pair><locale country=\"US\" lang=\"en\" variant=\"\"/><form-config><form><type>3</type><enabled>true</enabled><dynamic-form><form-elements/></dynamic-form><uiExpressionForm><expression>{}</expression></uiExpressionForm>{info}<hiddenSections>16</hiddenSections></form></form-config></pair>", esc(&f.expression))
 }
-fn schedule(t: &Timer) -> String {
+fn schedule(t: &Timer, repeat: Option<&Repeat>) -> String {
     let date = if t.absolute.trim().is_empty() { String::new() } else { format!("<dateTimeExpr>{}</dateTimeExpr>", esc(&t.absolute)) };
-    format!(r#"<schedule absoluteDelay="{}" isAbsoluteOrRelative="{}" isRecurring="false">{date}<interval>{}</interval></schedule>"#,
-        !date.is_empty(), date.is_empty(), interval(&t.amounts))
+    let extra = repeat.map(|r| format!("<papillonRepeat><interval>{}</interval><end>{}</end><value>{}</value></papillonRepeat>", interval(&r.amounts), esc(&r.end), esc(&r.value))).unwrap_or_default();
+    format!(r#"<schedule absoluteDelay="{}" isAbsoluteOrRelative="{}" isRecurring="{}">{date}<interval>{}</interval>{extra}</schedule>"#,
+        !date.is_empty(), date.is_empty(), repeat.is_some(), interval(&t.amounts))
 }
 fn timers(n: &Node) -> String {
     let start = n.schedule.as_ref().map(|s| {
@@ -438,13 +461,13 @@ fn timers(n: &Node) -> String {
         format!(r#"<timer-trigger index="{}"><persistentId>{}</persistentId><name>Start</name><desc/><rules/><schedule absoluteDelay="true" isAbsoluteOrRelative="false" isRecurring="{}"><dateTimeExpr>{}</dateTimeExpr><timeZone>{}</timeZone><businessCalendar>{}</businessCalendar><papillonRecurrence><unit>{}</unit><every>{}</every><day>{}</day>{days}</papillonRecurrence></schedule></timer-trigger>"#,
             n.timers.len(), papillon_package::new::id(), s.repeat != "once", esc(&s.at), esc(&s.zone), esc(&s.calendar), esc(&s.repeat), s.every, s.day)
     }).unwrap_or_default();
-    start + &n.timers.iter().enumerate().map(|(i, t)| format!("<timer-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Timer_{}</name><desc/><rules/>{}</timer-trigger>", papillon_package::new::id(), i + 1, schedule(t))).collect::<String>()
+    start + &n.timers.iter().enumerate().map(|(i, t)| format!("<timer-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Timer_{}</name><desc/><rules/>{}</timer-trigger>", papillon_package::new::id(), i + 1, schedule(t, n.repeat.as_ref()))).collect::<String>()
         + &n.conditions.iter().enumerate().map(|(i, c)| format!("<rule-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Rule_{}</name><desc/><rules><rule><type>1</type><leftOperand/><operator/><rightOperand/><expression>{}</expression></rule></rules></rule-trigger>", papillon_package::new::id(), i + 1, esc(c))).collect::<String>()
 }
 fn interval(amounts: &[(String, String)]) -> String { amounts.iter().map(|(u, v)| if v.trim().parse::<i64>().is_ok() { format!("<{u}>{}</{u}>", v.trim()) } else { format!("<{u}Expr>{}</{u}Expr>", esc(v)) }).collect() }
 /// Timers that interrupt a step and send the process down another path, in Appian's form
 fn exception_xml(n: &Node) -> String {
-    n.exceptions.iter().enumerate().map(|(i, t)| format!("<timer-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Exception_{}</name><desc/><rules/>{}</timer-trigger>", papillon_package::new::id(), i + 1, schedule(t))).collect::<String>()
+    n.exceptions.iter().enumerate().map(|(i, t)| format!("<timer-trigger index=\"{i}\"><persistentId>{}</persistentId><name>Exception_{}</name><desc/><rules/>{}</timer-trigger>", papillon_package::new::id(), i + 1, schedule(t, None))).collect::<String>()
         + &n.exceptions.iter().enumerate().filter_map(|(i, t)| t.to.map(|to| format!("<connection><guiId>{}</guiId><to>{to}</to><toObjectType>ap.gui.Node</toObjectType><fromAnchor/><toAnchor/><showArrowhead>true</showArrowhead><flowLabel/><associations/><chained>false</chained><overridesAssignment>true</overridesAssignment><synchronizeData>false</synchronizeData></connection>", n.id * 100 + 50 + i as i64))).collect::<String>()
 }
 fn deadline_xml(d: &Option<Deadline>) -> String {
@@ -455,7 +478,8 @@ fn deadline_xml(d: &Option<Deadline>) -> String {
     }
 }
 fn escalations_xml(n: &Node) -> String {
-    n.escalations.iter().map(|e| format!("<escalation><interval>{}</interval><reassign>{}</reassign><email>{}</email><message>{}</message>{}</escalation>", interval(&e.amounts), assignees_xml(&e.reassign), assignees_xml(&e.email), esc(&e.message),
+    n.escalations.iter().map(|e| format!("<escalation><interval>{}</interval><reassign>{}</reassign><email>{}</email><message>{}</message>{}{}</escalation>", interval(&e.amounts), assignees_xml(&e.reassign), assignees_xml(&e.email), esc(&e.message),
+        e.send.as_ref().map(|m| format!("<papillonSendMessage><processModel>{}</processModel><correlation>{}</correlation><body>{}</body></papillonSendMessage>", esc(&m.process_model), esc(&m.correlation), esc(&m.body))).unwrap_or_default(),
         if e.priority.is_empty() { String::new() } else { format!("<priority>{}</priority>", esc(&e.priority)) })).collect()
 }
 fn lanes_xml(m: &Model) -> String {
@@ -474,6 +498,7 @@ fn new_node(n: &Node) -> String {
     let join = if n.join == Join::Each { String::new() } else { format!("<papillonJoin>{}</papillonJoin>", n.join.xml()) };
     let start = if n.message_start { "<papillonMessageStart>true</papillonMessageStart>" } else { "" };
     let filter = if n.message_filter.is_empty() { String::new() } else { format!("<papillonMessageFilter>{}</papillonMessageFilter>", esc(&n.message_filter)) };
+    let quick = if n.quick_task { "<papillonQuickTask>true</papillonQuickTask>" } else { "" };
     let actor = if n.run_as_designer { "<papillonRunAsDesigner>true</papillonRunAsDesigner>" } else { "" };
     let handoff = if !n.disable_reassignment { String::new() } else {
         let kind = if n.handoff.is_empty() { String::new() } else { format!("<papillonHandoff>{}</papillonHandoff>", esc(&n.handoff)) };
@@ -483,7 +508,7 @@ fn new_node(n: &Node) -> String {
     let (refresh, back) = (n.refresh, n.allows_back);
     let (keep, replace) = (n.reentry == "keep", n.reentry == "replace");
     let nm = loc(&n.name);
-    format!("<node uuid=\"{}\">\n          <guiId>{}</guiId><owner/><icon id=\"{ic}\"/><picon id=\"{ic}\"/><fname>{nm}</fname><x>{}</x><y>{}</y><display>{nm}</display><desc>{}</desc><notify>{notify}</notify>{join}{handoff}{priority}{actor}{start}{filter}<confirmation-url/><lane>{lane}</lane><overrideLaneAssignment>{own}</overrideLaneAssignment>{}\n          <ac><local-id>{}</local-id><name>{}</name><acps>{a}</acps><custom-params>{c}</custom-params><output-exprs>{}</output-exprs><requires-user-interaction>{}</requires-user-interaction><run-as><performer id=\"0\"/></run-as><form-map>{}</form-map><helper-class/></ac>\n          <multiple-instance>{multi}</multiple-instance><escalations>{escal}</escalations><connections>{}</connections><associations/><target-completion>5.0</target-completion><target-lag>1.0</target-lag><attachments/><notes/><lingering>false</lingering><on-create-ignore-if-active>{keep}</on-create-ignore-if-active><on-create-delete-previous-active>{replace}</on-create-delete-previous-active><on-complete-delete-previous-completed>false</on-complete-delete-previous-completed><pre-triggers>{}</pre-triggers><post-triggers/><event-producers>{}</event-producers><exception-flow>{excf}</exception-flow><label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label><deadline>{dl}</deadline><allowsBack>{back}</allowsBack><refreshDefaultValues>{refresh}</refreshDefaultValues><on-complete-keep-form-data>false</on-complete-keep-form-data><skipNotification>false</skipNotification>\n        </node>",
+    format!("<node uuid=\"{}\">\n          <guiId>{}</guiId><owner/><icon id=\"{ic}\"/><picon id=\"{ic}\"/><fname>{nm}</fname><x>{}</x><y>{}</y><display>{nm}</display><desc>{}</desc><notify>{notify}</notify>{join}{handoff}{priority}{actor}{quick}{start}{filter}<confirmation-url/><lane>{lane}</lane><overrideLaneAssignment>{own}</overrideLaneAssignment>{}\n          <ac><local-id>{}</local-id><name>{}</name><acps>{a}</acps><custom-params>{c}</custom-params><output-exprs>{}</output-exprs><requires-user-interaction>{}</requires-user-interaction><run-as><performer id=\"0\"/></run-as><form-map>{}</form-map><helper-class/></ac>\n          <multiple-instance>{multi}</multiple-instance><escalations>{escal}</escalations><connections>{}</connections><associations/><target-completion>5.0</target-completion><target-lag>1.0</target-lag><attachments/><notes/><lingering>false</lingering><on-create-ignore-if-active>{keep}</on-create-ignore-if-active><on-create-delete-previous-active>{replace}</on-create-delete-previous-active><on-complete-delete-previous-completed>false</on-complete-delete-previous-completed><pre-triggers>{}</pre-triggers><post-triggers/><event-producers>{}</event-producers><exception-flow>{excf}</exception-flow><label><fontColor>#000000</fontColor><fontFamily>Arial, Helvetica, Sans-Serif</fontFamily><fontSize>12</fontSize><bold>false</bold><italics>false</italics><underline>false</underline></label><deadline>{dl}</deadline><allowsBack>{back}</allowsBack><refreshDefaultValues>{refresh}</refreshDefaultValues><on-complete-keep-form-data>false</on-complete-keep-form-data><skipNotification>false</skipNotification>\n        </node>",
         if n.uuid.is_empty() { papillon_package::new::id() } else { n.uuid.clone() }, n.id, n.x, n.y, loc(""), if n.kind == "internal.17" { format!("<assignments>{}</assignments>", assignments(n)) } else { String::new() }, esc(&n.kind), esc(kind_label(&n.kind)), outputs(n), n.kind != "internal.16", n.form.as_ref().map(form_xml).unwrap_or_default(), conns(n), timers(n), if n.terminate { "<terminate-producer index=\"0\"/>" } else { "" }, ic = icon(&n.kind), notify = n.notify, escal = escalations_xml(n), excf = exception_xml(n), dl = deadline_xml(&n.deadline), lane = n.lane.map(|l| l.to_string()).unwrap_or_default(), own = n.own_assignees)
 }
 fn multi_xml(m: &Multi) -> String { format!("<spawning><instances id=\"{}\"><next-spawn-new>false</next-spawn-new><expression>{}</expression></instances><execute-in-parallel>{}</execute-in-parallel><allow-mni-batching>false</allow-mni-batching><parallel-merge-type>{}</parallel-merge-type><complexnode-merge-expression>{}</complexnode-merge-expression></spawning>", m.kind, esc(&m.expr), !m.sequential, match m.after.as_str() { "each" => 0, "first" => 1, "count" => 3, _ => 2 }, if m.after == "count" { esc(&m.count) } else { String::new() }) }
@@ -510,6 +535,20 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
         else if let Some(x) = pm.child("meta") { e.insert(x.range().end, format!("<papillonAlerts>{body}</papillonAlerts>")) }
     }
     for n in &m.nodes {
+        if n.quick_task && (n.kind != "internal.17" || n.multi.is_some() || !n.timers.is_empty()) {
+            bail!("Use quick tasks on user input steps without scheduled starts or multiple instances")
+        }
+        if n.escalations.iter().filter_map(|e| e.send.as_ref()).any(|m| clean(&m.process_model).is_empty() || clean(&m.correlation).is_empty()) {
+            bail!("Enter a receiving process model and correlation")
+        }
+        if let Some(r) = &n.repeat {
+            if r.amounts.iter().any(|(u, a)| !matches!(u.as_str(), "seconds" | "minutes" | "hours" | "days" | "weeks") || clean(a).is_empty()) {
+                bail!("Enter a repeat interval in seconds, minutes, hours, days or weeks")
+            }
+            if !n.delays() || n.timers.len() != 1 || r.amounts.is_empty() || !matches!(r.end.as_str(), "" | "count" | "date" | "condition") || (!r.end.is_empty() && r.value.trim().is_empty()) {
+                bail!("Choose one start timer, a repeat interval and when to stop")
+            }
+        }
         if let Some(s) = &n.schedule {
             if n.kind != "core.0" || n.message_start { bail!("Choose a start node without a message trigger") }
             s.next(None, None)?;
@@ -558,7 +597,7 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
         // An imported step can lack the element for a setting nobody used yet
         let put = |e: &mut Edits, tag: &str, body: String| if let Some(c) = x.child(tag) { e.content(c, body) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<{tag}>{body}</{tag}>")) };
         if !same(&n.assignees, &o.assignees) { match x.child("assignments") { Some(c) => e.content(c, assignments(n)), None => if let Some(a) = x.child("ac") { e.insert(a.range().start, format!("<assignments>{}</assignments>", assignments(n))) } } }
-        if n.schedule != o.schedule || !same(&n.timers, &o.timers) || !same(&n.conditions, &o.conditions) { if let Some(c) = x.child("pre-triggers") { e.content(c, timers(n)) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<pre-triggers>{}</pre-triggers>", timers(n))) } }
+        if !same(&n.repeat, &o.repeat) || n.schedule != o.schedule || !same(&n.timers, &o.timers) || !same(&n.conditions, &o.conditions) { if let Some(c) = x.child("pre-triggers") { e.content(c, timers(n)) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<pre-triggers>{}</pre-triggers>", timers(n))) } }
         if !same(&n.exceptions, &o.exceptions) { put(&mut e, "exception-flow", exception_xml(n)) }
         if !same(&n.escalations, &o.escalations) { put(&mut e, "escalations", escalations_xml(n)) }
         if n.deadline != o.deadline { put(&mut e, "deadline", deadline_xml(&n.deadline)) }
@@ -574,6 +613,7 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
             if let Some(c) = x.child("papillonMessageFilter") { e.text(c, &n.message_filter) }
             else if let Some(c) = x.child("ac") { e.insert(c.range().start, format!("<papillonMessageFilter>{}</papillonMessageFilter>", esc(&n.message_filter))) }
         }
+        if n.quick_task != o.quick_task { put(&mut e, "papillonQuickTask", n.quick_task.to_string()) }
         if n.run_as_designer != o.run_as_designer {
             if let Some(c) = x.child("papillonRunAsDesigner") { e.text(c, &n.run_as_designer.to_string()) }
             else if let Some(c) = x.child("ac") { e.insert(c.range().start, "<papillonRunAsDesigner>true</papillonRunAsDesigner>".into()) }

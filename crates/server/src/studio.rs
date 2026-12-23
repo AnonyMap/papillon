@@ -44,7 +44,16 @@ fn convert_model(m: &mut Model, f: &dyn Fn(&str, &str) -> Result<String>) -> Res
             go(&mut timer.absolute, &w)?;
             for (_, amount) in &mut timer.amounts { go(amount, &w)? }
         }
+        if let Some(r) = &mut n.repeat {
+            go(&mut r.value, &w)?;
+            for (_, amount) in &mut r.amounts { go(amount, &w)? }
+        }
         for escalation in &mut n.escalations {
+            if let Some(m) = &mut escalation.send {
+                go(&mut m.process_model, &w)?;
+                go(&mut m.correlation, &w)?;
+                go(&mut m.body, &w)?;
+            }
             for (_, amount) in &mut escalation.amounts { go(amount, &w)? }
             for a in escalation.reassign.iter_mut().chain(&mut escalation.email) {
                 if a.kind == "expression" { go(&mut a.value, &w)? }
