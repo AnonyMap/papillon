@@ -14,6 +14,7 @@ from clumsy import clumsy
 from workbench_walk import workbench_walk
 from record_walk import record_walk
 from slow_browser import slow_browser
+from late_browser import late_browser
 from large_screens import large_screens
 from editor_browser import designer_edits, expression_edits
 from print_browser import print_pages
@@ -482,6 +483,8 @@ with sync_playwright() as p:
     slow_browser(slow, URL)
     slow.close()
     done("lost replies, duplicate paging, pending uploads and model drafts")
+    late = person("admin"); late_browser(late, URL); late.context.close()
+    done("answers that arrive after leaving open nothing, move no one and keep the warning about unsaved work")
     choices = adm.evaluate("""async () => {
       const {render} = await import('/suite/static/render.js');
       const saves = [];

@@ -1,5 +1,5 @@
 // Application drafts live in this tab. Only Build it sends a plan to Designer for creation.
-import { h, fill, dialog, field, input, select, btn, session, api, go, confirmBox } from './core.js';
+import { h, fill, dialog, field, input, select, btn, session, api, go, confirmBox, onPage } from './core.js';
 import { encodeDocument, forgetNames } from './expr.js';
 import { comparePlans } from './plan-diff.js';
 import { term } from './terms.js';
@@ -11,7 +11,7 @@ const blankRecord = () => ({ name: '', fields: [{ name: 'title', type: 'Text' }]
 const blankProcess = record => ({ name: '', record, steps: [{ type: 'start', name: 'Start' }, { type: 'write', name: 'Save' }] });
 
 export async function describe(name, prefix, description, app) {
-  const path = 'studio/plans' + (app ? '/' + encodeURIComponent(app) : '');
+  const here = onPage(), path = 'studio/plans' + (app ? '/' + encodeURIComponent(app) : '');
   const existing = app && await api('GET', path);
   if (existing) ({ name, prefix } = existing);
   const references = existing ? existing.records.filter(r => r.fields.some(f => f.name === 'id' && f.type === 'Integer key')).map(r => r.name) : [];
@@ -27,6 +27,7 @@ export async function describe(name, prefix, description, app) {
   }
   const key = 'pp-plan-' + session.user.username + (app ? '/' + app : '');
   const ai = await api('GET', 'studio/ai').catch(() => ({}));
+  here();
   const enabled = ai.enabled && !ai.valid;
   let draft;
   try { draft = JSON.parse(sessionStorage.getItem(key)); } catch { /* storage disabled */ }
@@ -181,7 +182,7 @@ export async function describe(name, prefix, description, app) {
           const result = await api('POST', path + '/build', p);
           box.close();
           try { sessionStorage.removeItem(key); sessionStorage.removeItem('pp-apps'); } catch { /* storage disabled */ }
-          forgetNames(); go('/suite/design/app/' + result.uuid);
+          forgetNames(); here(); go('/suite/design/app/' + result.uuid);
         });
       }, 'primary']]);
     }

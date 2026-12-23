@@ -67,7 +67,7 @@ async function stillIn(tries = 0) {
 for (const [on, name] of [[document, 'visibilitychange'], [window, 'pageshow']]) on.addEventListener(name, () => { if (!document.hidden && session.user && Date.now() > due) stillIn(); });
 /** Clears what the person was doing, sent or not, and shows the sign-in page. */
 function endSession() {
-  keepTime(); session.user = null; session.csrf = null; guard = null; ended = true;
+  keepTime(); session.user = null; session.csrf = null; guard = null; ended = true; places++;
   // Dialogs, menus and messages sit outside the page and may show its data
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   document.querySelector('.ctx')?._close(); $('#toasts')?.replaceChildren(); $('#app').replaceChildren();
@@ -142,7 +142,7 @@ export function upgradeButton(p, reload) {
   if (!['active', 'paused'].includes(p.status) || !(p.latest > p.version)) return null;
   return btn('Upgrade', async () => {
     if (!await confirmBox('Upgrade process ' + p.id + '?', 'Move from version ' + p.version + ' to ' + p.latest + '. Existing tasks stay assigned. Anyone with a task open will need to reopen it.', 'Upgrade process')) return;
-    await api('POST', 'admin/processes/' + p.id + '/upgrade?version=' + p.latest);
+    await stay(api('POST', 'admin/processes/' + p.id + '/upgrade?version=' + p.latest));
     reload();
   }, 'small');
 }
@@ -484,19 +484,19 @@ export function account(options = {}) {
       const z = zonePicker(u.zone_override);
       dialog('Time zone', field('Time zone', z, 'Currently ' + timeZone()), [['Cancel', () => {}], ['Save', async () => {
         if (!canLeave()) return false;
-        await api('POST', 'zone', { zone: z.value }); guard = null; location.reload();
+        await stay(api('POST', 'zone', { zone: z.value })); guard = null; location.reload();
       }, 'primary']]);
     } }, 'Time zone'),
     options.showSettings !== false && session.oauth && h('button', { type: 'button', onclick: act(async () => {
-      const systems = await api('GET', 'oauth');
+      const systems = await stay(api('GET', 'oauth'));
       const panel = dialog('Connected systems', table(['System', 'Provider', 'Access'], systems.map(x => [x.name, x.provider,
         btn(x.connected ? 'Disconnect' : 'Connect', async () => {
           const path = 'oauth/' + encodeURIComponent(x.id);
           if (x.connected) { await api('DELETE', path); panel.close(); toast('Disconnected'); return; }
-          if (canLeave()) location.assign((await api('POST', path, {})).url);
+          if (canLeave()) location.assign((await stay(api('POST', path, {}))).url);
         })]), 'No systems available to connect.'));
     }) }, 'Connected systems'), h('button', { type: 'button', onclick: act(async () => {
-    const enabled = h('input', { type: 'checkbox', checked: (await api('GET', 'task-email')).enabled });
+    const enabled = h('input', { type: 'checkbox', checked: (await stay(api('GET', 'task-email'))).enabled });
     dialog('Task emails', h('label', { class: 'one' }, enabled, 'Email me when I get a task'), [['Cancel', () => {}], ['Save', async () => {
       await api('POST', 'task-email', { enabled: enabled.checked }); toast('Task email preference saved');
     }, 'primary']]);
@@ -566,14 +566,19 @@ async function signIn() {
 
 /** The parts of this page's address after /suite. The browser sample has a folder in front of it. */
 export const where = () => location.pathname.replace(/^.*?\/suite(?=\/|$)/, '').split('/').filter(Boolean).map(decodeURIComponent);
-let routing = 0, leaving = false;
+let routing = 0, places = 0, leaving = false;
 /** Tells a page being loaded whether the person has already gone to another one. Call it before the first await. */
 export const visit = () => { const mine = routing; return () => { if (mine !== routing) throw new Left('This page was left'); }; };
+/** The same for a dialog or a menu, which stays valid while its page only refreshes. */
+export const onPage = () => { const mine = places; return () => { if (mine !== places) throw new Left('This page was left'); }; };
+/** Waits for an answer, and stops there if the person has gone to another page meanwhile: what follows would open or change something on that one. */
+export async function stay(answer) { const here = onPage(), x = await answer; here(); return x; }
 addEventListener('pagehide', () => { leaving = true; });
 addEventListener('pageshow', () => { leaving = false; });
+addEventListener('unhandledrejection', e => { if (e.reason instanceof Left) e.preventDefault(); });
 export async function route() {
   // A dialog belongs to the page that opened it. It stays when that page only refreshes, for example behind an import's result
-  if (location.href !== shown) document.querySelectorAll('dialog[open]').forEach(d => d.close());
+  if (location.href !== shown) { places++; document.querySelectorAll('dialog[open]').forEach(d => d.close()); }
   guard = null; shown = location.href;
   const mine = ++routing;
   if (!session.user && sessionStorage.getItem('papillonSignedOut')) history.replaceState({}, '', '/suite/signed-out');
@@ -628,8 +633,9 @@ start();
 export function repairButton(p, reload) {
   if (!['active', 'paused'].includes(p.status)) return null;
   return btn('Repair', async () => {
-    const url = 'processes/' + p.id + '/repair', x = await api('GET', url);
+    const here = onPage(), url = 'processes/' + p.id + '/repair', x = await api('GET', url);
     const { typeName } = await import("./studio.js");
+    here();
     const edits = new Map(), choices = h('div'), details = h('div');
     const inputs = x.variables.map(v => {
       const original = JSON.stringify(v.value), box = input(original, { oninput: () => {
@@ -661,7 +667,7 @@ export function repairButton(p, reload) {
         try { return [k, JSON.parse(raw)]; } catch { throw new Error('Enter valid JSON for ' + k); }
       }));
       await api('POST', url, { revision: x.revision, variables, action: action.value, token: selected?.joinNode == null ? selected?.id : null, joinNode: selected?.joinNode, path: action.value === 'skip' && path.value ? +path.value : null });
-      toast('Process updated'); reload();
+      toast('Process updated'); here(); reload();
     }, 'primary']]);
   }, 'small');
 }
