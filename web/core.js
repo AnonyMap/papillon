@@ -761,6 +761,8 @@ export function processSteps(x) {
   const waiting = s => s.finished != null ? s.result : ['assigned', 'accepted'].includes(s.result) && s.people?.length ? 'Waiting for ' + s.people.join(', ')
     : s.child ? `Waiting for the subprocess ${s.child.name} (process ${s.child.id})`
       : s.result === 'timer' ? 'Waiting' + (s.due ? ' until ' + when(s.due) : '') : s.result === 'message' ? 'Waiting for a message' : s.result;
+  // While the process is stopped, the reason of its newest failed step is open
+  const stopped = x.status === 'paused' && (x.steps || []).findLast(s => s.result === 'error');
   const rows = (x.steps || []).map(s => {
     const ms = s.started == null || (s.finished == null && s.result === 'error') ? null : Math.max(0, (s.finished ?? now) - s.started);
     const elapsed = ms == null ? '–' : ms < 1000 ? ms + ' ms' : ms < 60000 ? (ms / 1000).toFixed(2) + ' s' :
@@ -769,7 +771,7 @@ export function processSteps(x) {
     const handoffs = (s.handoffs || []).map(a => h('div', { class: 'muted' }, when(a.at), ' · ', a.by,
       a.action === 'task-return' ? ' returned it' : a.action === 'task-accept' ? ' accepted it' : ' passed it to ' + a.to));
     return [[s.name || 'Step ' + s.node, run && h('div', { class: 'muted' }, run)],
-      [s.detail ? problemDetails(s.detail, s.result === 'error' ? 'Step failed' : s.result, s.result === 'error' && s.finished == null) : waiting(s),
+      [s.detail ? problemDetails(s.detail, s.result === 'error' ? 'Step failed' : s.result, s === stopped) : waiting(s),
         s.due && s.result !== 'timer' && h('div', { class: 'muted' }, 'Due ' + when(s.due))],
       when(s.started), when(s.finished), elapsed, [s.actor || '–', ...handoffs]];
   });

@@ -237,9 +237,11 @@ def slow_designer(home, url, tag, seed=18124):
         g.keyboard.type(name)
         g.keyboard.press("Enter")
         g.unroute("**/studio/objects")
-        held.pop().continue_()
+        with g.expect_popup() as opened:
+            held.pop().continue_()
         expect(dialog).to_have_count(0)
-        expect(g.locator(".ed-head h1")).to_have_text(name)
+        expect(opened.value.locator(".ed-head h1")).to_have_text(name)
+        opened.value.close()
         assert not errors, errors
     finally:
         g.close()
