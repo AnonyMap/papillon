@@ -1153,7 +1153,7 @@ function savedFilters(v, cx, filters, current, search, apply) {
           h('button', { type: 'button', class: 'btn small danger', onclick: () => update(saved.filter(y => y !== x)) }, 'Delete')));
     }));
     listSaved();
-    const panel = dialog('Manage filters', [entries, h('p', {}, 'Save the current search and filters for this account on all devices.'), name, h('label', { class: 'one' }, automatic, 'Set as default'), error],
+    const panel = dialog('Manage filters', [entries, h('p', {}, 'Save the current search and filters for this account on all devices.'), name, h('label', { class: 'one filter-default' }, automatic, 'Set as default'), error],
       [['Close', () => {}], ['Save filters', () => {
         const label = name.value.trim();
         if (!label || saved.some(x => x.name === label)) {

@@ -528,6 +528,8 @@ button[aria-disabled=true] { opacity: .65; cursor: progress; }
 .problem-details summary { cursor: pointer; }
 .problem-details pre { max-height: 32vh; max-width: min(36rem, 70vw); white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; }
 
+.dialog .filter-default { margin-top: 12px; }
+.dialog p:has(+ input) { margin-bottom: 10px; }
 .user-filters > *, .user-filters .row select { max-width: 100%; min-width: 0; }
 @media (max-width: 560px) {
   .user-filters .uf[open] { flex: 1 0 100%; }
