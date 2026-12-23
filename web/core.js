@@ -133,7 +133,11 @@ export function dialog(title, body, buttons = [], cls = '') {
   }
   const close = () => { d.close(); d.remove(); };
   d.append(h('header', {}, h('h2', {}, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: close, type: 'button' }, icon('times'))), h('div', { class: 'dialog-body' }, body),
-    ...(buttons.length ? [h('footer', {}, buttons.map(([label, fn, kind]) => h('button', { type: 'button', class: 'btn ' + (kind || ''), onclick: act(async () => { if (await fn() !== false) close(); }) }, label)))] : []));
+    ...(buttons.length ? [h('footer', {}, buttons.map(([label, fn, kind]) => h('button', { type: 'button', class: 'btn ' + (kind || ''), onclick: act(async () => {
+      // An earlier mistake may be fixed by now
+      d.querySelector('.dialog-messages')?.replaceChildren();
+      if (await fn() !== false) close();
+    }) }, label)))] : []));
   d.addEventListener('close', () => d.remove());
   document.body.append(d); d.showModal();
   return { close, el: d };

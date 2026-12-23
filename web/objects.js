@@ -69,7 +69,7 @@ async function decisionEditor(st, body) {
   const outCell = (l, x, lab) => { let c = l.find(y => y.output === x.id); if (!c) l.push(c = { output: x.id, expression: '' }); return cell(c, 'expression', x.type, lab); };
   async function column(kind, x) {
     const n = input(x?.name || ''), ty = select(x && !D_TYPES.includes(short(x.type)) ? [...D_TYPES, [x.type, short(x.type)]] : D_TYPES, short(x?.type || 'Text'), {}), many = h('input', { type: 'checkbox', checked: !!x?.list }), l = t[kind];
-    dialog(x ? n.value : kind === 'inputs' ? 'New input' : 'New output', [field('Name', n), field('Type', ty), kind === 'outputs' && h('label', { class: 'one' }, many, 'Gives a list')], [...(x && l.length > 1 ? [['Delete', () => { t[kind] = l.filter(y => y !== x); const k = kind === 'inputs' ? 'input' : 'output'; for (const r of t.rules) r[kind] = r[kind].filter(c => c[k] !== x.id); if (kind === 'outputs') t.defaults = t.defaults.filter(c => c.output !== x.id); touch(true); }, 'danger']] : []), ['Cancel', () => {}], ['Done', () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if (l.some(y => y !== x && y.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken'); if (x) { if (tests[x.name]) tests[n.value] = tests[x.name]; Object.assign(x, { name: n.value, type: ty.value === short(x.type) ? x.type : ty.value }); if (kind === 'outputs') x.list = many.checked; } else l.push({ id: nextId[kind]++, name: n.value, type: ty.value, extra: '', ...(kind === 'outputs' && { list: many.checked }) }); touch(true); }, 'primary']]); n.focus();
+    dialog(x ? n.value : kind === 'inputs' ? 'New input' : 'New output', [field('Name', n), field('Type', ty), kind === 'outputs' && h('label', { class: 'one' }, many, 'Gives a list')], [...(x && l.length > 1 ? [['Delete', () => { t[kind] = l.filter(y => y !== x); const k = kind === 'inputs' ? 'input' : 'output'; for (const r of t.rules) r[kind] = r[kind].filter(c => c[k] !== x.id); if (kind === 'outputs') t.defaults = t.defaults.filter(c => c.output !== x.id); touch(true); }, 'danger']] : []), ['Cancel', () => {}], ['Done', () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if (l.some(y => y !== x && y.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken. Choose another one'); if (x) { if (tests[x.name]) tests[n.value] = tests[x.name]; Object.assign(x, { name: n.value, type: ty.value === short(x.type) ? x.type : ty.value }); if (kind === 'outputs') x.list = many.checked; } else l.push({ id: nextId[kind]++, name: n.value, type: ty.value, extra: '', ...(kind === 'outputs' && { list: many.checked }) }); touch(true); }, 'primary']]); n.focus();
   }
   const rowMenu = (i, at) => popMenu(at, [['plus', 'Insert above', () => { t.rules.splice(i, 0, { id: nextId.rules++, inputs: [], outputs: [] }); touch(true); }], ['copy', 'Duplicate', () => { const copy = structuredClone(t.rules[i]); copy.id = nextId.rules++; t.rules.splice(i, 0, copy); touch(true); }], ['arrow-up', 'Move up', i > 0 && (() => { t.rules.splice(i - 1, 0, ...t.rules.splice(i, 1)); touch(true); })], ['arrow-down', 'Move down', i < t.rules.length - 1 && (() => { t.rules.splice(i + 1, 0, ...t.rules.splice(i, 1)); touch(true); })], null, ['trash', 'Delete', () => { t.rules.splice(i, 1); touch(true); }, { danger: true }]]);
   const POLICY = { UNIQUE: 'At most one row may match', FIRST: 'The first matching row gives the result', RULE_ORDER: 'Every matching row gives a result, in order' }, grid = h('div', {}), out = h('div', {}, h('p', { class: 'muted' }, 'Press Test to see the result here.')), rows = h('div', {}), hint = h('span', { class: 'muted' });
@@ -271,8 +271,8 @@ async function recordType(st, body) {
     target.oninput = () => { target.dataset.own = 1; };
     t.onchange = sync;
     const add = again => () => {
-      if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Name it with letters, numbers and _');
-      if (d.fields.some(f => f.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken');
+      if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Start the name with a letter, then use only letters, numbers and _');
+      if (d.fields.some(f => f.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken. Choose another one');
       const spec = { name: n.value, label: l.value || n.value };
       if (t.value === 'lookup') return generate({ lookup: { ...spec, recordType: target.value, values: values.value.split('\n').map(v => v.trim()).filter(Boolean) } });
       d.fields.push({ ...spec, type: t.value, isNew: true }); touch('fields', true);
@@ -301,7 +301,7 @@ async function recordType(st, body) {
       [['Cancel', () => {}], [f ? 'Done' : 'Add', () => {
         if (!expr.trim()) throw new Error('Write the expression');
         if (f) { Object.assign(f, { label: l.value || f.name, expr }); touch('fields', true); return; }
-        if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Name it with letters, numbers and _'); if (d.fields.some(x => x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken');
+        if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Start the name with a letter, then use only letters, numbers and _'); if (d.fields.some(x => x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken. Choose another one');
         d.fields.push({ name: n.value, label: l.value || n.value, type: t.value, custom: true, expr, isNew: true }); touch('fields', true);
       }, 'primary']], 'big');
     l.focus();
@@ -334,8 +334,8 @@ async function recordType(st, body) {
     k.onchange = () => { guess(); enable(); offer.hidden = k.value !== 'MANY_TO_ONE'; };
     const box = dialog('New relationship', [field('Related record type', t), field('Kind', k), field('Name', n, 'Used in expressions, such as customer or orders'), h('div', { class: 'two' }, field('Field here', from), field('Matches their field', to)), offer, problem], [['Cancel', () => {}], ['Add', () => {
       const name = n.value;
-      if (!/^[A-Za-z_]\w*$/.test(name)) throw new Error('Name it with letters, numbers and _');
-      if (d.relationships.some(r => r.name.toLowerCase() === name.toLowerCase())) throw new Error('That name is taken');
+      if (!/^[A-Za-z_]\w*$/.test(name)) throw new Error('Start the name with a letter, then use only letters, numbers and _');
+      if (d.relationships.some(r => r.name.toLowerCase() === name.toLowerCase())) throw new Error('That name is taken. Choose another one');
       const r = { name, type: k.value, target: t.value, from: from.value, to: to.value };
       if (filter.checked && r.type === 'MANY_TO_ONE') {
         if (d.filters.some(f => f.name.toLowerCase() === name.toLowerCase())) throw new Error('A filter already uses that name');

@@ -182,7 +182,7 @@ export async function createBox(kind, app, done, opener) {
     const source = select([['', 'Database table'], ...all.filter(o => o.kind === 'rule').map(o => [o.uuid, o.name])], '');
     const database = h('div', {}, manual);
     source.onchange = () => { database.hidden = !!source.value; };
-    parts.push(field('Plural name', p), field('Data source', source, 'Choose an expression rule returning data and totalCount. Start with id and title fields.'), database);
+    parts.push(field('Plural name', p), field('Data source', source, 'Most record types use a table. An expression rule must return data and totalCount.'), database);
     get.sourceRule = () => source.value;
     get.plural = () => p.value || n.value + 's';
     get.table = () => t.value;
@@ -473,7 +473,7 @@ export function testBox(st, tests, done) {
 export async function editRuleInput(st, p, changed, binding = false) {
   const ps = st.o.data.params ??= [];
   const t = await typeBox(p?.type || 'Text'), n = input(p?.name || '', { readonly: !st.can }), d = input(p?.description || '', { readonly: !st.can }), i = ps.indexOf(p);
-  const put = again => () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if (ps.some(x => x !== p && x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken'); const from = p?.name; if (p) Object.assign(p, { name: n.value, type: t.type, description: d.value }); else ps.push({ name: n.value, type: t.type, description: d.value }); changed(from, n.value); if (again) setTimeout(() => editRuleInput(st, null, changed)); };
+  const put = again => () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Start the name with a letter, then use only letters, numbers and _'); if (ps.some(x => x !== p && x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken. Choose another one'); const from = p?.name; if (p) Object.assign(p, { name: n.value, type: t.type, description: d.value }); else ps.push({ name: n.value, type: t.type, description: d.value }); changed(from, n.value); if (again) setTimeout(() => editRuleInput(st, null, changed)); };
   const move = by => () => { ps.splice(i, 1); ps.splice(i + by, 0, p); changed(); };
   dialog(p ? 'Rule input' : 'New rule input', [field('Name', n, p ? 'Other objects that name this input when calling aren’t renamed' : null), t.el, field('Description', d)], st.can ? [...(p ? [['Delete', () => { ps.splice(i, 1); changed(p.name, null); }, 'danger'], ...(i > 0 ? [['Move up', move(-1)]] : [])] : binding ? [] : [['Add and add another', put(true)]]), ['Cancel', () => {}], [p ? 'Done' : 'Add', put(false), 'primary']] : []); n.focus();
 }
