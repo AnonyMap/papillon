@@ -650,7 +650,7 @@ fn check_name(h: &PHost, kind: &str, name: &str, uuid: &str) -> Result<()> {
     if name.trim().is_empty() { bail!("Give it a name") }
     let code = matches!(kind, "rule" | "interface" | "constant" | "integration" | "decision");
     if code && !name.chars().all(|c| c.is_alphanumeric() || c == '_') { bail!("Names of {kind}s can only have letters, numbers and _") }
-    if h.reg.named(kind, name).is_some_and(|o| o.uuid != uuid) && (code || matches!(kind, "recordType" | "group" | "groupType" | "site" | "application" | "webApi" | "translationSet" | "dataStore" | "tempoFeed" | "portal")) { bail!("The name {name} is already used") }
+    if h.reg.named(kind, name).is_some_and(|o| o.uuid != uuid) && (code || matches!(kind, "recordType" | "group" | "groupType" | "site" | "application" | "webApi" | "translationSet" | "dataStore" | "tempoFeed" | "portal")) { bail!("The name {name} is already used. Choose another one") }
     Ok(())
 }
 
@@ -828,7 +828,8 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
     // Whoever creates something can manage it
     let o = papillon_package::parse_object(&path, &xml)?;
     if !h.user.admin() { xml = own(h, &o, &xml)? }
-    if !app_id.is_empty() && (generated || s("parent").is_empty()) && kind != "datatype" { xml = crate::design::app_roles(h, app_id, &path, &xml)? }
+    // A process model takes nothing from its folder, so the application's groups go on it directly
+    if !app_id.is_empty() && (generated || s("parent").is_empty() || kind == "processModel") && kind != "datatype" { xml = crate::design::app_roles(h, app_id, &path, &xml)? }
     let (o, _) = store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &h.user.username, None)?;
     if MOVES_STORES.contains(&o.kind.as_str()) { check_stores(h)? }
     if o.kind == "dataStore" { publish(h, &o)? }
