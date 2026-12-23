@@ -67,6 +67,7 @@ pub fn serve() -> Result<()> {
     log.info(&format!("Papillon {} starting, home {}", env!("CARGO_PKG_VERSION"), cfg.home.display()));
     tls::providers(&cfg)?;
     let pool = wait_for_db(&cfg, &log)?;
+    records::live_pool(cfg.int("db.pool") as usize);
     db::migrate(&pool, &log)?;
     secrets::check_key(&mut *pool.get()?, cfg.get("secret.key"))?;
     store::seed(&pool)?;

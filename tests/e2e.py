@@ -2578,6 +2578,37 @@ def exercise_routine_cursors(adm, sql, sql_one):
                 array[date '2024-02-29',null] as days;
             return c;
         end $$;
+        create function appdata.mixed_list(n int) returns table(label text, entries refcursor, pos int, extra refcursor)
+            language plpgsql stable as $$ begin
+            if n=-1 then
+                label := repeat('x',4500000);
+                open entries for select repeat('y',4500000) as x;
+                return next;
+            end if;
+            for i in 1..n loop
+                label := case when i = 1 then 'first' end;
+                pos := i;
+                entries := 'mixed ' || i;
+                open entries for select i as x;
+                extra := null;
+                if i=2 then open extra for select 9 as x; end if;
+                return next;
+            end loop;
+        end $$;
+        create type appdata.mixed_result as (items refcursor, tags int[]);
+        create function appdata.mixed_list(take_rows boolean) returns appdata.mixed_result
+            language plpgsql stable as $$ declare c refcursor; begin
+                if take_rows then open c for select 8 as x; end if;
+                return (c,array[1,null])::appdata.mixed_result;
+            end $$;
+        create function appdata.mixed_list(mode text, out entries refcursor, out n int)
+            language plpgsql as $$ begin
+            insert into appdata.call_log values(mode);
+            n := 5;
+            if mode='bad' then entries := 'closed';
+            elsif mode='large' then open entries for select generate_series(1,10000) as x;
+            else open entries for select 6 as x; end if;
+        end $$;
         create function appdata.two_lists(kind text) returns setof refcursor language plpgsql as $$
         declare first_list refcursor := 'one'; second_list refcursor := 'two'; begin
             insert into appdata.call_log values(kind);
@@ -2614,6 +2645,12 @@ def exercise_routine_cursors(adm, sql, sql_one):
     check("unopened function cursor names its result","list_rows" in query("list_rows","items","{0}")["error"])
     eq("stable function INOUT cursor",query("named_list","entries",'"a""b"')["results"],[[dict(x=5)]])
     eq("volatile cursor function refused on query",query("two_lists","kind",'"unsafe"')["success"],False)
+    mixed = [[dict(label="first",pos=1),dict(label=None,pos=2)],[dict(x=1)],[],[dict(x=2)],[dict(x=9)]]
+    eq("ordinary rows precede each row's cursors",query("mixed_list","n","2").get("results"),mixed)
+    eq("empty mixed function retains its ordinary result set",query("mixed_list","n","0").get("results"),[[]])
+    eq("named composite returns both kinds of columns",query("mixed_list","take_rows","true").get("results"),
+       [[dict(tags=[1,None])],[dict(x=8)]])
+    eq("ordinary rows and cursor share byte budget",query("mixed_list","n","-1").get("error"),"Cursor results exceed 8 MiB")
     def action(name,key,value,success='fv!resultSets'):
         return f'''a!executeStoredProcedureOnSave(dataSource:"appdata",procedureName:"{name}",
             inputs:a!storedProcedureInput("{key}",{value}),onSuccess:a!save(local!result,{success}),
@@ -2632,6 +2669,13 @@ def exercise_routine_cursors(adm, sql, sql_one):
                         ("duplicate","Expected a new cursor for two_lists")]:
         eq("function cursor "+kind,run(action("two_lists","kind",f'"{kind}"')),reason)
     eq("failed functions roll back",sql_one("select note from appdata.call_log"),"both")
+    both = action("mixed_list","n","2")
+    eq("mixed save closes cursors before the next call",run(both,both),mixed)
+    eq("mixed OUT columns",run(action("mixed_list","mode",'"ok"')),[[dict(n=5)],[dict(x=6)]])
+    eq("missing mixed cursor",run(action("mixed_list","mode",'"bad"')),"No open cursor for entries")
+    eq("mixed rows share the limit",run(action("mixed_list","mode",'"large"')),"Cursor returned more than 10000 rows")
+    eq("only the successful mixed save persists",sql_one("select note from appdata.call_log where note<>'both'"),"ok")
+    assert sql("delete from appdata.call_log where note='ok'; drop function appdata.mixed_list(int),appdata.mixed_list(text),appdata.mixed_list(boolean); drop type appdata.mixed_result")
     def opened(value):
         return action("open_list","entries",value,'a!map(result:fv!resultSets,total:fv!parameters.total)')
     expected = dict(result=[[dict(x=3)],[dict(x=4)]],total=2)
@@ -2650,8 +2694,8 @@ def main():
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
     b.set.update({"ai.provider": "openai", "ai.url": fake_ai(), "ai.model": "test-model", "ai.calls-per-user-hour": "3", "ai.max-tokens":"8192"})
     r = a.cli("configure", "--unattended", "--set", "server.prot=1"); check("a misspelled setting is refused", r.returncode and "server.prot" in r.stderr, r)
-    a.set["procedures.query"] = "preview_note,log_note,pick_list,schedule_rows,list_rows,two_lists,named_list,bulk_rows,bulk_json"
-    a.set["procedures.save"] = "log_note,seed_portal,quiet,pal_add,round_trip,list_rows,two_lists,open_list,change_session"
+    a.set["procedures.query"] = "preview_note,log_note,pick_list,schedule_rows,list_rows,two_lists,named_list,mixed_list,bulk_rows,bulk_json"
+    a.set["procedures.save"] = "log_note,seed_portal,quiet,pal_add,round_trip,list_rows,two_lists,open_list,mixed_list,change_session"
     b.set["integrations.allow-local"] = "true"
     b.set["tasks.email"] = "false"  # exercise the environment switch on this node
     b.env["PAPILLON_NODE_FORGET_HOURS"] = "37"
@@ -5995,7 +6039,8 @@ def main():
     with zipfile.ZipFile(io.BytesIO(adm.raw("GET","/suite/api/documents/"+combined)[1])) as archive:
         sheet_names = [sheet.attrib["name"] for sheet in ET.fromstring(archive.read("xl/workbook.xml")).findall(".//{*}sheet")]
         eq("independent merged workbook sheet order",sheet_names,["Sales","Other","Sales (2)","Other (2)"])
-        eq("cached results become text",ET.fromstring(archive.read("xl/worksheets/sheet1.xml")).findall(".//{*}t")[-1].text,"3")
+        formula = ET.fromstring(archive.read("xl/worksheets/sheet1.xml")).find(".//{*}c[@r='B3']")
+        eq("formula and cached number survive", (formula.findtext("{*}f"),formula.findtext("{*}v")), ("1+2","3"))
     eq("merged sheet and escaped text",excel(f'readexcelcellbyname(todocument("{combined}"),"A1","Sales (2)")')[1]["value"],"A & B")
     eq("no marking on merged sheets unless one is set",ET.fromstring(zipfile.ZipFile(io.BytesIO(adm.raw("GET","/suite/api/documents/"+combined)[1])).read("xl/worksheets/sheet1.xml")).findall(".//{*}headerFooter"),[])
     eq("set a marking for merged workbooks",adm("PUT","/suite/api/admin/settings/marking.text",{"value":"CUI"})[0],200)
@@ -6030,6 +6075,7 @@ def main():
         eq(what+" stops the import",strict(row),"paused")
     eq("and nothing was imported from those files",sql_one("select count(*) from appdata.strict_rows"),"1")
     exercise_mapped_excel(adm, plugin_step, sql, sql_one)
+    exercise_excel_styles(adm, plugin_step, sql, sql_one)
     section("Group steps")
     def crew_step(kind, saver=None, **params):
         nodes = [step(0,"core.0","Start",[1]),step(1,kind,kind,[2],params=[P_(k,v) for k,v in params.items()]),step(2,"core.1","End",[])]
@@ -7288,6 +7334,8 @@ def main():
     exercise_typed_filters(adm, dee, sql)
     import record_queries
     record_queries.exercise(adm, dee, made, sql, check)
+    import record_writes
+    record_writes.exercise(adm, b, made, sql, sql_one, Screen, check)
     exercise_cast_store(adm)
     exercise_upload_versions(adm)
     exercise_grid_actions(adm,sql)
@@ -8663,6 +8711,12 @@ def exercise_palette(adm, designer, sql, sql_one):
     for fmt in ("Excel","CSV"):
         start(model("entity "+fmt, "a!exportDataStoreEntityTo"+fmt, Entity="cons!PAL_PARTS", SaveInFolder='"f-pal-b"', DocumentName='"Parts"'))
     eq("entity files saved", sql_one("select string_agg(ext,',' order by ext) from pp_document where folder='f-pal-b' and name='Parts'"), "csv,xlsx")
+    start(model("fill parts", "a!exportDataStoreEntityToExcel", Entity="cons!PAL_PARTS", SaveInFolder='"f-pal-b"',
+        DocumentName='"Filled parts"', Template=styled_book(adm), StartRow="1", IncludeHeader="false"))
+    filled = sql_one("select id from pp_document where name='Filled parts'")
+    def read_cell(cell):
+        return adm("POST","/suite/api/studio/test",dict(expression=f'readexcelcellbyname(todocument("{filled}"),"{cell}")'))[1].get("value")
+    eq("entity fills template cells with original styles", [read_cell("A2"),read_cell("B2")], ["00001","lamp"])
     count = create("constant", "PAL_COUNT", type="Integer", value=["41"])
     step = model("count up", "a!incrementConstant", Constant=json.dumps(count))
     start(step, "paused")
@@ -8970,7 +9024,7 @@ def exercise_limits(adm, dee, sql, year, ids):
         measures:a!measure(function:"SUM",field:{stamp},alias:"s")),pagingInfo:a!pagingInfo(1,1)).data.s"""
     eq("total uses all current stamps",adm("POST","/suite/api/studio/test",dict(expression=total))[1].get("value"),
        [40000*year + 40000*40001//2])
-    # Rules have a longer time budget than ordinary fields, so only they are tried with as many as are allowed
+    # Check row security at the candidate limit, including a sort in the same query.
     assert sql(f"""insert into appdata.rtc_item(id,box,delta,cf_stamp,cf_risky)
         select g,9,g,0,{year} from generate_series(40001,100000) g""")
     eq("failed row stays hidden at the limit",ids(dee,"Item",f"pagingInfo:a!pagingInfo(1,4,a!sortInfo({key},true))"),[1,2,4,5])
@@ -9111,6 +9165,49 @@ def exercise_live_fields(adm, dee, made, sql, sql_one):
     one = f"filters:a!queryFilter('{S}fields.id',\"=\",1),pagingInfo:a!pagingInfo(1,5"
     eq("a count of the same record type doesn't depend on the filter", (reports("pagingInfo:a!pagingInfo(1,1)"),reports(one+")")), ([2],[2]))
     eq("nor when sorted by it", reports(one+f",a!sortInfo('{S}fields.reports',false))"), [2])
+
+def styled_book(adm, fmt="00000", formula="Sales!A2+1"):
+    book = io.BytesIO()
+    with zipfile.ZipFile(book,"w",zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:r"><sheets><sheet name="Sales" r:id="a"/></sheets></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="a" Target="worksheets/sheet1.xml"/></Relationships>')
+        z.writestr("xl/styles.xml", f"""<styleSheet><numFmts><numFmt numFmtId="164" formatCode="{fmt}"/>
+            <numFmt numFmtId="165" formatCode="dd-mmm-yyyy"/></numFmts><fonts><font><b/></font></fonts>
+            <cellXfs><xf/><xf fontId="0" numFmtId="164"><alignment horizontal="right"/></xf><xf numFmtId="165"/></cellXfs></styleSheet>""")
+        z.writestr("xl/worksheets/sheet1.xml", """<worksheet><cols><col min="1" max="2" width="23" customWidth="1"/></cols>
+            <sheetData><row><c t="inlineStr"><is><t>{{title}}</t></is></c></row>
+            <row><c s="1"><v>37</v></c><c s="2"><v>45292</v></c><c><f>"""+formula+"""</f><v>38</v></c></row>
+            </sheetData></worksheet>""")
+    return 'todocument("'+adm.upload("styles.xlsx",book.getvalue())+'")'
+
+def exercise_excel_styles(adm, plugin_step, sql, sql_one):
+    import xml.etree.ElementTree as ET
+    section("Style indices, formulas and Excel templates")
+    template = styled_book(adm)
+    params = dict(Template=template,Data='a!map(title:"=5+2")',Documents="{"+styled_book(adm,"0.00")+"}",Name='"Styled"')
+    run = plugin_step("MergeExcelDocuments",params)
+    assert run["status"]=="completed",run
+    doc = sql_one("select id from pp_document where name='Styled'")
+    with zipfile.ZipFile(io.BytesIO(adm.raw("GET","/suite/api/documents/"+doc)[1])) as archive:
+        parse = lambda part: ET.fromstring(archive.read("xl/"+part+".xml"))
+        eq("Excel recalculates on open",parse("workbook").find("{*}calcPr").get("fullCalcOnLoad"),"1")
+        styles = parse("styles")
+        for i,fmt,formula in [(1,"00000","Sales!A2+1"),(2,"0.00","'Sales (2)'!A2+1")]:
+            sheet = parse(f"worksheets/sheet{i}")
+            eq("column width",sheet.find(".//{*}col").get("width"),"23")
+            eq("local formula follows renamed sheet",sheet.findtext(".//{*}f"),formula)
+            cell = sheet.find(".//{*}c[@r='A2']")
+            xf = styles.find("{*}cellXfs")[int(cell.get("s"))]
+            check("bold cell",styles.find("{*}fonts")[int(xf.get("fontId"))].find("{*}b") is not None)
+            eq("alignment",xf.find("{*}alignment").get("horizontal"),"right")
+            eq("style resolves to its own code",styles.find(".//{*}numFmt[@numFmtId='"+xf.get("numFmtId")+"']").get("formatCode"),fmt)
+        eq("template inputs stay text",parse("worksheets/sheet1").findtext(".//{*}t"),"=5+2")
+    bad = plugin_step("MergeExcelDocuments",dict(Template=styled_book(adm,formula="[Other.xlsx]Sales!A2"),Name='"Rejected"'))
+    eq("external reference refused",bad["status"],"paused")
+    assert sql("create table appdata.wr_excel(id integer primary key, code text, stamp text)")
+    run = plugin_step("ImportExceltoDB",dict(Document=template,StartRow="1",TableName='"wr_excel"',Columns='{"code","stamp","id"}'))
+    assert run["status"]=="completed",run
+    eq("custom number and date formats in text columns",sql_one("select code,stamp,id from appdata.wr_excel"),"00037|01-Jan-2024|38")
 
 def exercise_mapped_excel(adm, plugin_step, sql, sql_one):
     section("Import a workbook by header name")

@@ -168,7 +168,10 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
           from unnest(coalesce(p.proallargtypes,p.proargtypes::oid[])) with ordinality a(oid,i)
           join pg_type t on t.oid=a.oid left join pg_type e on e.oid=t.typelem), '[]'::jsonb),
         case when r.typnamespace='pg_catalog'::regnamespace then r.typname::text end,
-        r.typnamespace='appdata'::regnamespace and exists(select 1 from pg_type e where e.oid=r.typelem and e.typtype='c')
+        r.typnamespace='appdata'::regnamespace and exists(select 1 from pg_type e where e.oid=r.typelem and e.typtype='c'),
+        case when r.typtype='c' and r.typnamespace='appdata'::regnamespace then
+          (select jsonb_agg(a.atttypid='pg_catalog.refcursor'::regtype) from pg_attribute a
+            where a.attrelid=r.typrelid and a.attnum>0 and not a.attisdropped) end
         from pg_proc p join pg_type r on r.oid=p.prorettype where p.pronamespace='appdata'::regnamespace and p.proname=$1", &[&name]).map_err(error)?;
     let mut inputs = Fields::new();
     for input in arg("inputs").items() {
@@ -223,16 +226,20 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     let result_type: Option<String> = routine.get(4);
     let outputs: Vec<_> = signature.as_array().unwrap().iter()
         .filter(|p| matches!(p[1].as_str(), Some("o"|"b"|"t"))).collect();
-    let is_cursor = |p: &&J| p[3] == true && p[2] == "refcursor";
-    let cursor_function = !procedure && (result_type.as_deref() == Some("refcursor") || outputs.iter().any(is_cursor));
-    if cursor_function && !outputs.iter().all(is_cursor) {
-        return Err(ExprError::new("Return cursor and ordinary columns separately from a function"))
+    // OUT/TABLE columns live in pg_proc. A named composite result
+    // expands into columns too, even when the function returns no rows.
+    let composite: Option<J> = routine.get(6);
+    let mut kinds: Vec<bool> = outputs.iter().map(|p| p[3] == true && p[2] == "refcursor").collect();
+    if kinds.is_empty() {
+        if let Some(J::Array(columns)) = &composite { kinds.extend(columns.iter().map(|c| c == true)); }
     }
+    let cursor_function = !procedure && (result_type.as_deref() == Some("refcursor") || kinds.contains(&true));
+    let mixed = cursor_function && kinds.contains(&false);
     let typed = if outputs.is_empty() { result_type.as_deref().is_some_and(supported) || routine.get::<_,bool>(5) }
         else { outputs.iter().all(|p| p[3] == true && p[2].as_str().is_some_and(supported) || p[5] == true) };
     // The driver remembers the shape of a composite type, which someone may have altered since
     #[cfg(not(target_arch = "wasm32"))]
-    if routine.get::<_, bool>(5) || signature.as_array().into_iter().flatten().any(|p| p[5] == true) { c.clear_type_cache() }
+    if composite.is_some() || routine.get::<_, bool>(5) || signature.as_array().into_iter().flatten().any(|p| p[5] == true) { c.clear_type_cache() }
     let mut output_names = HashSet::new();
     for p in signature.as_array().unwrap() {
         let key = p[0].as_str().unwrap_or("");
@@ -314,33 +321,61 @@ pub fn execute(c: &mut Conn, allowed: &str, save: bool, args: &Fields, log: &cra
     let sql = if procedure { format!("call {call}") }
         else if cursor_function || typed { format!("select * from {call} limit 10001") }
         else { format!("select to_jsonb(r) from (select * from {call} limit 10001) r") };
-    let (out, sets) = if procedure || cursor_function {
-        let rows = c.query(&sql, &args).map_err(error)?;
-        if rows.len() > 10000 { return Err(ExprError::new("Stored function returned more than 10000 rows")) }
-        read_outputs(c, &rows, keep, deadline, error)?
-    } else {
-        let mut data = vec![];
-        let mut bytes = RESULT_BYTES;
-        let mut push = |row: &postgres::Row| -> Result<()> {
-            if data.len() == 10000 { return Err(ExprError::new("Stored function returned more than 10000 rows")) }
-            let item = if typed { row_value(row)? } else {
-                // Preserve JSON conversion for other PostgreSQL types.
-                Value::from_json(&row.get::<_,Option<J>>(0).unwrap_or(J::Null))
-            };
-            charge(&mut bytes, &item, "Stored function")?;
-            data.push(item);
-            Ok(())
+    let mut out = Fields::new();
+    let mut data = vec![];
+    let mut bytes = RESULT_BYTES;
+    let mut cursors = vec![];
+    let mut count = 0;
+    let mut push = |row: &postgres::Row| -> Result<()> {
+        count += 1;
+        if count > 10000 { return Err(ExprError::new("Stored function returned more than 10000 rows")) }
+        let item = if procedure || cursor_function {
+            let mut fields = Fields::new();
+            for (i, (key, ty)) in columns(row).enumerate() {
+                if *ty == Type::REFCURSOR {
+                    let cursor = match output(row, i, key)? {
+                        Value::Null => None,
+                        Value::Text(name) if keep.insert(name.to_string()) => {
+                            check_cursor_name(key, &name)?;
+                            Some(name.to_string())
+                        }
+                        _ => return Err(ExprError::new(format!("Expected a new cursor for {key}"))),
+                    };
+                    cursors.push((key.to_owned(), cursor));
+                } else {
+                    if fields.keys().any(|k| k.eq_ignore_ascii_case(key)) {
+                        return Err(ExprError::new(format!("Duplicate result column {key}")))
+                    }
+                    fields.insert(key.into(), output(row, i, key)?);
+                }
+            }
+            if procedure { out = fields; return Ok(()) }
+            if !mixed { return Ok(()) }
+            Value::map(fields)
+        } else if typed { row_value(row)? } else {
+            // Preserve JSON conversion for other PostgreSQL types.
+            Value::from_json(&row.get::<_,Option<J>>(0).unwrap_or(J::Null))
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use postgres::fallible_iterator::FallibleIterator;
-            let mut rows = c.query_raw(&sql, args).map_err(error)?;
-            while let Some(row) = rows.next().map_err(error)? { push(&row)? }
-        }
-        #[cfg(target_arch = "wasm32")]
-        for row in c.query(&sql, &args).map_err(error)? { push(&row)? }
-        (Fields::new(), vec![Value::list(data)])
+        charge(&mut bytes, &item, "Stored function")?;
+        data.push(item);
+        Ok(())
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use postgres::fallible_iterator::FallibleIterator;
+        let mut rows = c.query_raw(&sql, args).map_err(error)?;
+        while let Some(row) = rows.next().map_err(error)? { push(&row)? }
+    }
+    #[cfg(target_arch = "wasm32")]
+    for row in c.query(&sql, &args).map_err(error)? { push(&row)? }
+    // The ordinary result keeps its usual position even for zero rows.
+    // Cursor-only functions still start with the first cursor.
+    let remaining = 10000 - data.len();
+    let mut sets = vec![];
+    if !procedure && (!cursor_function || mixed) { sets.push(Value::list(data)); }
+    if procedure || cursor_function {
+        sets.extend(read_cursors(c, cursors, keep, remaining, bytes, deadline, error)?);
+    }
     c.query_one(set, &[&old]).map_err(error)?;
     Ok(Value::map([("success".into(), Value::Bool(true)), ((if save { "resultSets" } else { "results" }).into(), Value::list(sets)),
         ("parameters".into(), Value::map(out))].into()))
@@ -366,28 +401,10 @@ fn result_budget_counts_encoded_bytes_across_rows() {
 
 const PORTALS: &str = "select name from pg_catalog.pg_cursors";
 
-fn read_outputs(c: &mut Conn, rows: &[postgres::Row], mut keep: HashSet<String>, deadline: std::time::Instant,
-    error: impl Fn(postgres::Error) -> ExprError + Copy) -> Result<(Fields, Vec<Value>)> {
-    let mut out = Fields::new();
+fn read_cursors(c: &mut Conn, cursors: Vec<(String,Option<String>)>, keep: HashSet<String>,
+    mut remaining: usize, mut bytes: usize, deadline: std::time::Instant,
+    error: impl Fn(postgres::Error) -> ExprError + Copy) -> Result<Vec<Value>> {
     let mut sets = vec![];
-    let mut cursors = vec![];
-    for row in rows {
-        for (i, (key, ty)) in columns(row).enumerate() {
-            if *ty != Type::REFCURSOR {
-                out.insert(key.into(), output(row, i, key)?);
-                continue
-            }
-            let cursor = match output(row, i, key)? {
-                Value::Null => None,
-                Value::Text(name) if keep.insert(name.to_string()) => {
-                    check_cursor_name(key, &name)?;
-                    Some(name.to_string())
-                }
-                _ => return Err(ExprError::new(format!("Expected a new cursor for {key}"))),
-            };
-            cursors.push((key, cursor));
-        }
-    }
     // Drop unreturned portals before fetching any rows. Never touch the caller's.
     let mut open = HashSet::new();
     for row in c.query(PORTALS, &[]).map_err(error)? {
@@ -399,8 +416,6 @@ fn read_outputs(c: &mut Conn, rows: &[postgres::Row], mut keep: HashSet<String>,
             open.insert(cursor);
         }
     }
-    let mut remaining = 10000usize;
-    let mut bytes = RESULT_BYTES;
     for (key, cursor) in cursors {
         let mut data = vec![];
         if let Some(name) = cursor {
@@ -423,7 +438,7 @@ fn read_outputs(c: &mut Conn, rows: &[postgres::Row], mut keep: HashSet<String>,
         }
         sets.push(Value::list(data));
     }
-    Ok((out, sets))
+    Ok(sets)
 }
 
 // FETCH and CLOSE use SQL identifiers. PostgreSQL truncates them at 63
