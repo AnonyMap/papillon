@@ -43,15 +43,17 @@ function taskPanel(d, state) {
     const late = h('input', { type: 'checkbox', checked: overdue });
     const apply = () => show({ user: current.user, q: search.value, priority: level.value, overdue: late.checked, sort: order.value });
     const page = delta => show({ ...current, offset: offset + delta });
-    fill(panel, h('h2', {}, 'Your tasks'),
-      h('form', { class: 'row', onsubmit: act(ev => { ev.preventDefault(); return apply(); }) },
+    const filtered = offset || q || priority || overdue, whole = !filtered && !data.moreTasks;
+    // A list that fits on the screen needs no search
+    fill(panel, h('h2', {}, 'Your tasks' + (whole && data.tasks.length ? ` (${data.tasks.length})` : '')),
+      whole && sort === 'newest' && data.tasks.length < 8 ? null : h('form', { class: 'row', onsubmit: act(ev => { ev.preventDefault(); return apply(); }) },
         search, level, h('label', { class: 'one' }, late, 'Overdue'), order,
         h('button', { class: 'btn primary', type: 'submit' }, 'Search'), btn('Reset', () => show({ user: current.user }))),
       (offset || data.moreTasks) ? h('div', { class: 'row' },
         btn('Newer', () => page(-taskSize), 'small', { disabled: !offset }),
         data.tasks.length ? `${offset + 1}–${offset + data.tasks.length}` : 'No more tasks',
         btn('Older', () => page(taskSize), 'small', { disabled: !data.moreTasks })) : null,
-      taskList(data.tasks, offset || q || priority || overdue));
+      taskList(data.tasks, filtered));
   }
   render(d, state);
   return panel;

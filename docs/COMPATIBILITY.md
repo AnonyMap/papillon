@@ -771,7 +771,7 @@ For a manually paged data subset, use the same local variable in the query and t
 
 ### My Tasks and the Task Report pattern
 
-Home searches assigned and accepted tasks by literal text in the task or process name, or by exact task or process ID. Choose priority, Overdue and order, then Search. Pages contain up to 50 tasks. Earliest deadline puts undated tasks last. Ties use newest creation time then highest task ID. The current tab remembers the submitted search and page when returning from a task until reload. Changes to assignments can move tasks between pages.
+From eight tasks on, Home searches assigned and accepted tasks by literal text in the task or process name, or by exact task or process ID. Choose priority, Overdue and order, then Search. Pages contain up to 50 tasks. Earliest deadline puts undated tasks last. Ties use newest creation time then highest task ID. The current tab remembers the submitted search and page when returning from a task until reload. Changes to assignments can move tasks between pages.
 
 A document constant can refer to the [built-in Active Tasks report](https://docs.appian.com/suite/help/26.10/api/constant-values.html) by `SYSTEM_REPORT_ACTIVE_TASKS`. No report file is expected for this identifier. Papillon uses its My Tasks columns and limits the query to the reader's assignments and groups, including for administrators. The precise column layout and visibility of the installed Appian report have not been verified.
 
