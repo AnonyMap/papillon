@@ -152,7 +152,7 @@ All of this runs on one workstation, with no cloud account:
 | `tests/ansible.sh containers` | Debian VMs as containers: install, failover, rejoin, rolling upgrade |
 | `EL=rocky tests/ansible.sh containers` | The same on Rocky Linux 9, standing in for RHEL 9 |
 | `tests/failover.sh` | Papillon keeps writing, without a restart, when its database standby is promoted under traffic |
-| `tests/crash.sh` | People keep working, and no request is lost or done twice, while one of two nodes is killed again and again |
+| `tests/crash.sh` | People keep working, and no request is lost or done twice, while one of two nodes is killed again and again. `DATABASE=1 tests/crash.sh` kills the database instead |
 | `tests/upgrade.sh` | People keep working while the nodes of an older version are replaced by this one, one at a time |
 
 ## Not yet verified

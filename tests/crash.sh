@@ -2,6 +2,7 @@
 # Kills the demo's two nodes in turn while six people submit and approve requests, then checks that nothing was lost
 # or done twice. Not part of tests/all.sh: it starts the demo and takes a few minutes.
 #   tests/crash.sh [seconds]
+# DATABASE=1 kills the database, and breaks every connection to it, instead of the nodes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 E=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}

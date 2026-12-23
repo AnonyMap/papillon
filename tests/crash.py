@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""People keep working while the nodes are killed one after the other. Every request must end up saved, exactly once.
+"""People keep working while the nodes, or with DATABASE=1 the database, are killed. Every request must end up saved, exactly once.
 
 Used by tests/crash.sh, and by tests/upgrade.sh, which sets NEW_IMAGE to replace each node once instead. Each change carries a key and is sent again until it is answered, as the browser does."""
 import http.client, json, os, subprocess, sys, threading, time, uuid
@@ -57,6 +57,7 @@ def guarded(p):
     except Exception as e: wrong.append(str(e)); over.set()
 
 
+def ask(sql): return subprocess.run([ENGINE, "exec", f"{NAME}-db", "psql", "-U", "papillon", "-d", "papillon", "-tAc", sql], check=True, capture_output=True, text=True).stdout.strip()
 def engine(*a): subprocess.run([ENGINE, *a], check=True, stdout=subprocess.DEVNULL)
 
 
@@ -72,11 +73,21 @@ people = [Person(f"load{i}") for i in range(1, 7)]
 threads = [threading.Thread(target=guarded, args=(p,)) for p in people]
 for t in threads: t.start()
 end, kills, new = time.time() + SECONDS, 0, os.environ.get("NEW_IMAGE")
+database = os.environ.get("DATABASE") == "1"
+started = {n: subprocess.run([ENGINE, "inspect", "-f", "{{.State.StartedAt}}", f"{NAME}-{n}"], check=True, capture_output=True, text=True).stdout for n in "ab"}
 while (kills < 2 if new else time.time() < end) and not over.is_set():
     node = f"{NAME}-{'ab'[kills % 2]}"
     if new: time.sleep(10); replace(node, new)
+    elif database and kills % 2:
+        # As a failover or a firewall would: every connection breaks, in the middle of whatever it was doing
+        time.sleep(4); ask("select count(pg_terminate_backend(pid)) from pg_stat_activity where pid<>pg_backend_pid() and backend_type='client backend'")
+    elif database: time.sleep(4); engine("kill", "-s", "KILL", NAME + "-db"); time.sleep(5); engine("start", NAME + "-db")
     else: time.sleep(4); engine("kill", "-s", "KILL", node); time.sleep(3); engine("start", node)
     kills += 1
+    # Both nodes stay up without the database, and work again by themselves
+    if database:
+        up = {n: subprocess.run([ENGINE, "inspect", "-f", "{{.State.StartedAt}}", f"{NAME}-{n}"], check=True, capture_output=True, text=True).stdout for n in "ab"}
+        if up != started: wrong.append("a node restarted")
     # The other node is next: give this one time to come back
     for _ in range(60):
         if subprocess.run([ENGINE, "exec", node, "papillon", "health"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0: break
@@ -87,10 +98,7 @@ for t in threads: t.join()
 time.sleep(5)
 
 
-def ask(sql): return subprocess.run([ENGINE, "exec", f"{NAME}-db", "psql", "-U", "papillon", "-d", "papillon", "-tAc", sql], check=True, capture_output=True, text=True).stdout.strip()
-
-
-print(f"{len(sent)} requests by {len(people)} people, {kills} nodes {'replaced' if new else 'killed'}, {again[0]} calls sent again")
+print(f"{len(sent)} requests by {len(people)} people, {kills} nodes {'replaced' if new else 'or connections killed' if database else 'killed'}, {again[0]} calls sent again")
 rows = dict(x.rsplit("|", 1) for x in ask("select title||'|'||count(*) from appdata.eq_request where title like 'Crash %' group by title").splitlines())
 runs = dict(x.rsplit("|", 1) for x in ask("select name||'|'||count(*)||' '||string_agg(status,',') from pp_process where name like 'Request: Crash %' group by name").splitlines())
 missing = [t for t in sent if t not in rows]
