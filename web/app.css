@@ -357,6 +357,9 @@ main.portal:has(> .screen > .header-page:only-child, > .screen > .form > .full-h
 .form:has(> .full-header) { max-width: none; }
 .form:has(> .full-header) > :not(.full-header) { max-width: 860px; margin-inline: auto; padding-inline: 16px; }
 .document-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; border: 1px solid var(--line); border-radius: var(--r); padding: 16px; overflow-wrap: anywhere; }
+.sheet-preview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.sheet-preview td { white-space: pre-wrap; min-width: 60px; max-width: 320px; }
+.sheet-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
 .document-card a { justify-self: start; }
 .sidebar-form { display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); gap: 24px; }
 .sidebar-form > .form { width: 100%; min-width: 0; }

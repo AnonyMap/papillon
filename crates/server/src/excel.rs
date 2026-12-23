@@ -55,6 +55,78 @@ pub fn sheet_names(h: &PHost, doc: &Value, count: bool) -> Result<Value> {
     Ok(if count { Value::Int(names.len() as i64) } else { Value::list(names) })
 }
 
+/// How much of a sheet the document viewer shows.
+const SHOWN: (usize, usize) = (200, 50);
+
+/// The first cells of one sheet of a workbook, CSV or TSV file, as text for the document viewer. Hidden sheets aren't
+/// listed, as when the file is opened. A file that can't be shown gives a note that says why.
+pub fn preview(ext: &str, bytes: &[u8], tab: usize) -> serde_json::Value {
+    let shown = if ext == "xlsx" || ext == "xls" { sheet_preview(ext, bytes, tab) } else { Ok(text_preview(ext, bytes)) };
+    shown.unwrap_or_else(|e| serde_json::json!({ "note": format!("{e}. Download the file to open it.") }))
+}
+
+fn table_preview(sheets: Vec<String>, tab: usize, mut rows: Vec<Vec<String>>, total: Option<usize>) -> serde_json::Value {
+    let wide = rows.iter().any(|r| r.iter().skip(SHOWN.1).any(|c| !c.is_empty()));
+    let width = rows.iter().filter_map(|r| r.iter().rposition(|c| !c.is_empty())).max().map_or(0, |i| (i + 1).min(SHOWN.1));
+    let more = rows.len() > SHOWN.0;
+    if width == 0 && !more { rows.clear() }
+    rows.truncate(SHOWN.0);
+    for r in &mut rows { r.resize(width, String::new()) }
+    serde_json::json!({ "sheets": sheets, "tab": tab, "rows": rows, "total": total, "more": more, "wide": wide })
+}
+
+fn text_preview(ext: &str, bytes: &[u8]) -> serde_json::Value {
+    let text = crate::host::decode_text(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned());
+    let head = text.lines().next().unwrap_or("");
+    // Excel writes semicolons where the comma is the decimal sign
+    let by = if ext == "tsv" { b'\t' } else if !head.contains(',') && head.contains(';') { b';' } else { b',' };
+    let mut reader = csv::ReaderBuilder::new().has_headers(false).flexible(true).delimiter(by).from_reader(text.as_bytes());
+    let rows = reader.records().take(SHOWN.0 + 1).map_while(|r| r.ok())
+        .map(|r| r.iter().take(SHOWN.1 + 1).map(short).collect()).collect();
+    table_preview(vec![], 0, rows, None)
+}
+
+/// A preview cell. A very long one is cut, because the whole answer goes to the page at once.
+fn short(s: &str) -> String {
+    match s.char_indices().nth(500) { Some((i, _)) => format!("{}…", &s[..i]), None => s.into() }
+}
+
+fn sheet_preview(ext: &str, bytes: &[u8], tab: usize) -> Result<serde_json::Value> {
+    let files = open_workbook(ext, bytes)?;
+    let book = xml(files.get("xl/workbook.xml").context("Missing workbook")?)?;
+    let open: Vec<(usize, String)> = book.descendants().filter(|n| n.has_tag_name("sheet")).enumerate()
+        .filter(|(_, n)| !matches!(n.attribute("state"), Some("hidden" | "veryHidden")))
+        .map(|(i, n)| (i, n.attribute("name").unwrap_or("Sheet").to_string())).collect();
+    let (index, _) = *open.get(tab).context("No such worksheet")?;
+    let strings = files.get("xl/sharedStrings.xml").map(|part| shared_strings(part)).transpose()?.unwrap_or_default();
+    let styles = Styles::read(&files).unwrap_or_default();
+    let (total, width, mut page) = rows(worksheet(&files, &Value::Int(index as i64))?, &strings, &styles, SHOWN.1 + 1, false, 1, SHOWN.0 as i64 + 1)?;
+    let cells = (1..=total.min(SHOWN.0 + 1)).map(|r| {
+        let mut out = vec![String::new(); width];
+        for (i, v, _) in page.remove(&r).unwrap_or_default() { out[i] = short(&v.to_text()) }
+        out
+    }).collect();
+    Ok(table_preview(open.into_iter().map(|(_, n)| n).collect(), tab, cells, Some(total)))
+}
+
+#[test]
+fn previews_show_the_first_cells() {
+    let row = |cells: &str| format!("{}<row>{cells}</row></sheetData></worksheet>", sheet_start());
+    let text = |s: &str| { let mut out = String::from(r#"<c t="inlineStr"><is><t>"#); cell_text(&mut out, s); out + "</t></is></c>" };
+    let bytes = workbook(vec![("Plan".into(), row(&text("Desk & chair"))), ("Costs".into(), row(&text("<b>"))) ]).unwrap();
+    let p = preview("xlsx", &bytes, 1);
+    assert_eq!((p["sheets"].clone(), p["rows"].clone(), p["more"].clone()), (serde_json::json!(["Plan", "Costs"]), serde_json::json!([["<b>"]]), false.into()));
+    assert!(preview("xlsx", &bytes, 2)["note"].as_str().unwrap().starts_with("No such worksheet"));
+    assert!(preview("xlsx", b"no", 0)["note"].is_string());
+    assert!(preview("xls", &office::compound("Workbook"), 0)["note"].as_str().unwrap().contains("save it as .xlsx"));
+    assert_eq!(preview("csv", "name;cost\nLamp;2,5\n".as_bytes(), 0)["rows"], serde_json::json!([["name", "cost"], ["Lamp", "2,5"]]));
+    assert_eq!(preview("csv", "a,b\nonly\n".as_bytes(), 0)["rows"], serde_json::json!([["a", "b"], ["only", ""]]));
+    let long = preview("csv", format!("{}\n", vec!["x"; 60].join(",")).repeat(300).as_bytes(), 0);
+    assert_eq!((long["rows"].as_array().unwrap().len(), long["rows"][0].as_array().unwrap().len()), SHOWN);
+    assert_eq!((long["more"].clone(), long["wide"].clone()), (true.into(), true.into()));
+    assert_eq!(preview("csv", b"", 0)["rows"], serde_json::json!([]));
+}
+
 fn integer(v: Option<&Value>, default: i64) -> Result<i64> {
     match v {
         None | Some(Value::Null) => Ok(default),

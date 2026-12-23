@@ -1821,6 +1821,28 @@ function video(x, size) {
       : h('video', { src, controls: true, playsinline: true, preload: 'none', style, 'aria-label': title }),
     x.caption && h('div', { class: 'muted' }, text(x.caption)));
 }
+/** The first rows of a spreadsheet, with a button for each of its sheets. */
+function sheetPreview(id, file, height, disabled) {
+  const box = h('div', { class: 'sheet-preview', inert: disabled }, 'Loading preview…');
+  let last = 0;
+  const show = (tab, focus) => {
+    const mine = ++last;
+    return api('GET', 'documents/' + encodeURIComponent(id) + '?preview=sheet&tab=' + tab).then(p => {
+      if (mine !== last) return;
+      if (p.note) return fill(box, h('span', { class: 'muted' }, p.note));
+      const cut = [p.more && `the first ${p.rows.length} rows` + (p.total ? ` of ${p.total.toLocaleString()}` : ''), p.wide && `the first ${p.rows[0].length} columns`].filter(Boolean).join(' and ');
+      fill(box, p.sheets.length > 1 && h('div', { class: 'sheet-tabs', role: 'group', 'aria-label': 'Sheets' }, p.sheets.map((name, i) =>
+        h('button', { type: 'button', class: 'btn small', 'aria-pressed': String(i === p.tab), onclick: () => show(i, true) }, name))),
+      p.rows.length ? h('div', { class: 'scroll', role: 'region', tabindex: 0, 'aria-label': (p.sheets[p.tab] || file) + ' preview', style: { maxHeight: height, overflow: 'auto' } },
+        h('table', { class: 'table' }, h('tbody', {}, p.rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))))
+        : h('span', { class: 'muted' }, 'This sheet is empty'),
+      cut && h('div', { class: 'muted' }, `Shows ${cut}. Download the file to see everything.`));
+      if (focus) box.querySelector('[aria-pressed=true]')?.focus();
+    }).catch(e => { if (mine === last) fill(box, h('span', { class: 'muted' }, e.message)); });
+  };
+  show(0);
+  return box;
+}
 function viewer(v, cx) {
   const id = v.document?.id ?? v.document;
   if (!id) return wrap(v, cx, h('span', { class: 'muted' }, 'Choose a document'));
@@ -1829,17 +1851,19 @@ function viewer(v, cx) {
   api('GET', 'documents/' + encodeURIComponent(id) + '?preview=card').then(({ name, ext, size }) => {
     const kind = ext.toLowerCase(), file = ext ? name + '.' + ext : name;
     const office = ['docx', 'pptx', 'odt', 'odp'].includes(kind);
-    const inline = office || ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'txt', 'md', 'csv', 'tsv', 'json', 'log'].includes(kind);
+    const sheet = ['xlsx', 'xls', 'csv', 'tsv'].includes(kind);
+    const inline = office || ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'txt', 'md', 'json', 'log'].includes(kind);
     const page = Number(plain(v.initialPageDisplay)), phrase = text(v.highlightedText).trim();
     const options = [];
     if (Number.isSafeInteger(page) && page > 0) options.push('page=' + page);
     if (phrase) options.push('search=' + encodeURIComponent(phrase));
     const fragment = kind === 'pdf' && options.length ? '#' + options.join('&') : '';
-    const symbol = { doc: 'file-word', docx: 'file-word', xls: 'file-excel', xlsx: 'file-excel', ppt: 'file-powerpoint', pptx: 'file-powerpoint', pdf: 'file-pdf' }[kind] || 'file';
+    const symbol = { doc: 'file-word', docx: 'file-word', xls: 'file-excel', xlsx: 'file-excel', csv: 'file-excel', ppt: 'file-powerpoint', pptx: 'file-powerpoint', pdf: 'file-pdf' }[kind] || 'file';
     fill(card, h('div', {}, icon(symbol), ' ', h('strong', {}, file), h('span', { class: 'muted' }, ' · ' + size.toLocaleString() + ' bytes')),
       office && h('div', { class: 'muted' }, kind === 'pptx' ? 'Text preview of slide 1' : 'Text preview'),
       inline && h('iframe', { src: url + '?preview=1' + fragment, inert: v.disabled, title: text(v.altText || v.label) || file,
         style: { width: '100%', border: '0', height: HEIGHT[v.height] || '420px' } }),
+      sheet && sheetPreview(id, file, HEIGHT[v.height] || '420px', v.disabled),
       !v.disabled && !v.hideDownload && h('a', { href: url, download: true }, icon('download'), ' Download document'));
   }).catch(e => fill(card, h('span', { class: 'muted' }, e.message)));
   return wrap(v, cx, card);

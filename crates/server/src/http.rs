@@ -384,7 +384,12 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             }
             let Some(x) = h.c.borrow_mut().query_opt("select name,ext,bytes,object_key,size from pp_document where id=$1", &[id])? else { return deny(404, "This document doesn't exist") };
             let e: String = x.get(1);
+            let sheet = r.q("preview").as_deref() == Some("sheet");
+            // Known before the file is read, so a very large one costs nothing
+            if sheet && !matches!(e.to_ascii_lowercase().as_str(), "xlsx" | "xls" | "csv" | "tsv") { return deny(400, "Only spreadsheets have this preview") }
+            if sheet && x.get::<_, i64>(4) > 16 << 20 { return Ok(Resp::json(json!({ "note": "This file is too large to preview. Download the file to open it." }))) }
             let bytes = crate::documents::read(&app.cfg, &x, 2)?;
+            if sheet { return Ok(Resp::json(crate::excel::preview(&e.to_ascii_lowercase(), &bytes, r.q("tab").and_then(|n| n.parse().ok()).unwrap_or(0)))) }
             // Never serve Office files as active content. Regular downloads stay attachments.
             if r.q("preview").as_deref() == Some("1") {
                 if e.eq_ignore_ascii_case("pdf") && bytes.starts_with(b"%PDF-") { return Ok(Resp::bytes("application/pdf", bytes)) }

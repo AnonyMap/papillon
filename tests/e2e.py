@@ -2735,6 +2735,11 @@ def main():
     eq("OpenDocument text", office("odt", "content.xml", "<p>Open <span>Office</span></p>"), "Open Office")
     for xml in ("<p>", "<p>" + "x" * (1 << 20) + "</p>"):
         check("bad or oversized XML falls back to the download", office("odt", "content.xml", xml).startswith("Preview unavailable"))
+    data = base + "/" + adm.upload("costs.csv", b"item,cost\n<b>Lamp</b>,2\n")
+    eq("a CSV file previews as a table", adm("GET", data + "?preview=sheet")[1]["rows"], [["item", "cost"], ["<b>Lamp</b>", "2"]])
+    eq("spreadsheet preview permission", ana("GET", data + "?preview=sheet")[0], 403)
+    eq("a broken workbook says so", "Download the file" in adm("GET", base + "/" + adm.upload("bad.xlsx", b"no") + "?preview=sheet")[1]["note"], True)
+    eq("only spreadsheets have a sheet preview", adm("GET", text_url + "?preview=sheet")[0], 400)
     for kind in ("fileUploadField", "signatureField"):
         def attachment(initial):
             return Screen(adm, kind="preview", expression=f'a!localVariables(local!doc: {initial}, a!{kind}(label: "Attach", value: local!doc, saveInto: local!doc))')

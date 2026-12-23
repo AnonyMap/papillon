@@ -17,6 +17,7 @@ from slow_browser import slow_browser
 from large_screens import large_screens
 from editor_browser import designer_edits, expression_edits
 from print_browser import print_pages
+from viewer_browser import spreadsheet_viewer
 from workbench import workbench
 import builders
 URL, OUT = (sys.argv + ["http://127.0.0.1:8080", "/tmp"])[1:3] if len(sys.argv) > 2 else ((sys.argv + ["http://127.0.0.1:8080"])[1], None)
@@ -477,6 +478,7 @@ with sync_playwright() as p:
     expression_edits(slow)
     paper = adm.context.new_page()
     print_pages(paper, URL)
+    spreadsheet_viewer(paper, URL)
     paper.close()
     large_screens(slow)
     slow_browser(slow, URL)

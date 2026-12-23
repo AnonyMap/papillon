@@ -604,11 +604,13 @@ anonymous portal.
 
 [Document Viewer](https://docs.appian.com/suite/help/26.12/Document_Viewer_Component.html) shows a file card with a download link.
 For PDFs it passes a positive `initialPageDisplay` and an encoded `highlightedText` search to the browser. Page jumps and highlighting depend on the PDF reader. A disabled viewer blocks interaction and hides the download link. PDF, common raster
-images and plain text can open inline. Markdown, JSON, CSV, TSV and logs
-display as plain text. DOCX, ODT, ODP and the first numbered PPTX slide
+images and plain text can open inline. Markdown, JSON and logs
+display as plain text. XLSX, CSV and TSV files up to 16 MiB show their first 200 rows and
+50 columns as a table, one visible sheet at a time, with the values Excel last saved
+(no formulas are run). Charts, colors and merged cells aren't drawn. DOCX, ODT, ODP and the first numbered PPTX slide
 can show an unformatted text excerpt (8 KiB). The archive must fit in
 8 MiB with at most 2,048 files and the selected XML in 1 MiB and 50,000 nodes.
-Other formats, including legacy Office files and spreadsheets, have a
+Other formats, including legacy Office files, have a
 download card. The viewer requires the same permissions as the download.
 It never sends a document to a third-party viewer.
 
