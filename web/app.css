@@ -499,9 +499,12 @@ main.portal:has(> .screen > .header-page:only-child, > .screen > .form > .full-h
   .dialog > header, .dialog > footer { padding: 10px 12px; flex-wrap: wrap; }
   .dialog > header h2 { flex: 1; min-width: 0; }
   .dialog-body { padding: 12px; }
+  .dz-banner { flex-wrap: wrap; }
+  .dz-banner .grow { flex-basis: 100%; }
   .screen, .dialog-body, .screen .ctl { min-width: 0; overflow-wrap: anywhere; }
   :is(.screen, .dialog-body) .table :is(th, td, .ctl) { overflow-wrap: break-word; }
   :is(.screen, .dialog) :is(.btn, .icon-btn, .sort, .opts label, .user-filters label, summary, button.linkish) { min-height: 44px; }
+  .screen .btn.file-button[data-size] { min-height: 44px; }
   :is(.screen, .dialog) :is(.icon-btn, .tip) { min-width: 40px; min-height: 40px; }
   :is(.screen, .dialog) .btn { max-width: 100%; white-space: normal; }
   .screen :is(input, textarea, select) { max-width: 100%; min-width: 0; font-size: max(16px, 1em); }
