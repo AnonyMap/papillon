@@ -534,7 +534,13 @@ def studio(g, url, tag, shot, done, network=True):
     g.reload(); expect(address).to_have_value(path); expect(quota).to_have_value("120"); expect(caller).to_have_value("20"); done("Ctrl+S saves both Web API limits and address while typing")
 
     # Process
-    create("Process Model", f"{tag} Flow"); expect(g.locator(".node")).to_have_count(2); g.locator(".node").first.press("Space")
+    g.goto(app); button("New").click(); g.locator(".mega").get_by_role("menuitem", name="Record Type", exact=True).click()
+    expect(dlg().get_by_label("Name", exact=True)).not_to_have_value(""); press("Create"); expect(dlg().get_by_role("alert")).to_contain_text("Add a name after"); press("Cancel")
+    create("Process Model", f"{tag} Flow"); expect(g.locator(".node")).to_have_count(2)
+    # With nothing selected, a step lands in the middle, on the flow from start to end. It must join it, not only cover it.
+    g.locator(".pane .pal button", has_text="User input task").first.click(); expect(g.locator(".node")).to_have_count(3); expect(g.locator(".flow")).to_have_count(2)
+    g.locator(".modeler").focus(); g.keyboard.press("Control+z"); expect(g.locator(".node")).to_have_count(2); expect(g.locator(".flow")).to_have_count(1)
+    g.locator(".node").first.press("Space")
     expect(g.locator(".node.on")).to_be_focused()
     step = lambda n: g.locator(".pane .pal button", has_text=n).first
     step("Script task").click(); expect(g.locator(".node")).to_have_count(3); g.locator(".node.on").dblclick(); expect(dlg()).to_be_visible(); button("General", dlg()).click(); dlg().get_by_label("Name", exact=True).fill("Work it out"); press("Done"); expect(g.locator(".node", has_text="Work it out")).to_be_visible()
@@ -604,7 +610,7 @@ def studio(g, url, tag, shot, done, network=True):
     button("Time limits", dlg()).click()
     dlg().get_by_label("Deadline", exact=True).select_option("after"); dlg().get_by_label("Deadline: unit").select_option("hours")
     press("Add escalation"); press("Add a time limit"); dlg().get_by_label("Step to go to").select_option(label="Work it out"); shot(g, "designer-task-limits")
-    press("Done"); expect(g.locator(".toast").last).to_contain_text("Each escalation"); dlg().get_by_role("button", name="Remove escalation").click(); press("Done")
+    press("Done"); expect(g.locator(".toast").last).to_contain_text("each escalation"); dlg().get_by_role("button", name="Remove escalation").click(); press("Done")
     expect(g.locator(".flow.exception")).to_have_count(1); done("a task's deadline and time limit are set in the modeler, and the time limit is drawn")
     g.get_by_role("button", name="Edit swim lanes").click(); press("Add lane"); dlg().get_by_label("Name of lane 1").fill("Managers"); press("Add lane"); dlg().get_by_label("Name of lane 2").fill("Staff"); press("Done")
     expect(g.locator(".lane")).to_have_count(2); expect(g.locator(".lane-label").first).to_contain_text("Managers"); shot(g, "designer-lanes"); done("swim lanes are added and drawn")

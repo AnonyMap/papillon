@@ -96,7 +96,10 @@ export async function open([a, id, obj]) {
 
 /** Lets the person choose an object. Resolves to it, or to null. */
 export async function pick(title, test, reports = false) {
-  const all = (await stay(objects())).filter(test);
+  // Inside an application, its own objects come first
+  const app = /^\/suite\/design\/app\/([^/]+)/.exec(location.pathname)?.[1];
+  const [every, mine] = await stay(Promise.all([objects(), app ? objects(app) : []])), own = new Set(mine.map(o => o.uuid));
+  const all = every.filter(test).sort((a, b) => own.has(b.uuid) - own.has(a.uuid));
   if (reports) all.unshift({ kind: 'processReport', name: 'My Tasks', uuid: 'My Tasks' });
   return new Promise(done => {
     const box = h('div', { class: 'pal switch' }), q = input('', { type: 'search', placeholder: 'Find by name', 'aria-label': 'Find by name', oninput: () => draw() });
@@ -131,6 +134,7 @@ export async function createBox(kind, app, done, opener) {
   const [all, mine, home] = await Promise.all([objects(), app ? objects(app) : [], app ? api('GET', 'studio/objects/' + enc(app)) : null]);
   const prefix = home ? objectPrefix(home.name, home.data.prefix || '') : '', code = ['rule', 'interface', 'constant', 'decision', 'integration', 'aiSkill', 'datatype', 'translationSet'].includes(kind);
   const n = input(prefix && kind !== 'application' ? prefix + (code ? '_' : ' ') : ''), desc = h('textarea', { rows: 2 }), parts = [field('Name', n, code ? 'Letters, numbers and _' : null), field('Description', desc)], get = {};
+  const start = n.value; let named = false; n.addEventListener('input', () => { named = true; });
   const slug = () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), follow = (e, f) => { const s = () => { if (!e.dataset.own) e.value = f(); }; n.addEventListener('input', s); e.addEventListener('input', () => { e.dataset.own = 1; }); s(); };
   const inside = HOLDS[kind]; let inherits = () => false, newFolder = null, madeFolder = null;
   if (inside) { const here = all.filter(o => inside.includes(o.kind)), own = mine.filter(o => inside.includes(o.kind)), first = own.find(o => kind === 'document' ? o.kind === 'folder' : true) || own[0], must = kind === 'document', f = select([...(must ? [] : [['', kind === 'folder' ? 'No knowledge center' : 'No folder']]), ...here.map(x => [x.uuid, x.name])], ['rulesFolder'].includes(kind) ? '' : first?.uuid || ''); if (must) {
@@ -228,6 +232,8 @@ export async function createBox(kind, app, done, opener) {
   }));
   here();
   const created = dialog('Create ' + (KIND[kind] || kind), h('form', { onsubmit: e => e.preventDefault() }, parts, problem), [['Cancel', () => {}], ['Create', async () => {
+    // The prefix alone, as the box filled it in, isn't a name yet
+    if (!named && prefix && n.value === start) return invalid(n, `Add a name after ${start.trim()}.`);
     if (!n.value.trim()) return invalid(n, 'Enter a name for this ' + (KIND[kind] || kind).toLowerCase() + '.');
     if (appPrefix && /[^\p{L}\p{N}]/u.test(appPrefix.value.trim())) return invalid(appPrefix, 'Use only letters and numbers in the prefix, for example FD.');
     const x = Object.fromEntries(Object.entries(get).map(([k, f]) => [k, f()])); let r;

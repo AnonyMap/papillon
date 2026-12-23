@@ -3166,7 +3166,7 @@ def main():
     proof = lambda: find(form.ui, labelled("Proof"))
     small, large = adm.upload("a.txt", b"123"), adm.upload("b.exe", b"1234567")
     check("an empty upload passes checks on fv!files", form.status == 200 and not [x for x in proof().get("validations") or [] if x], form.r)
-    c, r = form.send("Proof", [small]); eq("fileNames names the upload from fv!file", (c, proof()["value"]["label"]), (200, "Proof_ a 3"))
+    c, r = form.send("Proof", [small]); eq("fileNames names the upload from fv!file", (c, proof()["value"]["label"]), (200, "Proof_ a 3")); eq("an upload shows its extension beside its name", proof()["value"]["ext"], "txt")
     form.send("Proof", [small, large]); eq("validations read each file's extension and size", [x for x in proof()["validations"] if x], ["One is enough", "No programs", "Too big"])
     eq("a file already there keeps its name", proof()["value"][0]["label"], "Proof_ a 3")
     eq("and they stop the form", len(form.send("Go")[1].get("problems", [])) >= 3, True)

@@ -435,6 +435,7 @@ function fileButton(v, label, onclick, input) {
 function upload(v, cx) {
   const id = v['#id'], pending = cx.uploads?.get(id);
   const cur = list(v.value), actions = list(v.documentActions);
+  const named = d => (d.label || 'Document') + (d.ext ? '.' + d.ext : '');
   const edit = (d, action) => {
     const name = action === 'EDIT_NAME', title = name ? 'Edit name' : 'Edit description';
     const control = h(name ? 'input' : 'textarea', { value: (name ? d.upload.name : d.upload.description) ?? '', maxlength: name ? 200 : 4000, rows: name ? null : 4 });
@@ -453,7 +454,7 @@ function upload(v, cx) {
     if (name) control.select();
   };
   const file = d => {
-    const portal = cx.go?.portalPage, label = portal ? d.upload?.name || 'Uploaded file' : d.label || 'Document';
+    const portal = cx.go?.portalPage, label = portal ? d.upload?.name || 'Uploaded file' : named(d);
     const download = !portal && (v.documentActions == null || actions.includes('DOWNLOAD'));
     const preview = !portal && actions.includes('PREVIEW') && (() => dialog(label, viewer({ document: d, height: 'EXTRA_TALL', hideDownload: !download }, cx), [], 'big'));
     const edits = d.upload && !v.readOnly && !v.disabled && !cx.design && (!portal || cx.go.upload)
@@ -469,7 +470,7 @@ function upload(v, cx) {
         ]) }, 'Actions')];
   };
   const names = h('ul', { class: 'files', style: cur.length && v.showBorder !== false ? { border: '1px solid var(--line)', padding: '8px' } : null }, cur.map((d, i) => h('li', { title: d.upload?.description ?? v.fileDescriptions?.[i], style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' } }, icon('file'), file(d),
-    !v.readOnly && !v.disabled && (!cx.go?.portalPage || cx.go.upload) && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + (d.label || 'file'), title: 'Remove', onclick: () => cx.uploads?.has(id) ? toast('Wait for the upload to finish', true) : change(v, cx, cur.filter(x => x !== d).map(x => x.id)) }, icon('times')))));
+    !v.readOnly && !v.disabled && (!cx.go?.portalPage || cx.go.upload) && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + named(d), title: 'Remove', onclick: () => cx.uploads?.has(id) ? toast('Wait for the upload to finish', true) : change(v, cx, cur.filter(x => x !== d).map(x => x.id)) }, icon('times')))));
   if (v.readOnly || cx.go?.portalPage && !cx.go.upload) return wrap(v, cx, names);
   const expanded = v.dropZoneStyle === 'EXPANDED';
   const e = h('input', { type: 'file', 'aria-label': text(v.label) || 'Upload', accept: cx.go?.portalPage ? '.pdf,.png,.jpg,.jpeg' : null, multiple: v.maxSelections !== 1, disabled: v.disabled, onchange: () => send([...e.files]) });
