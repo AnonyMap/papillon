@@ -17,7 +17,46 @@ export async function open(seg) {
   if (a === 'records' && r[0]) return lone({ kind: 'recordList', type: r[0] }, 'home', 'Done');
   return home();
 }
-function taskList(tasks) {
+// Keep the last submitted search across task navigation, including chained tasks.
+let inbox = {};
+const taskSize = 50;
+function taskPath(state) {
+  const { user, ...params } = state;
+  return 'home?' + new URLSearchParams({ ...params, size: taskSize });
+}
+function taskPanel(d, state) {
+  const panel = h('section', { class: 'block list-table inbox' });
+  let revision = 0;
+  async function show(next) {
+    const ticket = ++revision, data = await stay(api('GET', taskPath(next)));
+    if (ticket !== revision) return;
+    inbox = next;
+    render(data, next);
+  }
+  function render(data, current) {
+    const { q = '', priority = '', overdue = false, sort = 'newest', offset = 0 } = current;
+    const search = h('input', { type: 'search', placeholder: 'Task, process or ID', 'aria-label': 'Task, process or ID', value: q });
+    const select = (label, value, options) => h('select', { 'aria-label': label, style: { width: 'auto' } },
+      options.map(([v, name]) => h('option', { value: v, selected: v === value }, name)));
+    const level = select('Priority', priority, [['', 'All priorities'], ['0', 'High'], ['1', 'Normal'], ['2', 'Low']]);
+    const order = select('Sort tasks', sort, [['newest', 'Newest first'], ['deadline', 'Earliest deadline'], ['priority', 'High priority first']]);
+    const late = h('input', { type: 'checkbox', checked: overdue });
+    const apply = () => show({ user: current.user, q: search.value, priority: level.value, overdue: late.checked, sort: order.value });
+    const page = delta => show({ ...current, offset: offset + delta });
+    fill(panel, h('h2', {}, 'Your tasks'),
+      h('form', { class: 'row', onsubmit: act(ev => { ev.preventDefault(); return apply(); }) },
+        search, level, h('label', { class: 'one' }, late, 'Overdue'), order,
+        h('button', { class: 'btn primary', type: 'submit' }, 'Search'), btn('Reset', () => show({ user: current.user }))),
+      (offset || data.moreTasks) ? h('div', { class: 'row' },
+        btn('Newer', () => page(-taskSize), 'small', { disabled: !offset }),
+        data.tasks.length ? `${offset + 1}–${offset + data.tasks.length}` : 'No more tasks',
+        btn('Older', () => page(taskSize), 'small', { disabled: !data.moreTasks })) : null,
+      taskList(data.tasks, offset || q || priority || overdue));
+  }
+  render(d, state);
+  return panel;
+}
+function taskList(tasks, filtered = false) {
   const due = tasks.some(x => x.deadline);
   const deadline = x => {
     if (!x) return '–';
@@ -28,14 +67,15 @@ function taskList(tasks) {
   return listTable(['Task', 'From', 'Waiting since', ...(due ? ['Due'] : [])], tasks.map(x => [
     [link('/suite/tasks/' + x.id, x.name), x.priority === 1 ? null : h('span', { class: 'badge' + (x.priority === 0 ? ' warn' : ''), style: { marginLeft: '8px' } }, x.priority === 0 ? 'High priority' : 'Low priority')],
     x.processPaused ? x.process + ' · Process paused' : x.process, ago(x.at), ...(due ? [deadline(x.deadline)] : [])
-  ]), 'Nothing is waiting for you.');
+  ]), filtered ? 'No matching tasks on this page.' : 'Nothing is waiting for you.');
 }
 function processAlerts(d) {
   return (d.processAlerts || []).map(a => h('div', { class: 'row block' }, h('strong', {}, a.message),
     btn('Dismiss', async ev => { const row = ev.currentTarget.closest('.block'); await api('POST', 'process-alerts/' + a.id + '/dismiss', {}); row.remove(); }, 'small')));
 }
 async function home() {
-  const here = visit(), d = await api('GET', 'home');
+  const user = session.user.username, state = inbox.user === user ? inbox : { user };
+  const here = visit(), d = await api('GET', taskPath(state));
   here();
   shell('home', [h('div', { class: 'head' }, h('h1', {}, 'Home')),
     processAlerts(d),
@@ -44,7 +84,7 @@ async function home() {
       btn('Dismiss', async ev => { const row = ev.currentTarget.closest('.block'); await api('POST', 'reply-alerts/' + a.id + '/dismiss', {}); row.remove(); }, 'small'))),
     d.mentions.map(m => h('div', { class: 'row block' }, link('/suite/news?entry=' + m.entry, 'You were mentioned in ' + m.feed),
       btn('Dismiss', async ev => { await api('POST', 'mentions/' + m.id + '/dismiss', {}); ev.target.closest('.block').remove(); }, 'small'))),
-    h('section', { class: 'block' }, h('h2', {}, `Your tasks${d.tasks.length ? ` (${d.tasks.length})` : ''}`), taskList(d.tasks)),
+    taskPanel(d, state),
     d.reports.length > 0 && h('section', { class: 'block' }, h('h2', {}, 'Reports'), h('div', { class: 'apps' }, d.reports.map(s => { const a = link('/suite/reports/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; }))),
     h('section', { class: 'block' }, h('h2', {}, 'Apps'), d.sites.length ? h('div', { class: 'apps' }, d.sites.map(s => { const a = link('/suite/sites/' + enc(s.url), h('strong', {}, s.name), s.description && h('p', {}, s.description)); a.className = 'app-link'; return a; })) : h('p', { class: 'muted' }, session.user.role === 'user' ? 'You don’t have access to any apps yet. Ask an administrator.' : `No sites yet. Build or import an application in ${term('designer')}.`))], 'Home', '', d.branding);
 }

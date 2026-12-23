@@ -113,7 +113,11 @@ fn sheet_preview(ext: &str, bytes: &[u8], tab: usize) -> Result<serde_json::Valu
         for (i, v, _) in page.remove(&r).unwrap_or_default() { out[i] = short(&v.to_text()) }
         out
     }).collect();
-    Ok(table_preview(open.into_iter().map(|(_, n)| n).collect(), tab, cells, Some(total)))
+    let mut result = table_preview(open.into_iter().map(|(_, n)| n).collect(), tab, cells, Some(total));
+    if book.root_element().children().any(|n| n.is_comment() && n.text() == Some(combine::OMITTED)) {
+        result["warning"] = serde_json::json!(combine::OMITTED);
+    }
+    Ok(result)
 }
 
 #[test]
@@ -699,6 +703,10 @@ fn workbook(sheets: Vec<(String,String)>) -> Result<Vec<u8>> {
 }
 /// Sheets with their name, content and, for one that is hidden, how.
 fn package(sheets: Vec<(String,String,Option<&'static str>)>, styles: Option<String>, mac: bool) -> Result<Vec<u8>> {
+    package_with_names(sheets, styles, mac, "")
+}
+
+fn package_with_names(sheets: Vec<(String,String,Option<&'static str>)>, styles: Option<String>, mac: bool, names: &str) -> Result<Vec<u8>> {
     use std::io::{Cursor, Write};
     ensure!(!sheets.is_empty(), "Missing worksheets");
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -747,6 +755,7 @@ fn package(sheets: Vec<(String,String,Option<&'static str>)>, styles: Option<Str
     }
     write("[Content_Types].xml", &(types + "</Types>"))?;
     book.push_str("</sheets>");
+    book.push_str(names);
     if recalculate { book.push_str(r#"<calcPr calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"/>"#); }
     write("xl/workbook.xml", &(book + "</workbook>"))?;
     write("xl/_rels/workbook.xml.rels", &(links + "</Relationships>"))?;
