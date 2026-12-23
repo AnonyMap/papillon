@@ -1,5 +1,5 @@
 // Application drafts live in this tab. Only Build it sends a plan to Designer for creation.
-import { h, fill, dialog, field, input, select, btn, session, api, go, confirmBox } from './core.js';
+import { h, fill, dialog, field, input, select, btn, session, api, go, confirmBox, onPage } from './core.js';
 import { encodeDocument, forgetNames } from './expr.js';
 import { comparePlans } from './plan-diff.js';
 import { term } from './terms.js';
@@ -11,10 +11,11 @@ const blankRecord = () => ({ name: '', fields: [{ name: 'title', type: 'Text' }]
 const blankProcess = record => ({ name: '', record, steps: [{ type: 'start', name: 'Start' }, { type: 'write', name: 'Save' }] });
 
 export async function describe(name, prefix, description, app) {
-  const path = 'studio/plans' + (app ? '/' + encodeURIComponent(app) : '');
+  const here = onPage(), path = 'studio/plans' + (app ? '/' + encodeURIComponent(app) : '');
   const existing = app && await api('GET', path);
   if (existing) ({ name, prefix } = existing);
-  const references = existing ? existing.records.filter(r => r.fields.some(f => f.name === 'id' && f.type === 'Integer key')).map(r => r.name) : [];
+  const references = type => (existing?.records || []).filter(r => r.fields.some(f =>
+    type === 'Integer' ? f.type === 'Integer key' : type === 'Text' && /^(Text|UUID) key$/i.test(f.type))).map(r => r.name);
   const trimmedNote = () => note('Existing application summary trimmed. Some objects, fields or relationships were omitted. Check the design before building.');
   function inventory() {
     return existing && h('details', { open: true }, h('summary', {}, name + ' · ' + prefix + ' · Existing objects (read only)'),
@@ -27,6 +28,7 @@ export async function describe(name, prefix, description, app) {
   }
   const key = 'pp-plan-' + session.user.username + (app ? '/' + app : '');
   const ai = await api('GET', 'studio/ai').catch(() => ({}));
+  here();
   const enabled = ai.enabled && !ai.valid;
   let draft;
   try { draft = JSON.parse(sessionStorage.getItem(key)); } catch { /* storage disabled */ }
@@ -122,7 +124,9 @@ export async function describe(name, prefix, description, app) {
     if (app) Object.assign(p, { name, prefix });
     const personas = [...p.personas, ...(existing?.groups || [])];
     const records = p.records.map(r => r.name), processes = p.processes.map(m => m.name);
-    const pageTargets = page => page.type === 'form' ? processes : records;
+    const oldTargets = page => page.type === 'form' ? existing?.processes || [] : (existing?.records || []).map(r => r.name);
+    const pageTargets = page => [...(page.type === 'form' ? processes : records), ...oldTargets(page)];
+    const choices = (r, f) => [...(f.type === 'Integer' ? records.filter(n => n && n !== r.name) : []), ...references(f.type)];
     const tabs = ['Overview', 'Records', 'Processes', 'Pages', 'Revisions'];
     const change = fn => { fn(); persist(); draw(); };
     function text(label, obj, k, rename) {
@@ -161,7 +165,7 @@ export async function describe(name, prefix, description, app) {
       }));
       const links = p.records.flatMap(r => r.fields.filter(f => f.references).map(f => {
         const target = records.includes(f.references) ? 'new record ' + full(f.references)
-          : references.includes(f.references) ? 'existing record ' + f.references
+          : references(f.type).includes(f.references) ? 'existing record ' + f.references
           : 'check record ' + f.references;
         return full(r.name) + '.' + f.name + ' → ' + target;
       }));
@@ -174,14 +178,14 @@ export async function describe(name, prefix, description, app) {
         lines('New records', p.records.map(r => full(r.name) + ' · ' + (r.fields.length + 1) + ' fields including id · ' + (r.rows?.length || 0) + (r.rows?.length === 1 ? ' sample row' : ' sample rows'))),
         p.records.length > 0 && note('Each record gets a table, forms, a summary and actions. Planned processes replace the default create action.'),
         lines('New processes', p.processes.map(m => full(m.name) + ' → ' + full(m.record))),
-        lines('New site · ' + site, p.pages.map(x => x.name + ' (' + x.type + ') → ' + full(x.target))),
+        lines('New site · ' + site, p.pages.map(x => x.name + ' (' + x.type + ') → ' + (oldTargets(x).includes(x.target) ? x.target : full(x.target)))),
         missing.map(msg => h('p', { class: 'error' }, msg))
       ], [['Back to plan', () => {}], ['Build it', () => {
         run('Building…', async () => {
           const result = await api('POST', path + '/build', p);
           box.close();
           try { sessionStorage.removeItem(key); sessionStorage.removeItem('pp-apps'); } catch { /* storage disabled */ }
-          forgetNames(); go('/papillon/suite/design/app/' + result.uuid);
+          forgetNames(); here(); go('/papillon/suite/design/app/' + result.uuid);
         });
       }, 'primary']]);
     }
@@ -235,7 +239,7 @@ export async function describe(name, prefix, description, app) {
           else delete v[f.name];
         }
       }),
-      f.type === 'Integer' && choose('References', f, 'references', [['', 'None'], ...records.filter(n => n && n !== r.name), ...references], n => { if (!n) delete f.references; }),
+      (f.type === 'Integer' || choices(r, f).length > 0 || f.references) && choose('References', f, 'references', [['', 'None'], ...choices(r, f)], n => { if (!n) delete f.references; }),
       remove(r.fields, j, () => { for (const v of r.rows || []) delete v[f.name]; }))), add('Add field', r.fields, () => ({ name: '', type: 'Text' })),
       r.rows?.length > 0 && [h('h4', {}, 'Sample rows to insert'), samples],
       btn('Add sample row', () => change(() => (r.rows ??= []).push({})), 'small'));
@@ -263,13 +267,13 @@ export async function describe(name, prefix, description, app) {
       Processes: () => [note('Start with a form and include one write. A gateway after a task continues on approval and ends on decline. Without a process, records get a simple create form.'), p.processes.map(process), add('Add process', p.processes, () => blankProcess(records[0] || ''))],
       Pages: () => [note(app ? 'Optional. These pages open on a new site named after the first page. Existing sites stay unchanged.' : 'Lists and dashboards show records. Forms start processes.'), p.pages.map((x, i) => row(text('Page name', x, 'name'),
         choose('Page type', x, 'type', ['list', 'dashboard', 'form'], () => { x.target = pageTargets(x)[0] || ''; }),
-        choose('Target', x, 'target', pageTargets(x)), remove(p.pages, i))), add('Add page', p.pages, () => ({ name: '', type: 'list', target: records[0] || '' }))],
+        choose('Target', x, 'target', pageTargets(x)), remove(p.pages, i))), add('Add page', p.pages, () => ({ name: '', type: 'list', target: pageTargets({ type: 'list' })[0] || '' }))],
       Revisions: revisions
     };
     const tabsBar = row(tabs.map(t => btn(t, () => { tab = t; draw(); box.el.scrollTop = 0; }, t === tab ? 'primary' : '', { 'aria-pressed': String(t === tab) })));
     const missing = [];
     for (const r of p.records) for (const f of r.fields)
-      if (f.references && !records.includes(f.references) && !references.includes(f.references)) missing.push(r.name + ' / ' + f.name + ' references missing record ' + f.references);
+      if (f.references && !choices(r, f).includes(f.references)) missing.push(r.name + ' / ' + f.name + ' references missing record ' + f.references);
     for (const m of p.processes) {
       if (m.record && !records.includes(m.record)) missing.push(m.name + ' needs a replacement for record ' + m.record);
       for (const x of m.steps) if (x.type === 'task' && !personas.includes(x.persona)) missing.push('Choose a persona for ' + x.name);
@@ -278,6 +282,7 @@ export async function describe(name, prefix, description, app) {
     fill(panel, tabsBar, adminNote(), draft.summaryTrimmed && !existing?.trimmed && trimmedNote(), missing.map(msg => h('p', { class: 'error' }, msg)),
       tab === 'Overview' && draft.problems?.length > 0 && [h('h3', {}, 'Problems in the AI draft'), draft.problems.map(note)],
       sections[tab]());
+    if (document.activeElement === document.body) tabsBar.querySelector('[aria-pressed=true]')?.focus();
     if (!footer.isConnected) box.el.append(footer);
     fill(footer, status, btn('Save and close', () => { persist(); box.close(); }),
       btn('Review build', reviewBuild, 'primary'));

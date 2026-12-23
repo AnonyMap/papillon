@@ -1,6 +1,6 @@
 import { term, product } from './terms.js';
 // Papillon Designer: the frame around every page, object editors, and the windows objects share.
-import { where, visit, Left, timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, confirmBox, session, setGuard, uid, popMenu, account, lastUse } from './core.js';
+import { where, visit, onPage, stay, Left, timeZone, fill, $, h, api, mount, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, settingReview, confirmBox, session, setGuard, uid, popMenu, account, lastUse } from './core.js';
 import { exprEditor, catalog, forgetNames } from './expr.js';
 import { describe } from './plan.js';
 import * as V from './views.js';
@@ -25,7 +25,7 @@ let typeNames = new Map();
 export const typeName = t => { const list = /\?list$/.test(t || ''), b = (t || '').replace(/\?list$/, ''), u = /recordtype:datatype\}(.+)$/.exec(b)?.[1], s = b.replace(/^\{.*\}/, ''), n = u ? typeNames.get(u) || 'Record' : TYPE[s] || s; return n + (list ? ' (list)' : ''); };
 /** A type chooser: simple types, then record types and data types. Read `.type`. */
 export async function typeBox(value = 'Text') {
-  const [c, all] = await Promise.all([catalog(), objects()]), list = /\?list$/.test(value), base = value.replace(/\?list$/, ''), simple = TYPE[base.replace(/^\{.*\}/, '')] && !/recordtype/.test(base) ? TYPE[base.replace(/^\{.*\}/, '')] : base;
+  const [c, all] = await stay(Promise.all([catalog(), objects()])), list = /\?list$/.test(value), base = value.replace(/\?list$/, ''), simple = TYPE[base.replace(/^\{.*\}/, '')] && !/recordtype/.test(base) ? TYPE[base.replace(/^\{.*\}/, '')] : base;
   const g = (l, o) => o.length > 0 && h('optgroup', { label: l }, o.map(([v, t]) => h('option', { value: v, selected: v === simple }, t))), recs = all.filter(o => o.kind === 'recordType').map(r => ['{urn:com:appian:recordtype:datatype}' + r.uuid, r.name]), dts = all.filter(o => o.kind === 'datatype').map(r => [r.uuid, r.name]), known = [...c.types, ...recs.map(x => x[0]), ...dts.map(x => x[0])].includes(simple);
   const s = h('select', { id: uid() }, g('Simple types', c.types.map(t => [t, t === 'EncryptedText' ? 'Encrypted Text' : t])), g('Record types', recs), g('Data types', dts), !known && h('option', { value: simple, selected: true }, typeName(simple))), l = h('input', { type: 'checkbox', checked: list });
   return { el: h('div', { class: 'f' }, h('label', { for: s.id }, 'Type'), s, h('label', { class: 'one', style: { marginTop: '8px' } }, l, 'List of these')), get type() { return s.value + (l.checked ? '?list' : ''); } };
@@ -46,7 +46,7 @@ export function frame({ app, obj, on, back, title, mark, tools, settings, body, 
   const at = where(), view = at[app ? 3 : 1] || '', same = [['monitor', 'insights'], ['objects', 'build', 'plugins', 'tags', 'deleted']].some(l => l.includes(view) && l.includes(on));
   if (obj ? !at.includes(obj.uuid) : at[0] !== 'design' || app && at[2] !== app.uuid || view !== (on || '') && !same) throw new Left('This page was left');
   const top = h('header', { class: 'dz-top' + (obj ? ' ed-head' : '') }, back && h('a', { class: 'icon-btn', href: back[0], title: 'Back to ' + back[1], 'aria-label': 'Back to ' + back[1], onclick: e => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); go(back[0]); } }, icon('chevron-left')), h('span', { class: 'dz-mark' }, obj || app ? kindIcon(obj?.kind || 'application') : h('img', { src: '/papillon/suite/static/logo.svg', alt: '' })), title, mark, tools,
-    h('div', { class: 'dz-end' }, tool('search', 'Go to an object (Ctrl+K)', () => switcher()), settings && tool('cog', obj ? 'Object settings' : app ? 'Application settings' : `${term('designer')} settings`, e => popMenu(e.currentTarget, settings()), { 'aria-haspopup': 'menu' }), tool('grid', 'Navigation menu', act(elsewhere), { 'aria-haspopup': 'menu' }), account(), h('span', { class: 'dz-word' }, h('img', { src: '/papillon/suite/static/logo.svg', alt: '' }), 'papillon')));
+    h('div', { class: 'dz-end' }, tool('search', 'Go to an object (Ctrl+K)', switcher), settings && tool('cog', obj ? 'Object settings' : app ? 'Application settings' : `${term('designer')} settings`, e => popMenu(e.currentTarget, settings()), { 'aria-haspopup': 'menu' }), tool('grid', 'Navigation menu', act(elsewhere), { 'aria-haspopup': 'menu' }), account(), h('span', { class: 'dz-word' }, h('img', { src: '/papillon/suite/static/logo.svg', alt: '' }), 'papillon')));
   const item = ([i, l, p, who]) => { if (who === 'admin' && session.user.role !== 'admin') return null; const a = link(p === 'users' ? '/papillon/suite/admin/users' : root + (p ? '/' + p : ''), icon(i), h('span', {}, l)); a.title = l; if ((on || '') === p) a.setAttribute('aria-current', 'page'); return a; };
   const nav = !obj && h('nav', { class: 'dz-nav' + (small ? ' small' : ''), 'aria-label': 'Navigation' }, NAV[app ? 'app' : 'env'].map(item), h('span', { class: 'grow' }), h('button', { type: 'button', class: 'dz-fold', 'aria-label': small ? 'Show names' : 'Show icons only', onclick: e => { const s = nav.classList.toggle('small'); localStorage.setItem('pp-nav', s ? 'small' : ''); e.currentTarget.setAttribute('aria-label', s ? 'Show names' : 'Show icons only'); } }, icon('chevron-left')));
   mount(h('div', { class: 'dz' }, top, h('div', { class: 'dz-body' }, nav, h('main', { class: full ? 'full' : 'dz-page' }, body), side)), obj?.name || [app?.name, NAV[app ? 'app' : 'env'].find(n => n[2] === (on || ''))?.[1]].filter(Boolean).join(' – '), product('designer'));
@@ -59,17 +59,32 @@ export function frame({ app, obj, on, back, title, mark, tools, settings, body, 
 }
 /** The grid in the header: other places to go, and the sites people use. */
 async function elsewhere(e) {
-  const at = e.currentTarget, { sites } = await api('GET', 'home'), tab = p => () => window.open(p, '_blank');
+  const at = e.currentTarget, { sites } = await stay(api('GET', 'home')), tab = p => () => window.open(p, '_blank');
   popMenu(at, ['Go to', ['shapes', product('designer'), () => go('/papillon/suite/design')], session.user.role === 'admin' && ['cog', 'Admin Console', tab('/papillon/suite/admin')], ['home', 'Home and tasks', tab('/papillon/suite/')], sites.length > 0 && null, sites.length > 0 && 'Sites', ...sites.map(s => ['window', s.name, tab('/papillon/suite/sites/' + enc(s.url))]), null, ['info', 'About Papillon', () => dialog('About Papillon', [h('p', {}, `Papillon ${session.version || ''}`), h('p', { class: 'muted' }, 'An open source low-code platform, under the MIT licence. It isn’t made or endorsed by Appian.')])]]);
 }
 const recent = () => { try { return JSON.parse(localStorage.getItem('pp-recent')) || []; } catch { return []; } };
-const visited = (o, app) => localStorage.setItem('pp-recent', JSON.stringify([{ uuid: o.uuid, kind: o.kind, name: o.name, app }, ...recent().filter(r => r.uuid !== o.uuid)].slice(0, 12)));
+// Only ids, as they stay in the browser after signing out
+const visited = (o, app) => localStorage.setItem('pp-recent', JSON.stringify([{ uuid: o.uuid, app }, ...recent().filter(r => r.uuid !== o.uuid).map(({ uuid, app }) => ({ uuid, app }))].slice(0, 12)));
 async function switcher() {
-  const all = await objects(), old = recent().map(r => { const o = all.find(x => x.uuid === r.uuid); return o && { ...o, app: r.app }; }).filter(Boolean);
-  const q = input('', { type: 'search', placeholder: 'Name of an object', 'aria-label': 'Find an object' }), out = h('div', { class: 'pal switch' }), hint = h('p', { class: 'muted' }); let at = 0;
+  // Open before the first await so repeated Ctrl+K sees this dialog and
+  // keystrokes during the lookup already go to the search field.
+  const q = input('', { type: 'search', placeholder: 'Name of an object', 'aria-label': 'Find an object' }), out = h('div', { class: 'pal switch' }), hint = h('p', { class: 'muted', role: 'status' }, 'Loading objects…');
+  const d = dialog('Go to an object', [q, hint, out]); q.focus();
+  // Enter can come before the list does
+  let all, at = 0, entered = false;
+  q.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); entered = true; } };
+  q.oninput = () => { entered = false; };
+  try { all = await stay(objects()); }
+  catch (e) {
+    if (d.el.open && !(e instanceof Left)) { hint.textContent = e.message; hint.setAttribute('role', 'alert'); }
+    return;
+  }
+  if (!d.el.open) return;
+  const old = recent().map(r => { const o = all.find(x => x.uuid === r.uuid); return o && { ...o, app: r.app }; }).filter(Boolean);
   const draw = () => { const t = q.value.toLowerCase(), l = t ? all.filter(o => o.name.toLowerCase().includes(t)).sort((a, b) => !a.name.toLowerCase().startsWith(t) - !b.name.toLowerCase().startsWith(t)).slice(0, 40) : old; hint.textContent = t ? (l.length ? '' : 'Nothing matches.') : old.length ? 'Opened recently' : 'Objects you open will be listed here.'; at = 0; fill(out, l.map((o, i) => h('button', { type: 'button', class: i ? '' : 'on', onclick: () => { d.close(); openObj(o, o.app || current); } }, kindIcon(o.kind), h('span', { class: 'grow' }, o.name), h('span', { class: 'muted' }, KIND[o.kind])))); };
   q.onkeydown = e => { const b = [...out.children]; if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); b[at]?.classList.remove('on'); at = (at + (e.key === 'ArrowDown' ? 1 : -1) + b.length) % (b.length || 1); b[at]?.classList.add('on'); b[at]?.scrollIntoView({ block: 'nearest' }); } else if (e.key === 'Enter') { e.preventDefault(); b[at]?.click(); } };
-  const d = dialog('Go to an object', [q, hint, out]); q.oninput = draw; draw(); q.focus();
+  q.oninput = draw; draw();
+  if (entered && q.value) out.firstElementChild?.click();
 }
 export let current = null;
 
@@ -95,7 +110,10 @@ export async function open([a, id, obj]) {
 
 /** Lets the person choose an object. Resolves to it, or to null. */
 export async function pick(title, test, reports = false) {
-  const all = (await objects()).filter(test);
+  // Inside an application, its own objects come first
+  const app = /^\/suite\/design\/app\/([^/]+)/.exec(location.pathname)?.[1];
+  const [every, mine] = await stay(Promise.all([objects(), app ? objects(app) : []])), own = new Set(mine.map(o => o.uuid));
+  const all = every.filter(test).sort((a, b) => own.has(b.uuid) - own.has(a.uuid));
   if (reports) all.unshift({ kind: 'processReport', name: 'My Tasks', uuid: 'My Tasks' });
   return new Promise(done => {
     const box = h('div', { class: 'pal switch' }), q = input('', { type: 'search', placeholder: 'Find by name', 'aria-label': 'Find by name', oninput: () => draw() });
@@ -124,11 +142,17 @@ function objectPrefix(name, prefix = '') {
 }
 function reviewApp(r, p) { if (!r.made.length) return; dialog('Review Application Security', [h('p', {}, r.made.some(m => m.kind === 'group') ? ['Administrators of the application can change and secure everything in it. Users can see and use it. Add people to these groups in ', h('a', { href: '/papillon/suite/admin/groups', target: '_blank' }, 'Users'), '.'] : 'These folders were created. No groups were made, because only administrators can create them.'), table(['Generated', 'Type', 'Purpose'], r.made.map(m => [h('span', { class: 'nm' }, kindIcon(m.kind), `${p} ${m.name}`), KIND[m.kind], { Users: 'Viewer of the application and its objects', Administrators: 'Administrator of the application and its objects', 'Process Models': 'Save process models here', 'Rules & Constants': 'Save rules, interfaces and constants here', 'Knowledge Center': 'Holds document folders', Artifacts: 'Pictures and icons', 'Application Documentation': 'Documents about the application' }[m.name]]))], [['Done', () => {}, 'primary']], 'big'); }
 const SIMPLE = ['Text', 'Integer', 'Decimal', 'Boolean', 'Date', 'DateTime', 'Time', 'User'], REFS = { ProcessReport: 'processReport', Group: 'group', Document: 'document', Folder: 'folder', ProcessModel: 'processModel', RecordType: 'recordType', TempoFeed: 'tempoFeed' };
+// Match create_object in studio.rs, including one underscore per Unicode character.
+function databaseName(value) {
+  return value.trim().replace(/[^a-zA-Z0-9]/gu, '_').toLowerCase();
+}
 /** Creates an object, then shows its security unless a folder decides it, then opens it. */
 export async function createBox(kind, app, done, opener) {
+  const here = onPage();
   const [all, mine, home] = await Promise.all([objects(), app ? objects(app) : [], app ? api('GET', 'studio/objects/' + enc(app)) : null]);
   const prefix = home ? objectPrefix(home.name, home.data.prefix || '') : '', code = ['rule', 'interface', 'constant', 'decision', 'integration', 'aiSkill', 'datatype', 'translationSet'].includes(kind);
   const n = input(prefix && kind !== 'application' ? prefix + (code ? '_' : ' ') : ''), desc = h('textarea', { rows: 2 }), parts = [field('Name', n, code ? 'Letters, numbers and _' : null), field('Description', desc)], get = {};
+  const start = n.value; let named = false; n.addEventListener('input', () => { named = true; });
   const slug = () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), follow = (e, f) => { const s = () => { if (!e.dataset.own) e.value = f(); }; n.addEventListener('input', s); e.addEventListener('input', () => { e.dataset.own = 1; }); s(); };
   const inside = HOLDS[kind]; let inherits = () => false, newFolder = null, madeFolder = null;
   if (inside) { const here = all.filter(o => inside.includes(o.kind)), own = mine.filter(o => inside.includes(o.kind)), first = own.find(o => kind === 'document' ? o.kind === 'folder' : true) || own[0], must = kind === 'document', f = select([...(must ? [] : [['', kind === 'folder' ? 'No knowledge center' : 'No folder']]), ...here.map(x => [x.uuid, x.name])], ['rulesFolder'].includes(kind) ? '' : first?.uuid || ''); if (must) {
@@ -177,11 +201,16 @@ export async function createBox(kind, app, done, opener) {
     const p = input(), t = input();
     follow(p, () => n.value.trim() ? n.value.replace(/y$/, 'ie') + 's' : '');
     follow(t, () => n.value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''));
-    const manual = field('Database table', t, 'An existing table, or a new one to create');
+    const hint = h('span', { role: 'status' }, 'An existing table, or a new one to create');
+    const manual = field('Database table', t, hint);
+    t.addEventListener('input', () => {
+      const name = databaseName(t.value);
+      hint.textContent = name && name !== t.value ? 'The database table will be named ' + name + '.' : 'An existing table, or a new one to create';
+    });
     const source = select([['', 'Database table'], ...all.filter(o => o.kind === 'rule').map(o => [o.uuid, o.name])], '');
     const database = h('div', {}, manual);
     source.onchange = () => { database.hidden = !!source.value; };
-    parts.push(field('Plural name', p), field('Data source', source, 'Choose an expression rule returning data and totalCount. Start with id and title fields.'), database);
+    parts.push(field('Plural name', p), field('Data source', source, 'Most record types use a table. An expression rule must return data and totalCount.'), database);
     get.sourceRule = () => source.value;
     get.plural = () => p.value || n.value + 's';
     get.table = () => t.value;
@@ -203,7 +232,7 @@ export async function createBox(kind, app, done, opener) {
             table(['Column', 'Type', 'Key'], fields.map(f => [f.name, f.type, f.key ? 'Primary' : ''])));
         } catch (e) { if (id === revision) fill(preview, h('p', { class: 'error' }, e.message)); }
       };
-      database.append(field('Import from appdata', pick), preview);
+      database.append(field('Use an existing table', pick), preview);
       get.importTable = () => !source.value && !!pick.value;
       get.table = () => pick.value || t.value;
       get.fields = () => { if (source.value) return; if (pick.value && !fields) throw new Error('Choose a supported table and review its fields'); return fields; };
@@ -224,7 +253,10 @@ export async function createBox(kind, app, done, opener) {
   if (kind === 'application') parts.unshift(btn('Describe it', async () => {
     created.close(); await describe(n.value, appPrefix.value, desc.value);
   }));
+  here();
   const created = dialog('Create ' + (KIND[kind] || kind), h('form', { onsubmit: e => e.preventDefault() }, parts, problem), [['Cancel', () => {}], ['Create', async () => {
+    // The prefix alone, as the box filled it in, isn't a name yet
+    if (!named && prefix && n.value === start) return invalid(n, `Add a name after ${start.trim()}.`);
     if (!n.value.trim()) return invalid(n, 'Enter a name for this ' + (KIND[kind] || kind).toLowerCase() + '.');
     if (appPrefix && /[^\p{L}\p{N}]/u.test(appPrefix.value.trim())) return invalid(appPrefix, 'Use only letters and numbers in the prefix, for example FD.');
     const x = Object.fromEntries(Object.entries(get).map(([k, f]) => [k, f()])); let r;
@@ -232,7 +264,7 @@ export async function createBox(kind, app, done, opener) {
       try { r = await api('POST', 'studio/apps', { name: n.value, description: desc.value, ...x }); }
       catch (e) { return invalid(n, e.message); }
       sessionStorage.removeItem('pp-apps');
-      forgetNames(); go('/papillon/suite/design/app/' + r.uuid); return void reviewApp(r, objectPrefix(n.value, x.prefix));
+      forgetNames(); here(); go('/papillon/suite/design/app/' + r.uuid); return void reviewApp(r, objectPrefix(n.value, x.prefix));
     }
     if (file && !file.files[0]) throw new Error('Choose a file');
     if (newFolder && newFolder() !== null && !madeFolder) { if (!newFolder()) throw new Error('Name the new folder'); madeFolder = (await api('POST', 'studio/objects', { kind: 'folder', name: newFolder(), description: '', app })).uuid; }
@@ -245,7 +277,9 @@ export async function createBox(kind, app, done, opener) {
       throw e;
     }
     for (const g of tags.value) await api('POST', `studio/tags/${enc(g)}/objects`, { uuids: [r.uuid] });
-    forgetNames(); toast(`${n.value} created`); const show = () => { done?.(r.uuid); if (!/older|Center|group|document/i.test(kind)) openObj({ uuid: r.uuid, kind: kind === 'aiSkill' ? 'integration' : kind }, app); };
+    // Leaving the page also closes the security window, which must not bring anyone back
+    const left = () => { try { here(); } catch { return true; } };
+    forgetNames(); toast(`${n.value} created`); if (left()) return; const show = () => { if (left()) return; done?.(r.uuid); if (!/older|Center|group|document/i.test(kind)) openObj({ uuid: r.uuid, kind: kind === 'aiSkill' ? 'integration' : kind }, app); };
     // A new folder has no security yet; the document takes the folder's
     if (madeFolder && newFolder() !== null) securityBox(madeFolder, null, 'Review Folder Security', show); else if (inherits() || kind === 'group' || kind === 'datatype') show(); else securityBox(r.uuid, null, 'Review Object Security', show);
   }, 'primary']]);
@@ -255,22 +289,29 @@ export async function createBox(kind, app, done, opener) {
   n.focus(); n.setSelectionRange(n.value.length, n.value.length);
 }
 export function duplicateBox(o, app, done) {
-  const web = ['site', 'webApi'].includes(o.kind), n = input(o.name + (/\W/.test(o.name) ? ' copy' : '_copy')), d = input(o.description), u = input(n.value.toLowerCase().replace(/[^a-z0-9]+/g, '-'));
-  dialog('Duplicate ' + o.name, [h('p', { class: 'muted' }, 'Copies the last saved version.'), field('Name', n), field('Description', d), web && field('Web address', u)], [['Cancel', () => {}], ['Duplicate', async () => { const r = await api('POST', `studio/objects/${enc(o.uuid)}/duplicate`, { name: n.value, description: d.value, app: app || '', url: u.value }); forgetNames(); toast('Duplicated'); done?.(r.uuid); openObj({ uuid: r.uuid, kind: o.kind }, app); }, 'primary']]); n.select();
+  const here = onPage(), web = ['site', 'webApi'].includes(o.kind), n = input(o.name + (/\W/.test(o.name) ? ' copy' : '_copy')), d = input(o.description), u = input(n.value.toLowerCase().replace(/[^a-z0-9]+/g, '-'));
+  dialog('Duplicate ' + o.name, [h('p', { class: 'muted' }, 'Copies the last saved version.'), field('Name', n), field('Description', d), web && field('Web address', u)], [['Cancel', () => {}], ['Duplicate', async () => { const r = await api('POST', `studio/objects/${enc(o.uuid)}/duplicate`, { name: n.value, description: d.value, app: app || '', url: u.value }); forgetNames(); toast('Duplicated'); here(); done?.(r.uuid); openObj({ uuid: r.uuid, kind: o.kind }, app); }, 'primary']]); n.select();
 }
 export function importBox(done) {
-  const p = h('input', { type: 'file', accept: '.zip' }), c = h('input', { type: 'file', accept: '.properties,.txt' }), out = h('div', {}), go1 = h('button', { type: 'button', class: 'btn primary', disabled: true }, 'Import');
+  const here = onPage(), p = h('input', { type: 'file', accept: '.zip' }), c = h('input', { type: 'file', accept: '.properties,.txt' }), out = h('div', {}), go1 = h('button', { type: 'button', class: 'btn primary', disabled: true }, 'Import');
+  let generation = 0;
+  p.onchange = c.onchange = () => { generation++; go1.disabled = true; fill(out); };
   const run = async go => {
+    const current = ++generation;
+    go1.disabled = true;
     if (!p.files[0]) return toast('Choose a package first', true);
     const f = new FormData(); f.append('package', p.files[0]); if (c.files[0]) f.append('customization', c.files[0]);
     fill(out, h('p', { role: 'status' }, go ? 'Importing…' : 'Inspecting…'));
     const { id } = await api('POST', 'studio/import' + (go ? '?go=1' : ''), f);
     let d; do { await new Promise(r => setTimeout(r, 400)); d = await api('GET', 'studio/deployment/' + id); } while (d.status === 'IN_PROGRESS');
+    if (generation !== current) return;
     const s = d.summary, n = s.objects || s.objectsExpected, pr = s.problems;
     if (!n) return fill(out, h('p', { class: 'error' }, d.log));
     const msgs = (l, k, cls) => l.length > 0 && h('details', { open: cls === 'error' || l.length < 12 }, h('summary', {}, `${l.length} ${cls === 'error' ? 'errors' : 'warnings'}`), h('ul', {}, l.slice(0, 300).map(x => h('li', { class: cls === 'error' ? 'error' : '' }, h('strong', {}, x.objectName), ': ', x[k]))));
-    fill(out, h('p', {}, h('strong', {}, go ? `${n.imported} imported, ${n.skipped} unchanged, ${n.failed} failed` : `${n.total} objects: ${n.imported} to import, ${n.skipped} unchanged, ${n.failed} with errors`)), s.databaseScripts?.length > 0 && table(['Database script', 'Status', 'SHA-256'], s.databaseScripts.map(x => [x.fileName, x.status, h('code', {}, x.sha256)])), msgs(pr.errors, 'errorMessage', 'error') || '', msgs(pr.warnings, 'warningMessage', 'warn') || '');
-    go1.disabled = go; if (go) { forgetNames(); toast('Import finished'); done?.(); }
+    const counts = (title, x) => h('p', {}, h('strong', {}, `${x.total} ${title}: ${x.imported} ${go ? 'imported' : 'to import'}, ${x.skipped} skipped, ${x.failed} failed`));
+    const settings = s.adminConsoleSettings || s.adminConsoleSettingsExpected;
+    fill(out, (n.total || !settings?.total) && counts('objects', n), settings?.total > 0 && counts('admin console settings', settings), settingReview(s.settingChanges), s.databaseScripts?.length > 0 && table(['Database script', 'Status', 'SHA-256'], s.databaseScripts.map(x => [x.fileName, x.status, h('code', {}, x.sha256)])), msgs(pr.errors, 'errorMessage', 'error') || '', msgs(pr.warnings, 'warningMessage', 'warn') || '');
+    go1.disabled = go; if (go) { forgetNames(); toast('Import finished'); here(); done?.(); }
   };
   go1.onclick = act(() => run(true));
   dialog('Import Package', [h('p', { class: 'muted' }, 'Choose a ZIP exported from Appian or Papillon. Inspect shows what would change, and what Papillon can’t run yet.'), field('Package', p), field('Import customization file (optional)', c, 'Passwords, addresses and constants for this environment'), h('div', { class: 'row' }, btn('Inspect', () => run(false)), go1), h('div', { style: { marginTop: '14px' } }, out)], [], 'big');
@@ -279,51 +320,53 @@ export function importBox(done) {
 // ---- Windows every object shares ----
 
 export async function removeBox(os, done) {
-  const one = os.length === 1, sure = h('input', { type: 'checkbox' }); let used = [];
+  const here = onPage(), one = os.length === 1, sure = h('input', { type: 'checkbox' }); let used = [];
   if (one) used = (await api('GET', `studio/objects/${enc(os[0].uuid)}/uses`)).usedBy;
+  here();
   dialog(one ? `Delete ${os[0].name}?` : `Delete ${os.length} objects?`, [used.length > 0 && h('div', { class: 'notice' }, h('p', {}, `It is used by ${used.length} object${used.length === 1 ? '' : 's'}, which will stop working:`), h('ul', {}, used.slice(0, 10).map(u => h('li', {}, u.name, ', ', (KIND[u.kind] || u.kind).toLowerCase())))), h('p', {}, 'You can bring it back later from Deleted Objects, in the settings menu.'), !one && h('label', { class: 'one' }, sure, 'Delete them even if other objects use them')], [['Cancel', () => {}], ['Delete', async () => {
     const kept = []; for (const o of os) try { await api('DELETE', `studio/objects/${enc(o.uuid)}${one || sure.checked ? '?force=1' : ''}`); } catch (e) { if (one) throw e; kept.push(`${o.name}: ${e.message}`); }
-    forgetNames(); setGuard(null); kept.length ? toast('Not deleted. ' + kept.join('; '), true) : toast('Deleted'); done?.();
+    forgetNames(); kept.length ? toast('Not deleted. ' + kept.join('; '), true) : toast('Deleted'); here(); setGuard(null); done?.();
   }, 'primary danger']]);
 }
 /** What an object uses (precedents), and what uses it (dependents). `of` is a list of objects. */
 export async function usesBox(of, first = 'usedBy') {
-  const all = await Promise.all(of.map(o => api('GET', `studio/objects/${enc(o.uuid)}/uses`))), box = h('div', {}), join = k => [...new Map(all.flatMap(r => r[k]).map(o => [o.uuid, o])).values()];
+  const all = await stay(Promise.all(of.map(o => api('GET', `studio/objects/${enc(o.uuid)}/uses`)))), box = h('div', {}), join = k => [...new Map(all.flatMap(r => r[k]).map(o => [o.uuid, o])).values()];
   const show = k => { [...bar.children].forEach(b => b.setAttribute('aria-pressed', String(b.dataset.k === k))); const l = join(k); fill(box, table(['Name', 'Type', 'Description'], l.map(o => [h('span', { class: 'nm' }, kindIcon(o.kind), objLink(o, current)), KIND[o.kind] || o.kind, h('span', { class: 'clip' }, o.description)]), k === 'usedBy' ? 'Nothing uses it.' : 'It uses no other objects.')); };
   const bar = h('div', { class: 'tabs2', role: 'group' }, [['usedBy', 'Dependents'], ['uses', 'Precedents']].map(([k, l]) => h('button', { type: 'button', data: { k }, onclick: () => show(k) }, `${l} (${join(k).length})`)));
   dialog(of.length === 1 ? of[0].name : `${of.length} objects`, [h('p', { class: 'muted' }, 'Dependents use the object, and can break when it changes. Precedents are the objects it uses itself.'), bar, box], [], 'big'); show(first);
 }
 export async function propertiesBox(st, done) {
-  const { o } = st, ro = !st.can, n = input(o.name, { readonly: ro }), d = h('textarea', { rows: 3, value: o.description, readonly: ro }), code = ['rule', 'interface', 'constant', 'decision', 'integration'].includes(o.kind), all = code || o.kind === 'rulesFolder' ? (await objects()).filter(x => x.kind === 'rulesFolder' && x.uuid !== o.uuid) : [], had = /^SYSTEM_/.test(o.parent || '') ? '' : o.parent || '', f = select([['', 'No folder'], ...all.map(x => [x.uuid, x.name]), ...(had && !all.some(x => x.uuid === had) ? [[had, 'A folder that isn’t here']] : [])], had, { disabled: ro });
+  const here = onPage(), { o } = st, ro = !st.can, n = input(o.name, { readonly: ro }), d = h('textarea', { rows: 3, value: o.description, readonly: ro }), code = ['rule', 'interface', 'constant', 'decision', 'integration'].includes(o.kind), all = code || o.kind === 'rulesFolder' ? (await objects()).filter(x => x.kind === 'rulesFolder' && x.uuid !== o.uuid) : [], had = /^SYSTEM_/.test(o.parent || '') ? '' : o.parent || '', f = select([['', 'No folder'], ...all.map(x => [x.uuid, x.name]), ...(had && !all.some(x => x.uuid === had) ? [[had, 'A folder that isn’t here']] : [])], had, { disabled: ro });
+  here();
   dialog(`${KIND[o.kind] || o.kind} Properties`, [field('Name', n, code && !ro ? 'Objects that use it follow the new name' : null), field('Description', d), all.length > 0 && field('Save In', f), h('p', { class: 'muted small' }, 'UUID ', h('code', {}, o.uuid))], ro ? [] : [['Cancel', () => {}], ['Save', async () => {
     const r = await api('PUT', 'studio/objects/' + enc(o.uuid), { version: o.version, change: { name: n.value, description: d.value, ...(f.value && f.value !== had ? { fields: { parentUuid: f.value } } : {}) } });
     if (r.merged) {
       forgetNames();
-      if (!st.dirty) { toast('Saved and merged'); return (st.again || done)?.(); }
+      if (!st.dirty) { toast('Saved and merged'); here(); return (st.again || done)?.(); }
       // This tab doesn't hold the merged version: saving from it again could undo either change
       st.stale = true;
       toast('Properties merged. Copy your other edits and reload this tab to keep working on it.');
       return;
     }
-    Object.assign(o, { version: r.version, name: n.value, description: d.value, parent: f.value || had }); if (o.model) Object.assign(o.model, { name: n.value, description: d.value }); if (o.kind === 'recordType') typeNames.set(o.uuid, o.name); forgetNames(); toast('Saved'); done?.();
+    Object.assign(o, { version: r.version, name: n.value, description: d.value, parent: f.value || had }); if (o.model) Object.assign(o.model, { name: n.value, description: d.value }); if (o.kind === 'recordType') typeNames.set(o.uuid, o.name); forgetNames(); toast('Saved'); here(); done?.();
   }, 'primary']]);
 }
 export async function securityBox(id, st, title, after) {
-  const [o, all] = await Promise.all([api('GET', 'studio/objects/' + enc(id)), objects()]), name = u => all.find(x => x.uuid === u)?.name || u, can = o.level === 'admin', roles = structuredClone(o.data.roles || {}), box = h('div', {}); let changed = false;
+  const here = onPage(), [o, all] = await stay(Promise.all([api('GET', 'studio/objects/' + enc(id)), objects()])), name = u => all.find(x => x.uuid === u)?.name || u, can = o.level === 'admin', roles = structuredClone(o.data.roles || {}), box = h('div', {}); let changed = false;
   if (!Object.keys(roles).length && after) return after();
   if (!Object.keys(roles).length) return dialog('Security of ' + o.name, h('p', {}, o.kind === 'group' ? 'Groups are managed in the admin console.' : 'This type of object has no security of its own.'));
   const label = r => r.replace(/^(record_type|site|web_api|report)_/, '').replace(/^deny(\w+)/, 'deny $1').replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().replace(/readers/, 'viewers').replace(/authors/, 'editors').replace(/^./, c => c.toUpperCase());
   const parent = o.parent && all.find(x => x.uuid === o.parent), has = r => Object.entries(roles).some(([k, v]) => r.test(k) && !/^deny/i.test(k) && (v.groups.length || v.users.length || v.all || v.inherit));
   const rank = ([r]) => (/deny/i.test(r) ? 10 : 0) + (/admin/i.test(r) ? 0 : /edit|author/i.test(r) ? 1 : /manage/i.test(r) ? 2 : /initiat/i.test(r) ? 3 : 4);
-  const draw = () => fill(box, parent && h('p', { style: { marginBottom: '12px' } }, 'Folder: ', h('strong', {}, parent.name), '. Roles marked “Inherited” also include that folder’s people.'), !has(/admin/i) && h('p', { class: 'notice' }, 'No one is an administrator here, so only Papillon administrators can change this security.'), Object.entries(roles).some(([, v]) => v.users.length) && h('p', { class: 'notice' }, 'Individual people are listed. Groups are easier to look after, and move between environments.'),
+  const draw = () => fill(box, o.kind === 'application' && h('p', { class: 'muted' }, 'This covers the application itself. Its sites, records and other objects have their own security, and people need a site to work in it.'), parent && h('p', { style: { marginBottom: '12px' } }, 'Folder: ', h('strong', {}, parent.name), '. Roles marked “Inherited” also include that folder’s people.'), !has(/admin/i) && h('p', { class: 'notice' }, 'No one is an administrator here, so only Papillon administrators can change this security.'), Object.entries(roles).some(([, v]) => v.users.length) && h('p', { class: 'notice' }, 'Individual people are listed. Groups are easier to look after, and move between environments.'),
     table(['Role', 'People and groups', 'From folder', ''], Object.entries(roles).sort((a, b) => rank(a) - rank(b)).map(([r, v]) => [label(r), h('div', { class: 'row' }, ...['groups', 'users'].flatMap(k => v[k].map(x => h('span', { class: 'chip' }, icon(k === 'groups' ? 'users' : 'user'), k === 'groups' ? name(x) : x, can && h('button', { type: 'button', 'aria-label': 'Remove ' + name(x), onclick: () => { v[k] = v[k].filter(y => y !== x); changed = true; draw(); } }, icon('times'))))), v.all && 'Everyone', !v.groups.length && !v.users.length && !v.all && h('span', { class: 'muted' }, 'No one')), v.inherit ? 'Inherited' : '–', can && btn('Add', () => add(v), 'small')])));
-  const add = v => { const q = input('', { placeholder: 'Type a name', 'aria-label': 'Person or group' }), out = h('div', { class: 'pal switch' }), d = dialog('Add to role', [q, out]); const find = async () => { const r = await api('GET', 'people?q=' + enc(q.value)); fill(out, r.map(x => h('button', { type: 'button', onclick: () => { const k = x.$obj === 'group' ? 'groups' : 'users'; if (!v[k].includes(x.id)) v[k].push(x.id); changed = true; d.close(); draw(); } }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))); }; q.oninput = act(find); q.focus(); };
+  const add = v => { const q = input('', { placeholder: 'Type a name', 'aria-label': 'Person or group' }), out = h('div', { class: 'pal switch' }), d = dialog('Add to role', [q, out]); const find = async () => { const term = q.value, r = await api('GET', 'people?q=' + enc(term)); if (q.value !== term) return; fill(out, r.map(x => h('button', { type: 'button', onclick: () => { const k = x.$obj === 'group' ? 'groups' : 'users'; if (!v[k].includes(x.id)) v[k].push(x.id); changed = true; d.close(); draw(); } }, icon(x.$obj === 'group' ? 'users' : 'user'), x.label))); }; q.oninput = act(find); q.focus(); };
   const save = async () => {
     if (!changed) return;
     const r = await api('PUT', 'studio/objects/' + enc(id), { version: o.version, roles: Object.fromEntries(Object.entries(roles).map(([r, v]) => [r, { users: v.users, groups: v.groups }])) });
     // The security dialog loaded its own snapshot. Do not advance an older editor.
     if (st && (r.merged || st.o.version !== o.version)) {
-      if (!st.dirty) { toast('Security saved'); return st.again(); }
+      if (!st.dirty) { toast('Security saved'); here(); return st.again(); }
       st.stale = true;
       toast('Security saved. Copy your other edits and reload before saving again.', true);
       return;
@@ -336,16 +379,17 @@ export async function securityBox(id, st, title, after) {
   if (after) d.el.addEventListener('close', after);
 }
 export async function versionsBox(id, done, st) {
-  const u = 'studio/objects/' + enc(id), [o, r] = await Promise.all([api('GET', u), api('GET', u + '/versions')]), all = [{ version: o.version, at: null, by: '' }, ...r.filter(v => v.version !== o.version)];
+  const here = onPage(), u = 'studio/objects/' + enc(id), [o, r] = await stay(Promise.all([api('GET', u), api('GET', u + '/versions')])), all = [{ version: o.version, at: null, by: '' }, ...r.filter(v => v.version !== o.version)];
   const choices = all.map(v => [String(v.version), 'Version ' + v.version + (v.version === o.version ? ' (latest)' : '')]);
-  const d = dialog('Versions of ' + o.name, [table(['Version', 'Replaced', 'Saved by', ''], all.map(v => [v.version === o.version ? h('strong', {}, `${v.version}, latest`) : String(v.version), v.at ? new Date(v.at).toLocaleString(undefined, { timeZone: timeZone() }) : '–', v.by, v.version !== o.version && o.level !== 'viewer' && btn('Restore', async () => { if (!await confirmBox('Restore version ' + v.version + '?', (st?.dirty ? 'Your unsaved changes will be lost. ' : '') + 'It becomes the newest version. The current one stays in this list.', 'Restore')) return; await api('POST', u + '/restore', { version: v.version }); d.close(); setGuard(null); forgetNames(); toast('Restored'); done?.(); }, 'small')])), all.length > 1 ? h('section', { class: 'block' }, h('h3', {}, 'Compare versions'), V.versionComparison(u, choices)) : h('p', { class: 'muted' }, 'Save another version to compare changes.')], [], 'big');
+  const d = dialog('Versions of ' + o.name, [table(['Version', 'Replaced', 'Saved by', ''], all.map(v => [v.version === o.version ? h('strong', {}, `${v.version}, latest`) : String(v.version), v.at ? new Date(v.at).toLocaleString(undefined, { timeZone: timeZone() }) : '–', v.by, v.version !== o.version && o.level !== 'viewer' && btn('Restore', async () => { if (!await confirmBox('Restore version ' + v.version + '?', (st?.dirty ? 'Your unsaved changes will be lost. ' : '') + 'It becomes the newest version. The current one stays in this list.', 'Restore')) return; await api('POST', u + '/restore', { version: v.version }); forgetNames(); toast('Restored'); here(); d.close(); setGuard(null); done?.(); }, 'small')])), all.length > 1 ? h('section', { class: 'block' }, h('h3', {}, 'Compare versions'), V.versionComparison(u, choices)) : h('p', { class: 'muted' }, 'Save another version to compare changes.')], [], 'big');
 }
 
 // ---- Object editor ----
 
 async function editor(id, app) {
-  let o;
+  const here = visit(); let o;
   try { o = await api('GET', 'studio/objects/' + enc(id)); } catch (e) { if (e.code === 404) throw new Error('This object doesn’t exist, or you can’t see it.'); throw e; }
+  here();
   if (o.kind === 'application') return go('/papillon/suite/design/app/' + enc(id), true);
   const st = { o, app, dirty: false, can: o.level === 'editor' || o.level === 'admin', change: {}, extra: {}, keys: {}, center: h('div', { class: 'ed-center' }), tools: h('div', { class: 'ed-tools' }) }, again = () => editor(id, app);
   const mark = h('span', { class: 'saved', role: 'status' }, `Version ${o.version}`), save = btn(o.kind === 'processModel' ? 'Save & Publish' : 'Save', () => st.save().finally(() => setTimeout(status)), 'primary', { disabled: true, title: 'Ctrl+S' }), hist = h('div', { class: 'row tight' }), title = h('h1', {}, o.name);
@@ -355,7 +399,7 @@ async function editor(id, app) {
     mark.textContent = dirty ? (st.drafted ? 'Draft, not published' : 'Unsaved changes') : `Version ${o.version}`;
     save.disabled = saving || !dirty || !st.can;
   };
-  st.status = () => status(); st.again = () => { setGuard(null); return again(); };
+  st.status = () => status(); st.again = () => { here(); setGuard(null); return again(); };
   let edits = 0, saving = false;
   st.editNumber = () => edits;
   st.publishing = () => saving;
@@ -378,9 +422,13 @@ async function editor(id, app) {
         dialog('Changes not saved', [h('p', {}, e.message), h('p', {}, 'Your edits are still in this tab. Copy them before reloading.')], [['Keep editing', () => {}, 'primary']]);
         return;
       }
+      // A failed connection or server error says nothing about the expression.
+      if (e.code === 0 || e.code >= 500) throw e;
       st.failed?.(e); throw e;
     } finally { saving = false; status(); }
     forgetNames();
+    // The page open now may have unsaved changes of its own to guard
+    try { here(); } catch { toast(o.name + ' saved'); return; }
     if (r.merged && edits === submitted && !st.pending) {
       st.dirty = false; setGuard(null); toast('Saved and merged'); return again();
     }
@@ -398,7 +446,7 @@ async function editor(id, app) {
   const typing = e => e.target.matches?.('input:not([type=checkbox]):not([type=radio]),textarea');
   Object.assign(st.keys, { 'ctrl+s': () => { if (st.dirty && st.can) act(st.save)(); return true; }, 'ctrl+z': e => past && !typing(e) && (past.undo(), true), 'ctrl+shift+z': e => past && !typing(e) && (past.redo(), true), 'ctrl+y': e => past && !typing(e) && (past.redo(), true) });
   const renamed = () => { title.textContent = o.name; document.title = o.name + ' · ' + product('designer'); st.renamed?.(); status(); };
-  const home = app && (await objects()).find(x => x.uuid === app), xml = async () => { const r = await fetch(`/papillon/suite/api/studio/objects/${enc(id)}/xml`); dialog('XML of ' + o.name, [h('p', { class: 'muted' }, 'What an export contains, as last saved.'), h('pre', { class: 'out', style: { maxHeight: '65vh', whiteSpace: 'pre' } }, await r.text())], [], 'big'); };
+  const home = app && (await objects()).find(x => x.uuid === app), xml = async () => { const r = await stay(fetch(`/papillon/suite/api/studio/objects/${enc(id)}/xml`)); dialog('XML of ' + o.name, [h('p', { class: 'muted' }, 'What an export contains, as last saved.'), h('pre', { class: 'out', style: { maxHeight: '65vh', whiteSpace: 'pre' } }, await r.text())], [], 'big'); };
   const settings = () => [...(st.settings?.() || []), ['pencil', 'Properties…', () => propertiesBox(st, renamed)], ['lock', 'Security…', () => securityBox(id, st).then(status)], ['clock', 'Versions…', () => versionsBox(id, again, st)], null, ['tree', 'Dependents…', () => usesBox([o])], ['tree', 'Precedents…', () => usesBox([o], 'uses')], null, st.saveAs !== undefined && ['copy', 'Save As…', st.saveAs], canCopy(o.kind) && ['copy', 'Duplicate…', () => duplicateBox(o, app)], ['download', 'Download', () => { location.href = '/papillon/suite/api/studio/export?ids=' + enc(id); }], ['code', 'View as XML', xml], null, o.level === 'admin' && ['trash', 'Delete…', () => removeBox([o], () => { st.dirty = false; go(app ? `/papillon/suite/design/app/${app}/build` : '/papillon/suite/design/objects'); }), { danger: true }]];
   const body = h('div', { class: 'ed-body' }), people = h('span', { class: 'ed-people', role: 'status', 'aria-label': 'Also here' }); st.newer = h('div', { class: 'ed-newer' });
   frame({ obj: o, app: home, back: home ? [`/papillon/suite/design/app/${app}/build`, home.name] : ['/papillon/suite/design/objects', 'Objects'], title: h('div', { class: 'dz-title' }, title, st.after = h('span', { class: 'ed-after' })), mark: [st.center, h('span', { class: 'grow' }), people, mark, !st.can && h('span', { class: 'chip' }, icon('eye'), 'Read only')], tools: [hist, st.tools, st.can && save], settings, full: true, keys: st.keys, body: h('div', { class: 'studio' }, st.bar = h('div', { class: 'ed-bar', hidden: true }), st.newer, body) });
@@ -408,7 +456,7 @@ async function editor(id, app) {
   // Others with this object open, and newer versions they save
   let told = 0;
   let pinged = 0;
-  const here = async () => {
+  const present = async () => {
     if (!document.body.contains(body)) { clearInterval(ping); removeEventListener('focus', seen); api('POST', `studio/objects/${enc(id)}/presence`, { leaving: true }, true).catch(() => {}); return; }
     // Only a person at work keeps the session alive, not an editor left open
     const idle = lastUse() < pinged; pinged = Date.now();
@@ -419,8 +467,8 @@ async function editor(id, app) {
       fill(st.newer, h('div', { class: 'notice warn row', role: 'alert' }, h('span', { class: 'grow' }, `${r.savedBy} saved version ${r.version}. ` + (st.dirty ? 'Save to merge separate edits. Conflicting changes will stay in this tab.' : 'Reload to see it.')), btn('Reload', () => { setGuard(null); again(); }, st.dirty ? '' : 'primary')));
     }
   };
-  const ping = setInterval(here, 20000), seen = () => here(); here(); addEventListener('focus', seen);
-  const touch0 = st.touch; st.touch = () => { const was = st.dirty; touch0(); if (!was && st.dirty) here(); };
+  const ping = setInterval(present, 20000), seen = () => present(); present(); addEventListener('focus', seen);
+  const touch0 = st.touch; st.touch = () => { const was = st.dirty; touch0(); if (!was && st.dirty) present(); };
   if (o.kind === 'document') {
     const path = 'documents/' + enc(id) + '/versions';
     const draw = async () => {
@@ -464,7 +512,7 @@ export function testBox(st, tests, done) {
 export async function editRuleInput(st, p, changed, binding = false) {
   const ps = st.o.data.params ??= [];
   const t = await typeBox(p?.type || 'Text'), n = input(p?.name || '', { readonly: !st.can }), d = input(p?.description || '', { readonly: !st.can }), i = ps.indexOf(p);
-  const put = again => () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if (ps.some(x => x !== p && x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken'); const from = p?.name; if (p) Object.assign(p, { name: n.value, type: t.type, description: d.value }); else ps.push({ name: n.value, type: t.type, description: d.value }); changed(from, n.value); if (again) setTimeout(() => editRuleInput(st, null, changed)); };
+  const put = again => () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Start the name with a letter, then use only letters, numbers and _'); if (ps.some(x => x !== p && x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken. Choose another one'); const from = p?.name; if (p) Object.assign(p, { name: n.value, type: t.type, description: d.value }); else ps.push({ name: n.value, type: t.type, description: d.value }); changed(from, n.value); if (again) setTimeout(() => editRuleInput(st, null, changed)); };
   const move = by => () => { ps.splice(i, 1); ps.splice(i + by, 0, p); changed(); };
   dialog(p ? 'Rule input' : 'New rule input', [field('Name', n, p ? 'Other objects that name this input when calling aren’t renamed' : null), t.el, field('Description', d)], st.can ? [...(p ? [['Delete', () => { ps.splice(i, 1); changed(p.name, null); }, 'danger'], ...(i > 0 ? [['Move up', move(-1)]] : [])] : binding ? [] : [['Add and add another', put(true)]]), ['Cancel', () => {}], [p ? 'Done' : 'Add', put(false), 'primary']] : []); n.focus();
 }

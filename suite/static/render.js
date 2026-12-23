@@ -1,6 +1,6 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
 import { styledEditor, styledText, keepEditor } from './styled.js';
-import { timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog, confirmBox } from './core.js';
+import { stoppedNote, btn, table, inUse, timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog, confirmBox, popMenu, field } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
 /** Milliseconds as days and time, the way expressions show an interval: 1 02:03:04 */
@@ -21,6 +21,35 @@ export function text(v) {
   }
   return v === true ? 'Yes' : v === false ? 'No' : String(v);
 }
+/** Process snapshots are already masked on the server, including the raw view. */
+export function processVariables(x) {
+  function value(v) {
+    if (v == null) return '—';
+    if (v === '') return '“”';
+    if (Array.isArray(v)) {
+      if (!v.length) return 'Empty list';
+      const items = () => h('ol', {}, v.map(item => h('li', {}, value(item))));
+      if (v.length <= 5) return items();
+      const fold = h('details', {}, h('summary', {}, v.length + ' items'));
+      fold.addEventListener('toggle', () => { if (fold.open && fold.childElementCount === 1) fold.append(items()); });
+      return fold;
+    }
+    if (typeof v !== 'object' || plain(v) !== v) return text(v);
+    if (typeof v.$title === 'string' && v.$v) return h('details', {}, h('summary', {}, v.$title), value(v.$v));
+    const fields = Object.entries(v.$type && v.$v || v);
+    return fields.length ? h('dl', {}, fields.map(([k, item]) => [h('dt', {}, k), h('dd', {}, value(item))])) : 'Empty map';
+  }
+  const rows = x.variableRows || Object.entries(x.variables || {}).map(([name, value]) => ({ name, value }));
+  const raw = h('pre', { class: 'out', hidden: true, tabindex: 0 });
+  const toggle = btn('Show raw JSON', () => {
+    raw.hidden = !raw.hidden;
+    raw.textContent = raw.hidden ? '' : JSON.stringify(x.variables, null, 2);
+    toggle.textContent = raw.hidden ? 'Show raw JSON' : 'Hide raw JSON';
+    toggle.setAttribute('aria-expanded', String(!raw.hidden));
+  }, 'small', { 'aria-expanded': 'false' });
+  return h('div', {}, table(['Name', 'Type', 'Value'], rows.map(r => [r.name, r.type || '—', value(r.value)]), 'No process variables.'), toggle, raw);
+}
+
 function eventAvatar(v, actor) {
   if (!actor || v.displayUser === 'NONE' || !v.displayUser && !v.eventStyle) return null;
   const custom = list(v.displayUserColorScheme?.colors).map(color).filter(Boolean);
@@ -435,16 +464,42 @@ function fileButton(v, label, onclick, input) {
 function upload(v, cx) {
   const id = v['#id'], pending = cx.uploads?.get(id);
   const cur = list(v.value), actions = list(v.documentActions);
-  const file = d => {
-    if (cx.go?.portalPage) return 'Uploaded file';
-    const label = d.label || 'Document';
-    const download = v.documentActions == null || actions.includes('DOWNLOAD');
-    return [download ? h('a', { href: imageSource(d) }, label) : label,
-      actions.includes('PREVIEW') && h('button', { type: 'button', class: 'linkish', disabled: v.disabled,
-        onclick: () => dialog(label, viewer({ document: d, height: 'EXTRA_TALL', hideDownload: !download }, cx), [], 'big') }, 'Preview')];
+  const named = d => (d.label || 'Document') + (d.ext ? '.' + d.ext : '');
+  const edit = (d, action) => {
+    const name = action === 'EDIT_NAME', title = name ? 'Edit name' : 'Edit description';
+    const control = h(name ? 'input' : 'textarea', { value: (name ? d.upload.name : d.upload.description) ?? '', maxlength: name ? 200 : 4000, rows: name ? null : 4 });
+    const screen = names.closest('.screen');
+    const box = dialog(title, field(name ? 'File name without extension' : 'Description', control), [
+      ['Cancel', () => {}], ['Save', async () => {
+        if (name && (!control.value.trim() || /^\.{1,2}$/.test(control.value.trim()) || /[\\/"'<>:;|?*\x00-\x1f]/.test(control.value))) {
+          control.focus(); throw new Error('Enter a valid file name');
+        }
+        return await cx.send(id, { editUpload: { document: d.id, action, text: control.value } }) === true;
+      }, 'primary']
+    ]);
+    // A successful save replaces the original menu button.
+    box.el.addEventListener('close', () => screen?.querySelector('[data-upload="' + CSS.escape(d.id) + '"]')?.focus());
+    control.focus();
+    if (name) control.select();
   };
-  const names = h('ul', { class: 'files', style: cur.length && v.showBorder !== false ? { border: '1px solid var(--line)', padding: '8px' } : null }, cur.map((d, i) => h('li', { title: v.fileDescriptions?.[i] }, icon('file'), file(d),
-    !v.readOnly && !v.disabled && (!cx.go?.portalPage || cx.go.upload) && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + (d.label || 'file'), title: 'Remove', onclick: () => cx.uploads?.has(id) ? toast('Wait for the upload to finish', true) : change(v, cx, cur.filter(x => x !== d).map(x => x.id)) }, icon('times')))));
+  const file = d => {
+    const portal = cx.go?.portalPage, label = portal ? d.upload?.name || 'Uploaded file' : named(d);
+    const download = !portal && (v.documentActions == null || actions.includes('DOWNLOAD'));
+    const preview = !portal && actions.includes('PREVIEW') && (() => dialog(label, viewer({ document: d, height: 'EXTRA_TALL', hideDownload: !download }, cx), [], 'big'));
+    const edits = d.upload && !v.readOnly && !v.disabled && !cx.design && (!portal || cx.go.upload)
+      ? ['EDIT_NAME', 'EDIT_DESCRIPTION'].filter(a => actions.includes(a)) : [];
+    if (!edits.length) return [download ? h('a', { href: imageSource(d) }, label) : label,
+      preview && h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: preview }, 'Preview')];
+    return [h('span', { style: { overflowWrap: 'anywhere' } }, label),
+      h('button', { type: 'button', class: 'btn', data: { upload: d.id }, 'aria-label': 'Actions for ' + label, 'aria-haspopup': 'menu',
+        onclick: e => popMenu(e.currentTarget, [
+          download && ['download', 'Download', () => h('a', { href: imageSource(d), download: '' }).click()],
+          preview && ['eye', 'Preview', preview],
+          ...edits.map(action => ['pencil', action === 'EDIT_NAME' ? 'Edit name' : 'Edit description', () => edit(d, action)])
+        ]) }, 'Actions')];
+  };
+  const names = h('ul', { class: 'files', style: cur.length && v.showBorder !== false ? { border: '1px solid var(--line)', padding: '8px' } : null }, cur.map((d, i) => h('li', { title: d.upload?.description ?? v.fileDescriptions?.[i], style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' } }, icon('file'), file(d),
+    !v.readOnly && !v.disabled && (!cx.go?.portalPage || cx.go.upload) && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + named(d), title: 'Remove', onclick: () => cx.uploads?.has(id) ? toast('Wait for the upload to finish', true) : change(v, cx, cur.filter(x => x !== d).map(x => x.id)) }, icon('times')))));
   if (v.readOnly || cx.go?.portalPage && !cx.go.upload) return wrap(v, cx, names);
   const expanded = v.dropZoneStyle === 'EXPANDED';
   const e = h('input', { type: 'file', 'aria-label': text(v.label) || 'Upload', accept: cx.go?.portalPage ? '.pdf,.png,.jpg,.jpeg' : null, multiple: v.maxSelections !== 1, disabled: v.disabled, onchange: () => send([...e.files]) });
@@ -463,11 +518,14 @@ function upload(v, cx) {
     cx.uploads?.set(id, lock);
     e.disabled = true;
     try {
-      const r = cx.go?.portalPage ? await cx.go.upload(f) : await api('POST', 'documents', f);
+      const scope = cx.screen && actions.some(a => ['EDIT_NAME', 'EDIT_DESCRIPTION'].includes(a));
+      const r = cx.go?.portalPage ? await cx.go.upload(f, scope && id) : await api('POST', scope ? 'documents?' + new URLSearchParams({ screen: cx.screen, field: id }) : 'documents', f);
       cx.tried?.add(id);
       await cx.send(id, { value: [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)] });
-    } catch (x) { toast(x.message, true); }
-    finally { cx.uploads?.delete(id); lock.enable(); e.value = ''; }
+    } catch (x) {
+      const why = x.code === 0 ? 'The connection was lost. Could not confirm the upload.' : x.message;
+      toast(x.code === 0 || x.code >= 500 ? why + ' Choose the file again to retry.' : why, true);
+    } finally { cx.uploads?.delete(id); lock.enable(); e.value = ''; }
   }
   const zone = h('div', { class: 'btn-row', style: expanded ? { padding: '32px 12px', border: '1px dashed var(--muted)', justifyContent: 'center' } : null,
     ondragover: event => event.preventDefault(), ondrop: event => { event.preventDefault(); send([...event.dataTransfer.files]); } },
@@ -910,7 +968,7 @@ for (const name of ['plane', 'tint', 'video-camera', 'handshake', 'store']) rich
 const richAliases = {
   'list-ul': 'list', 'list-alt-solid': 'list', 'table-bold': 'table', 'border-all': 'table', 'th-list': 'list',
   'paperclip-bold': 'paperclip', 'unlock-keyhole': 'unlock', 'credit-card-solid': 'credit-card',
-  'network-wired': 'sitemap', 'files-solid': 'copy', clone: 'copy', 'clone-solid': 'copy',
+  'network-wired': 'sitemap', ethernet: 'sitemap', 'files-solid': 'copy', clone: 'copy', 'clone-solid': 'copy',
   'trash-solid': 'trash', 'shipping-fast': 'truck', 'truck-moving': 'truck', suitcase: 'briefcase',
   'mobile-alt-solid': 'mobile', 'tablet-alt-solid': 'tablet', 'envelope-open-text': 'envelope-open',
   'id-badge-solid': 'id-badge', 'id-tag': 'tag', 'user-alt-slash': 'user-slash',
@@ -925,6 +983,7 @@ const richAliases = {
 // Use the closest existing symbol for variants of the same concept.
 for (const [base, names] of Object.entries({
   'closed-captioning': 'cc', 'handshake-slash': 'handshake-alt-slash', 'store-slash': 'store-alt-slash',
+  ruler: 'ruler-combined', shapes: 'icons', peace: 'hand-peace', scissors: 'hand-scissors', tint: 'hand-holding-water',
   walking: 'running hiking', bicycle: 'biking', wheelchair: 'wheelchair-alt', 'map-signs': 'sign',
   'paint-brush': 'brush', fire: 'flame burn', microchip: 'memory', 'vector-square': 'draw-polygon',
   'user-slash': 'users-slash', bed: 'procedures', medkit: 'first-aid briefcase-medical hand-holding-medical',
@@ -939,13 +998,13 @@ for (const [base, names] of Object.entries({
   backward: 'fast-backward', forward: 'fast-forward', 'compact-disc': 'record-vinyl',
   camera: 'camera-retro', 'video-camera': 'film picture-video', desktop: 'television',
   'microphone-slash': 'microphone-alt-slash', microphone: 'podcast', rss: 'rss-square broadcast-tower',
-  globe: 'globe-africa globe-asia globe-europe atlas', 'map-marker': 'street-view', map: 'map-marked route',
+  globe: 'globe-africa globe-asia globe-europe atlas language', 'map-marker': 'street-view', map: 'map-marked route',
   'paper-plane': 'location-arrow', train: 'subway tram', plane: 'plane-arrival plane-departure fighter-jet',
   car: 'car-side taxi', bus: 'shuttle-van', truck: 'truck-loading truck-monster truck-pickup',
   cloud: 'cloud-moon cloud-sun smog', 'cloud-rain': 'cloud-moon-rain cloud-showers-heavy cloud-sun-rain',
   'thermometer-full': 'temperature-high', 'thermometer-quarter': 'temperature-low', 'thermometer-half': 'thermometer',
   'battery-full': 'car-battery', bolt: 'charging-station', umbrella: 'umbrella-beach',
-  'wine-glass': 'glass glass-cheers glass-martini cocktail', coffee: 'mug-hot', gift: 'gifts',
+  'wine-glass': 'glass glass-cheers glass-martini cocktail glass-whiskey', coffee: 'mug-hot', gift: 'gifts',
   'user-md': 'user-nurse', user: 'child portrait', users: 'people-arrows', 'id-card': 'passport',
   'graduation-cap': 'user-graduate', university: 'school', building: 'city hotel-alt', home: 'home-user',
   hospital: 'hospital-user clinic-medical hospital-symbol',
@@ -968,6 +1027,13 @@ for (const [base, names] of Object.entries({
 function richIcon(name, label) {
   const key = name.toLowerCase().replace(/^fa-/, '');
   const base = key.replace(/-(o|alt|large|bold|solid)$/, '');
+  // The phone and comment paths live in core. Use the same slash as the other muted symbols.
+  if (base === 'phone-alt-slash' || base === 'comment-slash') {
+    const svg = icon(base === 'comment-slash' ? 'comment' : 'phone', label);
+    const line = svg.querySelector('path');
+    line.setAttribute('d', line.getAttribute('d') + diagonal);
+    return svg;
+  }
   const alias = Object.hasOwn(richAliases, key) ? richAliases[key] : Object.hasOwn(richAliases, base) ? richAliases[base] : null;
   const path = [alias, key, base].find(k => k && Object.hasOwn(richPaths, k));
   const svg = icon(alias || (/-(bold|solid)$/.test(key) ? base : key), label);
@@ -1036,6 +1102,9 @@ const downloadGrid = act(async e => {
 export function downloads(url, onclick) {
   return [['csv', 'CSV'], ['xlsx', 'Excel']].map(([format, label]) =>
     h('a', { class: 'btn', download: onclick ? 'Grid.' + format : '', onclick, href: url + '&format=' + format }, icon('download'), 'Export ' + label));
+}
+function gridHeading(label, i) {
+  return text(label).trim() ? text(label) : h('span', { class: 'sr' }, 'Column ' + (i + 1));
 }
 function gridCell(v, i, content, style) {
   return i + 1 === v.rowHeader ? h('th', { scope: 'row', style }, content) : h('td', { style }, content);
@@ -1152,7 +1221,7 @@ function savedFilters(v, cx, filters, current, search, apply) {
           h('button', { type: 'button', class: 'btn small danger', onclick: () => update(saved.filter(y => y !== x)) }, 'Delete')));
     }));
     listSaved();
-    const panel = dialog('Manage filters', [entries, h('p', {}, 'Save the current search and filters for this account on all devices.'), name, h('label', { class: 'one' }, automatic, 'Set as default'), error],
+    const panel = dialog('Manage filters', [entries, h('p', {}, 'Save the current search and filters for this account on all devices.'), name, h('label', { class: 'one filter-default' }, automatic, 'Set as default'), error],
       [['Close', () => {}], ['Save filters', () => {
         const label = name.value.trim();
         if (!label || saved.some(x => x.name === label)) {
@@ -1211,6 +1280,7 @@ function grid(v, cx) {
   const search = v.showSearchBox && h('form', { class: 'search', role: 'search', onsubmit: e => { e.preventDefault(); searchFor(e.target.elements[0].value); } }, h('input', { type: 'search', 'aria-label': 'Search', placeholder: 'Search', value: v.search || '', data: { f: id + '/search' }, onchange: e => searchFor(e.target.value) }));
   const download = v.showExportButton && cx.gridScreen && downloads('/papillon/suite/api/grids/export?' + new URLSearchParams({ screen: cx.gridScreen, id }), downloadGrid);
   const refresh = v.showRefreshButton && h('button', { type: 'button', class: 'icon-btn', title: 'Refresh', 'aria-label': 'Refresh', onclick: () => cx.send('', { refresh: true }) }, icon('refresh'));
+  const controls = search && refresh ? h('div', { class: 'grid-controls' }, search, refresh) : [search, refresh];
   // User filters: a dropdown each, or a checklist where several choices are allowed
   // Keep both ends of a range when the second change precedes the first reply.
   const fl = list(v.filterChoices), saved = Object.fromEntries(fl.map(f => [f.id, list(f.selected)]));
@@ -1229,9 +1299,9 @@ function grid(v, cx) {
       }
     }, class: 'uf' + (sel.length ? ' on' : '') }, h('summary', {}, sel.length ? `${name} (${sel.length})` : name), h('div', { class: 'uf-pop' }, opts.length ? opts.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', data: { f: JSON.stringify([id, f.id, o.id]) }, checked: sel.includes(o.id), onchange: e => choose(f.id, e.target.checked ? [...(current()[f.id] ?? []), o.id] : (current()[f.id] ?? []).filter(x => x !== o.id)) }), text(o.label))) : h('p', { class: 'muted' }, 'No choices'), sel.length > 0 && h('button', { type: 'button', class: 'linkish', onclick: () => choose(f.id, []) }, 'Clear')));
   }), presets, active && h('button', { type: 'button', class: 'linkish', onclick: () => op({ search: '', filters: Object.fromEntries(fl.map(f => [f.id, []])) }) }, 'Clear filters'));
-  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label), helpTip(v)), v.recordActions && actions({ actions: v.recordActions, display: v.actionsDisplay, style: v.actionsStyle, openActionsIn: v.openActionsIn }, cx), search, refresh, download, count),
+  return h('div', { class: 'field' }, h('div', { class: 'grid-head' }, v.label && v.labelPosition !== 'COLLAPSED' && h('h3', {}, text(v.label), helpTip(v)), v.recordActions && actions({ actions: v.recordActions, display: v.actionsDisplay, style: v.actionsStyle, openActionsIn: v.openActionsIn }, cx), controls, download, count),
     search && smart && h('p', { class: 'help' }, smart + ' search is unavailable. Searching by keyword.'), filters, v.instructions && h('p', { class: 'help' }, text(v.instructions)),
-    h('div', { style: { height, border: v.borderStyle === 'LIGHT_WITH_OUTER_BORDERS' ? '1px solid var(--line)' : null }, role: 'region', tabindex: 0, 'aria-label': text(v.label) || 'Grid', class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: v.shadeAlternateRows ? 'table shaded' : 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'data-heading': c.sortKey ? text(c.label) : null, 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, text(c.label), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : text(c.label), helpTip(c), c.accessibilityText && h('span', { class: 'sr' }, text(c.accessibilityText))); }))),
+    h('div', { style: { height, border: v.borderStyle === 'LIGHT_WITH_OUTER_BORDERS' ? '1px solid var(--line)' : null }, role: 'region', tabindex: 0, 'aria-label': text(v.label) || 'Grid', class: 'scroll' + (height ? ' grid-fixed' : '') + (v.borderStyle === 'LIGHT' ? ' light' : '') }, h('table', { class: v.shadeAlternateRows ? 'table shaded' : 'table' }, h('thead', {}, h('tr', {}, can && h('th', {}, h('span', { class: 'sr' }, 'Select')), cols.map((c, i) => { const mine = sort && c.sortKey && sort.key === c.sortKey; return h('th', { scope: 'col', style: al(c), 'data-heading': c.sortKey ? text(c.label) : null, 'aria-sort': mine ? (sort.ascending ? 'ascending' : 'descending') : null }, c.sortKey ? h('button', { type: 'button', class: 'sort', onclick: () => op({ sort: i, asc: !(mine && sort.ascending) }) }, gridHeading(c.label, i), mine && icon(sort.ascending ? 'arrow-up' : 'arrow-down')) : gridHeading(c.label, i), helpTip(c), c.accessibilityText && h('span', { class: 'sr' }, text(c.accessibilityText))); }))),
       h('tbody', {}, body.length ? body : h('tr', {}, h('td', { colspan: cols.length + (can ? 1 : 0), class: 'empty' }, text(v.emptyGridMessage) || 'No items'))))),
     notices(v, cx), total > size && h('div', { class: 'pager', 'aria-live': 'polite' }, `${from}–${Math.min(from + size - 1, total)}` + (v.pagingControls === 'STANDARD' ? '' : ' of ' + total),
       v.pagingControls === 'ROW_COUNT' && h('button', { type: 'button', class: 'btn small', disabled: from <= 1, onclick: () => op({ start: 1 }) }, 'First'), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Previous page', disabled: from <= 1, onclick: () => op({ start: Math.max(1, from - size) }) }, icon('arrow-left')), h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Next page', disabled: from + size > total, onclick: () => op({ start: from + size }) }, icon('arrow-right')),
@@ -1306,7 +1376,7 @@ function gridLayout(v, cx) {
   });
   const order = v.allowRowReordering && !v.disabled && !v.readOnly && rows.length > 1 && rowControls(v, cx, rows);
   const t = h('table', { class: 'table edit' + (v.shadeAlternateRows !== false ? ' shaded' : '') }, h('thead', {}, h('tr', {},
-    order?.head, v.selectable && h('th', { scope: 'col' }, h('span', { class: 'sr' }, 'Select')), heads.map(x => h('th', { scope: 'col' }, text(x.label))))), h('tbody', {}, rows));
+    order?.head, v.selectable && h('th', { scope: 'col' }, h('span', { class: 'sr' }, 'Select')), heads.map((x, i) => h('th', { scope: 'col' }, gridHeading(x.label, i))))), h('tbody', {}, rows));
   return wrap(v, cx, h('div', {}, order?.note, h('div', { class: 'scroll', role: 'region', tabindex: 0, 'aria-label': text(v.label) || 'Editable grid' }, t), v.addRowLink && h('p', {}, anchor(v.addRowLink, cx, icon('plus'), ' ', text(v.addRowLink.label)))), { group: 'group' });
 }
 function scatter(v, cx) {
@@ -1540,13 +1610,13 @@ function chartContents(v, cx, source, hidden, toggle) {
     const target = max / 5 - min / 5 || .2, unit = 10 ** Math.floor(Math.log10(target));
     const step = num(v.tickStep) || Math.max(v.allowDecimalAxisLabels ? 0 : 1, [1, 2, 5, 10].map(m => m * unit).find(m => m >= target) || 1);
     const lo = Math.floor(min / step + 1e-10), hi = Math.ceil(max / step - 1e-10) || (lo ? 0 : 1);
-    const left = bar ? 130 : v.tickDisplay ? 100 : L, span = bar ? W - left - 16 : H - B - 8, band = (bar ? H - B - 8 : W - left - 8) / n;
     const at = d => (bar ? left : H - B) + (bar ? 1 : -1) * span * (d / step - lo) / (hi - lo);
     const center = i => (bar ? 8 : left) + (i + .5) * band;
     const numbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5 });
     const fmt = x => numbers.format(x) + (percent ? '%' : '');
     const tick = x => Math.abs(x) >= 10000 ? x.toLocaleString(undefined, { notation: 'compact' }) : fmt(x);
     const axis = t => !percent && v.tickDisplay?.[t - lo] != null ? kpiNumber(t * step, text(v.tickDisplay[t - lo])) : tick(t * step);
+    const left = bar ? 130 : v.tickDisplay ? 100 : Math.max(L, ...[lo, hi].map(t => 12 + 9 * axis(t).length)), span = bar ? W - left - 16 : H - B - 8, band = (bar ? H - B - 8 : W - left - 8) / n;
     if (v.yAxisStyle !== 'NONE') for (let t = lo; t <= hi; t++) {
       const a = at(t * step);
       if (v.yAxisStyle !== 'MINIMAL' || !t) g.push(h('line', { class: 'axis', ...(bar ? { x1: a, x2: a, y1: 8, y2: H - B } : { x1: left, x2: W - 8, y1: a, y2: a }) }));
@@ -1821,6 +1891,85 @@ function video(x, size) {
       : h('video', { src, controls: true, playsinline: true, preload: 'none', style, 'aria-label': title }),
     x.caption && h('div', { class: 'muted' }, text(x.caption)));
 }
+/** The first rows of a spreadsheet, with a button for each of its sheets. */
+function sheetPreview(id, file, height, disabled) {
+  const box = h('div', { class: 'sheet-preview', inert: disabled }, 'Loading preview…');
+  let last = 0;
+  const show = (tab, focus) => {
+    const mine = ++last;
+    return api('GET', 'documents/' + encodeURIComponent(id) + '?preview=sheet&tab=' + tab).then(p => {
+      if (mine !== last) return;
+      if (p.note) return fill(box, h('span', { class: 'muted' }, p.note));
+      const cut = [p.more && `the first ${p.rows.length} rows` + (p.total ? ` of ${p.total.toLocaleString()}` : ''), p.wide && `the first ${p.rows[0].length} columns`].filter(Boolean).join(' and ');
+      fill(box, p.warning && h('div', { class: 'muted' }, p.warning), p.sheets.length > 1 && h('div', { class: 'sheet-tabs', role: 'group', 'aria-label': 'Sheets' }, p.sheets.map((name, i) =>
+        h('button', { type: 'button', class: 'btn small', 'aria-pressed': String(i === p.tab), onclick: () => show(i, true) }, name))),
+      p.rows.length ? h('div', { class: 'scroll', role: 'region', tabindex: 0, 'aria-label': (p.sheets[p.tab] || file) + ' preview', style: { maxHeight: height, overflow: 'auto' } },
+        h('table', { class: 'table' }, h('tbody', {}, p.rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))))
+        : h('span', { class: 'muted' }, 'This sheet is empty'),
+      cut && h('div', { class: 'muted' }, `Shows ${cut}. Download the file to see everything.`));
+      if (focus) box.querySelector('[aria-pressed=true]')?.focus();
+    }).catch(e => { if (mine === last) fill(box, h('span', { class: 'muted' }, e.message)); });
+  };
+  show(0);
+  return box;
+}
+/** Document text is always a child of a locally chosen element. */
+function wordBlocks(blocks) {
+  const out = [];
+  let list, kind;
+  for (const block of blocks) {
+    if (!block.list) list = null;
+    if (block.page) out.push(h('hr', { 'aria-label': 'Page break' }));
+    else if (block.rows) out.push(h('div', { class: 'scroll', tabindex: 0 },
+      h('table', { class: 'table' }, h('tbody', {}, block.rows.map(row =>
+        h('tr', {}, row.map(cell => h('td', {}, wordBlocks(cell)))))))));
+    else {
+      const runs = block.runs.map(run => {
+        const text = run.italic ? h('em', {}, run.text) : run.text;
+        return run.bold ? h('strong', {}, text) : text;
+      });
+      if (block.list) {
+        if (!list || kind !== block.list) {
+          kind = block.list;
+          list = h(kind === 'bullet' ? 'ul' : 'ol', {});
+          out.push(list);
+        }
+        list.append(h('li', {}, runs));
+      } else out.push(h(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'][block.heading] || 'p', {}, runs));
+    }
+  }
+  return out;
+}
+function slideCard(slide) {
+  const body = [];
+  let bullets;
+  for (const p of slide.paragraphs) {
+    if (p.bullet) {
+      if (!bullets) { bullets = h('ul', {}); body.push(bullets); }
+      bullets.append(h('li', { 'aria-level': p.level + 1, style: { marginInlineStart: p.level + 'em' } }, p.text));
+    } else { bullets = null; body.push(h('p', {}, p.text)); }
+  }
+  return h('article', { class: 'slide-card' },
+    h('h3', {}, h('span', { class: 'muted' }, 'Slide ' + slide.number), slide.title),
+    body, !body.length && !slide.title && h('p', { class: 'muted' }, 'No slide text.'));
+}
+function officePreview(id, file, height, disabled, preview) {
+  const box = h('div', { class: preview === 'word' ? 'word-preview' : 'slide-preview', inert: disabled, role: 'region', tabindex: 0,
+    'aria-label': file + ' preview', style: { maxHeight: height } }, 'Loading preview…');
+  api('GET', 'documents/' + encodeURIComponent(id) + '?preview=' + preview).then(p => {
+    if (p.note) return fill(box, h('span', { class: 'muted' }, p.note));
+    if (preview === 'slides') {
+      fill(box, h('div', { class: 'muted' }, (p.more ? 'Preview shortened. ' : '') +
+        'Text only. Hidden slides and speaker notes are omitted. Download the file to see everything.'),
+        p.slides.length ? p.slides.map(slideCard) : 'No visible slides in this preview.');
+    } else {
+      fill(box, p.header && h('div', { class: 'word-header' }, p.header),
+        wordBlocks(p.blocks), h('div', { class: 'muted' },
+          (p.more ? 'Preview shortened. ' : '') + 'Pictures and page layout are omitted. Download the file to see everything.'));
+    }
+  }).catch(e => fill(box, h('span', { class: 'muted' }, e.message)));
+  return box;
+}
 function viewer(v, cx) {
   const id = v.document?.id ?? v.document;
   if (!id) return wrap(v, cx, h('span', { class: 'muted' }, 'Choose a document'));
@@ -1828,18 +1977,21 @@ function viewer(v, cx) {
   const card = h('div', { class: 'document-card', 'aria-live': 'polite' }, 'Loading document…');
   api('GET', 'documents/' + encodeURIComponent(id) + '?preview=card').then(({ name, ext, size }) => {
     const kind = ext.toLowerCase(), file = ext ? name + '.' + ext : name;
-    const office = ['docx', 'pptx', 'odt', 'odp'].includes(kind);
-    const inline = office || ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'txt', 'md', 'csv', 'tsv', 'json', 'log'].includes(kind);
+    const office = ['odt', 'odp'].includes(kind);
+    const sheet = ['xlsx', 'xls', 'csv', 'tsv'].includes(kind);
+    const inline = office || ['pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'txt', 'md', 'json', 'log'].includes(kind);
     const page = Number(plain(v.initialPageDisplay)), phrase = text(v.highlightedText).trim();
     const options = [];
     if (Number.isSafeInteger(page) && page > 0) options.push('page=' + page);
     if (phrase) options.push('search=' + encodeURIComponent(phrase));
     const fragment = kind === 'pdf' && options.length ? '#' + options.join('&') : '';
-    const symbol = { doc: 'file-word', docx: 'file-word', xls: 'file-excel', xlsx: 'file-excel', ppt: 'file-powerpoint', pptx: 'file-powerpoint', pdf: 'file-pdf' }[kind] || 'file';
+    const symbol = { doc: 'file-word', docx: 'file-word', xls: 'file-excel', xlsx: 'file-excel', csv: 'file-excel', ppt: 'file-powerpoint', pptx: 'file-powerpoint', pdf: 'file-pdf' }[kind] || 'file';
     fill(card, h('div', {}, icon(symbol), ' ', h('strong', {}, file), h('span', { class: 'muted' }, ' · ' + size.toLocaleString() + ' bytes')),
-      office && h('div', { class: 'muted' }, kind === 'pptx' ? 'Text preview of slide 1' : 'Text preview'),
+      office && h('div', { class: 'muted' }, 'Text preview'),
       inline && h('iframe', { src: url + '?preview=1' + fragment, inert: v.disabled, title: text(v.altText || v.label) || file,
         style: { width: '100%', border: '0', height: HEIGHT[v.height] || '420px' } }),
+      ['docx', 'pptx'].includes(kind) && officePreview(id, file, HEIGHT[v.height] || '420px', v.disabled, kind === 'docx' ? 'word' : 'slides'),
+      sheet && sheetPreview(id, file, HEIGHT[v.height] || '420px', v.disabled),
       !v.disabled && !v.hideDownload && h('a', { href: url, download: true }, icon('download'), ' Download document'));
   }).catch(e => fill(card, h('span', { class: 'muted' }, e.message)));
   return wrap(v, cx, card);
@@ -2033,14 +2185,28 @@ export function runScreen(el, opened, o) {
   host.addEventListener('beforeprint', beforePrint);
   host.addEventListener('afterprint', afterPrint);
   // Tells the page there is work here to lose if the session ends
-  let typed = false;
-  const touched = () => { el.dataset.touched = ''; typed = true; };
+  let typed = false, entered = false;
+  const touched = e => { el.dataset.touched = ''; typed = true; if (e.target.closest('[data-f]')) entered ||= isEntry(e.target.closest('[data-f]').dataset.f); };
+  // Searching a grid or changing tabs loses nothing. What goes into a field does
+  const isEntry = id => {
+    let found;
+    JSON.stringify(ui, (k, v) => found ? undefined : (v?.['#id'] === id && (found = v['#t']), v));
+    return /Field$|ByIndex$|^card/.test(found || '') && !/^(grid|hierarchy|chart)/.test(found);
+  };
   el.addEventListener('input', touched);
   let conflict;
+  function pauseNotice() {
+    return h('p', { class: 'notice paused-task', role: 'status' }, 'This process is paused. You can submit this form when it resumes.');
+  }
   function failed(e) {
+    if (opened.task && e.code === 423) {
+      opened.task.processPaused = true;
+      if (!el.querySelector('.paused-task')) el.prepend(pauseNotice());
+      return toast(e.message, true);
+    }
     if (e.code === 409 || opened.task && /isn.t assigned to you|no longer open/.test(e.message)) {
       if (!conflict) {
-        conflict = h('p', { class: 'notice bad', role: 'alert', tabindex: -1 }, e.message, opened.task
+        conflict = h('p', { class: 'notice bad', role: 'alert', tabindex: -1 }, e.message.replace(/([^.!?])$/, '$1.'), opened.task
           ? ' Copy any unsaved entries, then return Home and check your tasks.'
           : ' Copy any unsaved entries before reopening the form.');
         el.prepend(conflict);
@@ -2130,7 +2296,7 @@ export function runScreen(el, opened, o) {
     observer.observe(el);
   }
   let lastPage;
-  const cx = { invalid: new Map(), uploads: new Map(), get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: step => draw(step), picks: new Map(), defaults: new Set(), legends: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false, openIn) => {
+  const cx = { invalid: new Map(), uploads: new Map(), get screen() { return opened.screen; }, get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: step => draw(step), picks: new Map(), defaults: new Set(), legends: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false, openIn) => {
     if (conflict) { conflict.focus(); return; }
     if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
     // A queued second click would otherwise inherit the first submit's new revision.
@@ -2160,6 +2326,7 @@ export function runScreen(el, opened, o) {
           return toast('The rows changed before that was sent. Check them and try again', true);
         }
         if (o.performance) body.performance = o.performance();
+        if ('value' in body && isChange(body) && isEntry(id)) entered = true;
         let r;
         try { r = await settle({ screen: opened.screen, id, ...body }); }
         finally {
@@ -2174,12 +2341,15 @@ export function runScreen(el, opened, o) {
         if (r.responsive) watchWidth();
         if (r.refreshMs !== undefined) schedule(r.refreshMs);
         if (r.start) {
+          // Keep the original start screen even when the dialog chains into a task.
+          const refresh = () => cx.send(id, { refresh: true, recordAction: r.recordAction && r.start.screen });
           const box = h('div', { class: 'screen' });
           if (tab || openIn === 'SAME_TAB') {
             if (tab?.closed) return;
             const title = h('h1', {}, r.start.title);
             const close = () => {
               if (!actionPages.delete(close)) return;
+              removeEventListener('pagehide', close);
               child.stop(); page.remove();
               if (tab) tab.close(); else el.hidden = false;
             };
@@ -2192,15 +2362,19 @@ export function runScreen(el, opened, o) {
             } else { el.hidden = true; el.after(page); }
             const child = runScreen(box, r.start, { go: o.go, chain: t => { title.textContent = t; }, done: () => {
               close();
-              cx.send(id, { refresh: true, recordAction: r.recordAction });
+              refresh();
             } });
             actionPages.add(close);
-            if (tab) tab.addEventListener('pagehide', close, { once: true });
+            // This page runs the tab, which would stay open with its data when this page is gone
+            if (tab) {
+              tab.addEventListener('pagehide', close, { once: true }); addEventListener('pagehide', close);
+              for (const k of ['pointerdown', 'keydown']) tab.addEventListener(k, inUse, true);
+            }
             started = true;
             return;
           }
           const d = dialog(r.start.title, box, [], 'big');
-          const child = runScreen(box, r.start, { go: o.go, chain: t => { d.el.querySelector('h2').textContent = t; }, done: () => { d.close(); if (r.recordAction) toast('Started'); else if (r.bannerMessage) toast(r.bannerMessage); cx.send(id, { refresh: true, recordAction: r.recordAction }); } });
+          const child = runScreen(box, r.start, { go: o.go, chain: t => { d.el.querySelector('h2').textContent = t; }, done: (_, sent) => { d.close(); if (stoppedNote(sent)); else if (r.recordAction) toast('Started'); else if (r.bannerMessage) toast(r.bannerMessage); refresh(); } });
           d.el.addEventListener('close', () => child.stop());
           return;
         }
@@ -2209,13 +2383,16 @@ export function runScreen(el, opened, o) {
           return await enter(r.nextTask);
         }
         if (r.done) { finished = true; clearTimeout(refreshTimer); o.done?.(r.nextTask, r); return; }
-        const kept = displayed === ui && !press && !picking && !held && !later && busy === 1 && !r.problems &&
+        const pauseChanged = opened.task && r.processPaused !== undefined && opened.task.processPaused !== r.processPaused;
+        if (pauseChanged) opened.task.processPaused = r.processPaused;
+        const kept = !pauseChanged && displayed === ui && !press && !picking && !held && !later && busy === 1 && !r.problems &&
           !Object.keys(cx.errors).length && echoed(ui, r.ui, id, body.value);
         cx.errors = {};
         if (r.problems) { for (const p of r.problems) cx.errors[p.id] ??= p.message; }
         if (r.record) o.record?.(r.record);
         if (r.ui !== undefined) ui = r.ui; if (r.vars || r.performance) o.vars?.(r.vars, r.performance);
         if (kept) { displayed = ui; o.drawn?.(ui); } else soon();
+        if (body.editUpload) return true;
         if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.msgs[role=alert]') || el.querySelector('.error'))?.focus?.());
       } catch (e) {
         failed(e);
@@ -2251,9 +2428,12 @@ export function runScreen(el, opened, o) {
   el.addEventListener('pointerdown', down); host.addEventListener('pointerup', up); host.addEventListener('pointercancel', up);
   // The task before this one in a chain opens again, in the same place
   async function enter(task) {
-    opened = await api('POST', 'screen', { kind: 'task', id: task });
+    const next = await api('POST', 'screen', { kind: 'task', id: task });
+    // Someone who has gone to another page keeps that page and its title
+    if (stopped) return;
+    opened = next;
     conflict = null; cx.invalid.clear(); outbox.length = 0;
-    opening = true; typed = false; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.defaults.clear(); cx.presets?.clear(); cx.legends.clear(); o.chain(opened.title);
+    opening = true; typed = entered = false; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.defaults.clear(); cx.presets?.clear(); cx.legends.clear(); o.chain(opened.title);
     schedule(opened.refreshMs); if (opened.responsive) watchWidth();
     soon();
   }
@@ -2265,7 +2445,8 @@ export function runScreen(el, opened, o) {
       if (cx.uploads.size) return toast('Wait for the upload to finish before going back', true);
       try {
         const { task } = await api('POST', 'tasks/' + id + '/back');
-        if (!o.chain) { delete el.dataset.touched; o.go.to('/papillon/suite/tasks/' + task); return; }
+        if (stopped) return;
+        if (!o.chain) { delete el.dataset.touched; entered = false; o.go.to('/papillon/suite/tasks/' + task); return; }
         await enter(task);
       } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }
     }); };
@@ -2279,7 +2460,7 @@ export function runScreen(el, opened, o) {
     const index = owner && peers(owner).indexOf(a);
     const back = keepEditor(el);
     if (drawnShifts !== shifts) for (const id of cx.invalid.keys()) if (byPlace(id)) cx.invalid.delete(id);
-    const children = [render(ui, cx), opened.task?.back && !o.design && h('p', {}, h('button', { type: 'button', class: 'btn', data: { f: '#back' }, onclick: goBack }, 'Go back'))].flat(9).filter(Boolean);
+    const children = [opened.task?.processPaused && pauseNotice(), render(ui, cx), opened.task?.back && !opened.task.processPaused && !o.design && h('p', {}, h('button', { type: 'button', class: 'btn', data: { f: '#back' }, onclick: goBack }, 'Go back'))].flat(9).filter(Boolean);
     // Chromium fires change and blur while replacing the focused input.
     // The replacement below carries its draft and saves on a real blur.
     const replacement = keep && children.flatMap(child => child.nodeType === 1 ?
@@ -2344,12 +2525,14 @@ export function runScreen(el, opened, o) {
   draw();
   schedule(opened.refreshMs);
   if (opened.responsive) watchWidth();
+  addEventListener('papillon-cleared', stop);
   function stop() {
     finished = stopped = true; clearTimeout(refreshTimer); observer?.disconnect(); clearTimeout(sizeTimer);
     host.removeEventListener('beforeprint', beforePrint); host.removeEventListener('afterprint', afterPrint);
     host.removeEventListener('pointerup', up); host.removeEventListener('pointercancel', up);
     el.removeEventListener('pointerdown', down); el.removeEventListener('input', touched);
+    removeEventListener('papillon-cleared', stop);
     for (const close of actionPages) close();
   }
-  return { history: cx.history, refresh: () => cx.send('', { refresh: true }), redraw: draw, stop, get ui() { return ui; } };
+  return { history: cx.history, refresh: () => cx.send('', { refresh: true }), redraw: draw, stop, get unsent() { return !!opened.form && entered && !finished && !stopped && !conflict; }, get ui() { return ui; } };
 }

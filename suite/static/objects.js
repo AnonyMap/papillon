@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Editors for everything that isn't an interface or a process model.
-import { fill, h, api, session, icon, input, select, field, btn, toast, dialog, undoStack, popMenu, splitter, table, act, pageIcon, PAGE_ICONS, ago, brand, link } from './core.js';
+import { fill, h, columnHead, api, session, icon, input, select, field, btn, toast, dialog, undoStack, popMenu, splitter, table, listTable, act, pageIcon, PAGE_ICONS, ago, brand, link, stay } from './core.js';
 import { KIND, enc, objects, kindIcon, pick, typeName, defaults, valueRows, inputsPanel, testCases, pane, handle, usesBox, securityBox, propertiesBox } from './studio.js';
 import { exprEditor, quoted, forgetNames } from './expr.js';
 import * as S from './source.js';
@@ -69,14 +69,14 @@ async function decisionEditor(st, body) {
   const outCell = (l, x, lab) => { let c = l.find(y => y.output === x.id); if (!c) l.push(c = { output: x.id, expression: '' }); return cell(c, 'expression', x.type, lab); };
   async function column(kind, x) {
     const n = input(x?.name || ''), ty = select(x && !D_TYPES.includes(short(x.type)) ? [...D_TYPES, [x.type, short(x.type)]] : D_TYPES, short(x?.type || 'Text'), {}), many = h('input', { type: 'checkbox', checked: !!x?.list }), l = t[kind];
-    dialog(x ? n.value : kind === 'inputs' ? 'New input' : 'New output', [field('Name', n), field('Type', ty), kind === 'outputs' && h('label', { class: 'one' }, many, 'Gives a list')], [...(x && l.length > 1 ? [['Delete', () => { t[kind] = l.filter(y => y !== x); const k = kind === 'inputs' ? 'input' : 'output'; for (const r of t.rules) r[kind] = r[kind].filter(c => c[k] !== x.id); if (kind === 'outputs') t.defaults = t.defaults.filter(c => c.output !== x.id); touch(true); }, 'danger']] : []), ['Cancel', () => {}], ['Done', () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if (l.some(y => y !== x && y.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken'); if (x) { if (tests[x.name]) tests[n.value] = tests[x.name]; Object.assign(x, { name: n.value, type: ty.value === short(x.type) ? x.type : ty.value }); if (kind === 'outputs') x.list = many.checked; } else l.push({ id: nextId[kind]++, name: n.value, type: ty.value, extra: '', ...(kind === 'outputs' && { list: many.checked }) }); touch(true); }, 'primary']]); n.focus();
+    dialog(x ? n.value : kind === 'inputs' ? 'New input' : 'New output', [field('Name', n), field('Type', ty), kind === 'outputs' && h('label', { class: 'one' }, many, 'Gives a list')], [...(x && l.length > 1 ? [['Delete', () => { t[kind] = l.filter(y => y !== x); const k = kind === 'inputs' ? 'input' : 'output'; for (const r of t.rules) r[kind] = r[kind].filter(c => c[k] !== x.id); if (kind === 'outputs') t.defaults = t.defaults.filter(c => c.output !== x.id); touch(true); }, 'danger']] : []), ['Cancel', () => {}], ['Done', () => { if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Use letters, numbers and _'); if (l.some(y => y !== x && y.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken. Choose another one'); if (x) { if (tests[x.name]) tests[n.value] = tests[x.name]; Object.assign(x, { name: n.value, type: ty.value === short(x.type) ? x.type : ty.value }); if (kind === 'outputs') x.list = many.checked; } else l.push({ id: nextId[kind]++, name: n.value, type: ty.value, extra: '', ...(kind === 'outputs' && { list: many.checked }) }); touch(true); }, 'primary']]); n.focus();
   }
   const rowMenu = (i, at) => popMenu(at, [['plus', 'Insert above', () => { t.rules.splice(i, 0, { id: nextId.rules++, inputs: [], outputs: [] }); touch(true); }], ['copy', 'Duplicate', () => { const copy = structuredClone(t.rules[i]); copy.id = nextId.rules++; t.rules.splice(i, 0, copy); touch(true); }], ['arrow-up', 'Move up', i > 0 && (() => { t.rules.splice(i - 1, 0, ...t.rules.splice(i, 1)); touch(true); })], ['arrow-down', 'Move down', i < t.rules.length - 1 && (() => { t.rules.splice(i + 1, 0, ...t.rules.splice(i, 1)); touch(true); })], null, ['trash', 'Delete', () => { t.rules.splice(i, 1); touch(true); }, { danger: true }]]);
   const POLICY = { UNIQUE: 'At most one row may match', FIRST: 'The first matching row gives the result', RULE_ORDER: 'Every matching row gives a result, in order' }, grid = h('div', {}), out = h('div', {}, h('p', { class: 'muted' }, 'Press Test to see the result here.')), rows = h('div', {}), hint = h('span', { class: 'muted' });
   const policy = select([['UNIQUE', 'Unique'], ['FIRST', 'First'], ['RULE_ORDER', 'Rule order'], ...(POLICY[t.hitPolicy] ? [] : [t.hitPolicy])], t.hitPolicy, { disabled: ro, class: 'slim', 'aria-label': 'When several rows match', onchange: e => { t.hitPolicy = e.target.value; touch(true); } });
   function draw() {
     hint.textContent = POLICY[t.hitPolicy] || ''; policy.value = t.hitPolicy; const head = (k, x, cls) => h('th', { scope: 'col', class: cls }, h('button', { type: 'button', class: 'col-h', disabled: ro, onclick: () => column(k, x) }, h('strong', {}, x.name), h('small', {}, short(x.type) + (x.list ? ' (list)' : '')))), add = (k, l) => h('button', { type: 'button', class: 'icon-btn', title: l, 'aria-label': l, onclick: () => column(k) }, icon('plus'));
-    fill(grid, h('div', { class: 'scroll' }, h('table', { class: 'table decision' }, h('thead', {}, h('tr', {}, h('th', {}), h('th', { colspan: t.inputs.length, class: 'in' }, h('span', { class: 'row tight' }, 'Inputs', !ro && add('inputs', 'Add input'))), h('th', { colspan: t.outputs.length, class: 'outp' }, h('span', { class: 'row tight' }, 'Outputs', !ro && add('outputs', 'Add output')))), h('tr', {}, h('th', { class: 'num' }, '#'), t.inputs.map(i => head('inputs', i, 'in')), t.outputs.map(x => head('outputs', x, 'outp')))),
+    fill(grid, h('div', { class: 'scroll' }, h('table', { class: 'table decision' }, h('thead', {}, h('tr', {}, h('th', {}, h('span', { class: 'sr' }, 'Rule')), h('th', { colspan: t.inputs.length, class: 'in' }, h('span', { class: 'row tight' }, 'Inputs', !ro && add('inputs', 'Add input'))), h('th', { colspan: t.outputs.length, class: 'outp' }, h('span', { class: 'row tight' }, 'Outputs', !ro && add('outputs', 'Add output')))), h('tr', {}, h('th', { class: 'num' }, '#'), t.inputs.map(i => head('inputs', i, 'in')), t.outputs.map(x => head('outputs', x, 'outp')))),
       h('tbody', {}, t.rules.map((r, n) => h('tr', {}, h('td', { class: 'num' }, ro ? n + 1 : h('button', { type: 'button', class: 'row-n', 'aria-label': `Actions for row ${n + 1}`, onclick: e => rowMenu(n, e.currentTarget) }, n + 1, icon('chevron-down'))), t.inputs.map(i => h('td', {}, inCell(r, i, n))), t.outputs.map(x => h('td', { class: 'outp' }, outCell(r.outputs, x, `Row ${n + 1}, ${x.name}`))))), h('tr', { class: 'else' }, h('td', {}), h('td', { colspan: t.inputs.length }, 'Otherwise, when no row matches'), t.outputs.map(x => h('td', { class: 'outp' }, outCell(t.defaults, x, `Otherwise, ${x.name}`))))))), !ro && h('div', { class: 'row', style: { marginTop: '10px' } }, btn('Add row', () => { t.rules.push({ id: nextId.rules++, inputs: [], outputs: [] }); touch(true); }, 'small')));
     o.data.params = t.inputs.map(i => ({ name: i.name, type: i.type })); fill(rows, valueRows(st, tests));
   }
@@ -202,6 +202,7 @@ async function recordType(st, body) {
   const ruleSource = d.sourceType === 'EXPRESSION' || d.source?.startsWith('urn:appian:record:source:expression:');
   const ruleName = ruleSource && (all.find(r => d.source?.endsWith(':' + r.uuid))?.name || d.source);
   d.eventLabels ??= {};
+  d.fieldSecurity = (d.fieldSecurity && typeof d.fieldSecurity === 'object' && !Array.isArray(d.fieldSecurity)) ? d.fieldSecurity : {};
   // Existing labels are expressions. A newly entered label is plain text.
   for (const f of d.filters) if (f.label) f.labelExpr = f.label;
   const KEYS = ['headerColor', 'fieldSecurity', 'eventLabels', 'fields', 'relationships', 'views', 'actions', 'filters', 'rowSecurity', 'events'], TAGS = { listExpr: 'listViewTemplateExpr', titleExpr: 'titleExpr', filterExpr: 'defaultFiltersExpr', plural: 'pluralName', urlStub: 'urlStub' };
@@ -238,18 +239,32 @@ async function recordType(st, body) {
       !ruleSource && fieldSecurity(), h('div', { style: { height: '20px' } }), head('Object Security', 'Who can open, edit and administer the record type itself.', btn('Manage Security', () => securityBox(o.uuid, st), 'small')));
   };
   // Field-level security: a field with groups is seen only by their members and administrators
+  let fieldList;
   const fieldSecurity = () => {
-    d.fieldSecurity = (d.fieldSecurity && typeof d.fieldSecurity === 'object' && !Array.isArray(d.fieldSecurity)) ? d.fieldSecurity : {};
-    const fs = d.fieldSecurity, admin = st.o.level === 'admin', lock = ro || !admin, groups = all.filter(x => x.kind === 'group').sort((x, y) => x.name.localeCompare(y.name)), box = h('div', {});
+    const fs = d.fieldSecurity, lock = ro || st.o.level !== 'admin';
+    const groups = all.filter(x => x.kind === 'group').sort((x, y) => x.name.localeCompare(y.name));
     const joins = new Set(d.relationships.flatMap(r => [r.from, r.to]));
-    const draw = () => fill(box, table(['Field', 'Who sees it'], d.fields.filter(f => !f.key && !joins.has(f.uuid)).map(f => {
-      const g = fs[f.uuid] || [], set = v => { if (v.length) fs[f.uuid] = v; else delete fs[f.uuid]; touch('fieldSecurity'); draw(); }, name = id => groups.find(x => x.uuid === id)?.name || id;
-      return [h('span', { class: 'nm' }, f.label || f.name), h('div', { class: 'row wrap' }, !g.length && h('span', { class: 'muted' }, 'Everyone who sees the record'),
-        g.map(id => h('span', { class: 'chip' }, icon('users'), ' ', name(id), !lock && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${name(id)} from ${f.label || f.name}`, onclick: () => set(g.filter(x => x !== id)) }, icon('x')))),
-        !lock && select([['', g.length ? 'Add a group…' : 'Only these groups…'], ...groups.filter(x => !g.includes(x.uuid)).map(x => [x.uuid, x.name])], '', { 'aria-label': `Who sees ${f.label || f.name}`, onchange: e => { if (e.target.value) set([...g, e.target.value]); } }))];
-    }), 'No fields can be hidden.'));
-    draw();
-    return [h('div', { style: { height: '20px' } }), head('Field-Level Security', 'Hide a field from everyone outside the groups you choose. Lists, record views, filters, sorts, exports and history leave it out for them, and their saves can’t change it. The identifier and fields that join relationships are always shown.'), box];
+    const name = id => groups.find(x => x.uuid === id)?.name || id;
+    const controls = f => {
+      const cell = h('div', { class: 'row wrap' }), label = f.label || f.name;
+      const set = v => {
+        if (v.length) fs[f.uuid] = v; else delete fs[f.uuid];
+        touch('fieldSecurity');
+        draw();
+        cell.querySelector('select')?.focus({ preventScroll: true });
+      };
+      const draw = () => {
+        const g = fs[f.uuid] || [];
+        fill(cell, !g.length && h('span', { class: 'muted' }, 'Everyone who sees the record'),
+          g.map(id => h('span', { class: 'chip' }, icon('users'), ' ', name(id), !lock && h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${name(id)} from ${label}`, onclick: () => set(g.filter(x => x !== id)) }, icon('x')))),
+          !lock && select([['', g.length ? 'Add a group…' : 'Only these groups…'], ...groups.filter(x => !g.includes(x.uuid)).map(x => [x.uuid, x.name])], '', { 'aria-label': `Who sees ${label}`, onchange: e => { if (e.target.value) set([...g, e.target.value]); } }));
+      };
+      draw();
+      return cell;
+    };
+    const rows = d.fields.filter(f => !f.key && !joins.has(f.uuid)).map(f => [h('span', { class: 'nm' }, f.label || f.name), () => controls(f)]);
+    fieldList = listTable(['Field', 'Who sees it'], rows, 'No fields can be hidden.', false, fieldList?.place?.());
+    return [h('div', { style: { height: '20px' } }), head('Field-Level Security', 'Hide a field from everyone outside the groups you choose. Lists, record views, filters, sorts, exports and history leave it out for them, and their saves can’t change it. The identifier and fields that join relationships are always shown.'), fieldList];
   };
   const model = b => fill(b, d.recordSecurity && !d.rowSecurity?.length && h('p', { class: 'notice' }, 'This record type came with Appian record-level security rules that Papillon can’t read. To be safe, only administrators see its records until you add rules under Record-Level Security.'), head('Fields', ruleSource ? ['Read-only expression rule ', h('code', {}, ruleName)] : ['Table ', h('code', {}, (d.source || d.entity || '?').split('@')[0]), '. Saving adds missing columns, and never removes any.'], !ro && [!ruleSource && btn('New custom field', () => customField(), 'small'), ' ', btn('New field', addField, 'primary small')]),
     table(['Name', 'Display name', 'Type', 'Column', h('span', { class: 'sr' }, 'Field actions')], d.fields.map((f, i) => [h('span', { class: 'nm' }, f.key && icon('key', 'Primary key'), inp(f, 'name', 'fields', 'Name')), inp(f, 'label', 'fields', 'Display name'), typeName(f.type) + (f.custom ? ', custom' : ''), f.custom ? h('button', { type: 'button', class: 'link', title: f.expr, onclick: () => customField(f) }, 'Worked out from the record') : h('code', {}, f.column || ''), menu('fields', i, f.name, f.custom ? [['pencil', 'Edit expression', () => customField(f)]] : [])])),
@@ -271,8 +286,8 @@ async function recordType(st, body) {
     target.oninput = () => { target.dataset.own = 1; };
     t.onchange = sync;
     const add = again => () => {
-      if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Name it with letters, numbers and _');
-      if (d.fields.some(f => f.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken');
+      if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Start the name with a letter, then use only letters, numbers and _');
+      if (d.fields.some(f => f.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken. Choose another one');
       const spec = { name: n.value, label: l.value || n.value };
       if (t.value === 'lookup') return generate({ lookup: { ...spec, recordType: target.value, values: values.value.split('\n').map(v => v.trim()).filter(Boolean) } });
       d.fields.push({ ...spec, type: t.value, isNew: true }); touch('fields', true);
@@ -301,7 +316,7 @@ async function recordType(st, body) {
       [['Cancel', () => {}], [f ? 'Done' : 'Add', () => {
         if (!expr.trim()) throw new Error('Write the expression');
         if (f) { Object.assign(f, { label: l.value || f.name, expr }); touch('fields', true); return; }
-        if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Name it with letters, numbers and _'); if (d.fields.some(x => x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken');
+        if (!/^[A-Za-z_]\w*$/.test(n.value)) throw new Error('Start the name with a letter, then use only letters, numbers and _'); if (d.fields.some(x => x.name.toLowerCase() === n.value.toLowerCase())) throw new Error('That name is taken. Choose another one');
         d.fields.push({ name: n.value, label: l.value || n.value, type: t.value, custom: true, expr, isNew: true }); touch('fields', true);
       }, 'primary']], 'big');
     l.focus();
@@ -334,8 +349,8 @@ async function recordType(st, body) {
     k.onchange = () => { guess(); enable(); offer.hidden = k.value !== 'MANY_TO_ONE'; };
     const box = dialog('New relationship', [field('Related record type', t), field('Kind', k), field('Name', n, 'Used in expressions, such as customer or orders'), h('div', { class: 'two' }, field('Field here', from), field('Matches their field', to)), offer, problem], [['Cancel', () => {}], ['Add', () => {
       const name = n.value;
-      if (!/^[A-Za-z_]\w*$/.test(name)) throw new Error('Name it with letters, numbers and _');
-      if (d.relationships.some(r => r.name.toLowerCase() === name.toLowerCase())) throw new Error('That name is taken');
+      if (!/^[A-Za-z_]\w*$/.test(name)) throw new Error('Start the name with a letter, then use only letters, numbers and _');
+      if (d.relationships.some(r => r.name.toLowerCase() === name.toLowerCase())) throw new Error('That name is taken. Choose another one');
       const r = { name, type: k.value, target: t.value, from: from.value, to: to.value };
       if (filter.checked && r.type === 'MANY_TO_ONE') {
         if (d.filters.some(f => f.name.toLowerCase() === name.toLowerCase())) throw new Error('A filter already uses that name');
@@ -427,7 +442,7 @@ async function recordType(st, body) {
   };
   const firstLevel = () => Promise.all(S.relatedOptions(d).more.map(related));
   const relatedFields = async () => (await firstLevel()).flatMap(x => x.fields);
-  let expressionMode = false;
+  let expressionMode = false, columnList;
   function listPage(b) {
     const rt = quoted('recordType!' + o.name);
     const ref = f => quoted('recordType!' + o.name + '.' + (f.path || 'fields.' + f.name));
@@ -542,29 +557,31 @@ async function recordType(st, body) {
     };
     const design = () => {
       if (!parsed) return h('p', { class: 'notice' }, 'Use Expression mode for this grid. Design mode needs a!gridField or a!recordGridField with individual a!gridColumn calls and named arguments.');
-      const initialSort = S.args(src, parsed.grid).initialSorts;
-      const sorts = [['', 'Default order']];
+      const { initialSort } = parsed;
+      const sorts = new Map([['', 'Default order']]);
       for (const { args } of parsed.columns) {
         if (!args.sortField || typeof S.literal(args.label) !== 'string') continue;
         for (const ascending of [true, false]) {
           const value = `a!sortInfo(field: ${args.sortField}, ascending: ${ascending})`;
-          if (!sorts.some(([v]) => v === value)) sorts.push([value, S.literal(args.label) + (ascending ? ' · Ascending' : ' · Descending')]);
+          if (!sorts.has(value)) sorts.set(value, S.literal(args.label) + (ascending ? ' · Ascending' : ' · Descending'));
         }
       }
-      if (initialSort && !sorts.some(([v]) => v === initialSort)) sorts.push([initialSort, 'Custom sort from expression']);
-      const order = select(sorts, initialSort || '', { disabled: ro, 'aria-label': 'Initial sort', onchange: e => change(S.setArg(src, parsed.grid, 'initialSorts', e.target.value || null)) });
+      if (initialSort && !sorts.has(initialSort)) sorts.set(initialSort, 'Custom sort from expression');
+      const order = select([...sorts], initialSort || '', { disabled: ro, 'aria-label': 'Initial sort', onchange: e => change(S.setArg(src, parsed.grid, 'initialSorts', e.target.value || null)) });
+      const rows = parsed.columns.map(({ args, span }, i) => {
+        const label = S.literal(args.label) ?? args.label ?? 'Column ' + (i + 1), binding = S.columnBinding(rt, args.value);
+        const short = f => f?.replace(/^'?recordType![^.]+\./, '').replace(/'$/, '').replaceAll('relationships.', '').replace('fields.', '').replaceAll('.', ' › ');
+        const move = by => change(S.move(src, span, by).src);
+        return [ro ? label : btn(label, () => edit(parsed.columns[i]), 'small'), [binding?.link && icon('link', 'Link to record'), short(binding?.field) || 'Custom expression'],
+          short(args.sortField) || '–', S.literal(args.width) || args.width || 'AUTO', S.literal(args.align) || args.align || 'START',
+          !ro && (() => h('div', { class: 'row tight' },
+            btn(icon('arrow-up'), () => move(-1), 'small', { 'aria-label': 'Move up ' + label, disabled: !i }),
+            btn(icon('arrow-down'), () => move(1), 'small', { 'aria-label': 'Move down ' + label, disabled: i === parsed.columns.length - 1 }),
+            btn(icon('trash'), () => change(S.remove(src, span)), 'small', { 'aria-label': 'Remove ' + label, disabled: parsed.columns.length === 1 })))];
+      });
+      columnList = listTable(['Label', 'Field', 'Sort by', 'Width', 'Alignment', ''], rows, undefined, false, columnList?.place?.());
       return [h('div', { class: 'head slim' }, h('h3', {}, 'Columns'), !ro && btn('Add column', () => edit(), 'primary small')),
-        table(['Label', 'Field', 'Sort by', 'Width', 'Alignment', ''], parsed.columns.map(({ args, span }, i) => {
-          const label = S.literal(args.label) ?? args.label ?? 'Column ' + (i + 1), binding = S.columnBinding(rt, args.value);
-          const short = f => f?.replace(/^'?recordType![^.]+\./, '').replace(/'$/, '').replaceAll('relationships.', '').replace('fields.', '').replaceAll('.', ' › ');
-          const move = by => change(S.move(src, span, by).src);
-          return [ro ? label : btn(label, () => edit(parsed.columns[i]), 'small'), [binding?.link && icon('link', 'Link to record'), short(binding?.field) || 'Custom expression'],
-            short(args.sortField) || '–', S.literal(args.width) || args.width || 'AUTO', S.literal(args.align) || args.align || 'START',
-            !ro && h('div', { class: 'row tight' },
-              btn(icon('arrow-up'), () => move(-1), 'small', { 'aria-label': 'Move up ' + label, disabled: !i }),
-              btn(icon('arrow-down'), () => move(1), 'small', { 'aria-label': 'Move down ' + label, disabled: i === parsed.columns.length - 1 }),
-              btn(icon('trash'), () => change(S.remove(src, span)), 'small', { 'aria-label': 'Remove ' + label, disabled: parsed.columns.length === 1 }))];
-        })), field('Initial sort', order)];
+        columnList, field('Initial sort', order)];
     };
     const mode = h('div', { class: 'tabs2', role: 'group', 'aria-label': 'List editor' },
       ['Design mode', 'Expression mode'].map((label, i) => h('button', { type: 'button', 'aria-pressed': String(expressionMode === !!i), onclick: () => {
@@ -652,7 +669,7 @@ function profileField(all, name, ro, change) {
 }
 async function site(st, body) {
   const profiles = await api('GET', 'studio/css-profiles');
-  const { o } = st, ro = !st.can, all = await objects(), t = all.filter(x => ['interface', 'recordType', 'processModel', 'report'].includes(x.kind)), docs = all.filter(x => x.kind === 'document'); let d = o.data, dragged = null; const names = { RecordType: 'recordType', ProcessModel: 'processModel', TempoReport: 'report', Interface: 'interface' }, S = d.settings || {}, pics = { logo: d.logo, favicon: d.favicon }, TYPES = { interface: 'Interface', processModel: 'Action', recordType: 'Record List', report: 'Report' };
+  const { o } = st, ro = !st.can, [all, mine] = await Promise.all([objects(), st.app ? objects(st.app) : []]), own = new Set(mine.map(x => x.uuid)), t = all.filter(x => ['interface', 'recordType', 'processModel', 'report'].includes(x.kind)).sort((a, b) => own.has(b.uuid) - own.has(a.uuid)), docs = all.filter(x => x.kind === 'document'); let d = o.data, dragged = null; const names = { RecordType: 'recordType', ProcessModel: 'processModel', TempoReport: 'report', Interface: 'interface' }, S = d.settings || {}, pics = { logo: d.logo, favicon: d.favicon }, TYPES = { interface: 'Interface', processModel: 'Action', recordType: 'Record List', report: 'Report' };
   const sent = () => { st.extra.lists = { ...st.extra.lists, pages: d.pages }; st.touch(); };
   const record = track(st, () => [d.pages, S, pics], x => { const was = structuredClone(S); d.pages = x[0]; for (const k of Object.keys(S)) if (!(k in x[1])) S[k] = ''; Object.assign(S, x[1]); Object.assign(pics, x[2]); sent(); (st.change.fields ??= {}); for (const k of Object.keys(S)) if (S[k] !== was[k]) st.change.fields[k] = S[k]; st.extra.lists = { ...st.extra.lists, ...pics }; draw(); });
   const touch = () => { sent(); record(); draw(); }, setting = (k, v, refresh = draw) => { if (S[k] === v) return; S[k] = v; (st.change.fields ??= {})[k] = v; st.touch(); record(); refresh?.(); }, isGroup = p => p.group || p.children?.length > 0, flat = (pages = d.pages) => pages.flatMap(p => [p, ...flat(p.children || [])]);
@@ -662,41 +679,52 @@ async function site(st, body) {
     return children.length ? [{ ...p, children }] : [];
   });
   const kindOf = p => names[p.targetType] || p.targetType;
+  const cards = new WeakMap();
   const move = (p, from, into, at) => {
     if (from !== into && into.length >= 10) return toast('There is room for ten', true);
     if (isGroup(p) && flat([p]).some(g => g.children === into)) return toast('A group cannot contain itself', true);
     const i = from.indexOf(p);
     if (i < 0) return;
+    const target = into[at];
     from.splice(i, 1);
     into.splice(at, 0, p);
-    touch();
+    if (from !== into) return touch();
+    // Within one group the controls, counts and parent stay the same.
+    const sibling = cards.get(target), card = cards.get(p);
+    if (at < i) sibling.before(card); else sibling.after(card);
+    sent(); record(); drawPreview();
   };
-  const pageCard = (p, list, i) => {
+  const pageCard = (p, list) => {
     const group = isGroup(p), edit = () => group ? groupBox(p) : pageBox(p);
     const children = p.children ??= [];
-    const actions = () => [
-      ['pencil', 'Edit…', edit],
-      !group && p.target && ['external', 'Open its content', () => window.open('/papillon/suite/design/object/' + enc(p.target), '_blank', 'noopener')],
-      null, ['arrow-up', 'Move up', i > 0 && (() => move(p, list, list, i - 1))],
-      ['arrow-down', 'Move down', i < list.length - 1 && (() => move(p, list, list, i + 1))],
-      list !== d.pages && ['minus', 'Take out of the group', d.pages.length < 10 && (() => move(p, list, d.pages, d.pages.length))],
-      ...flat().filter(g => isGroup(g) && g.children !== list && !flat([p]).includes(g)).map(g =>
-        ['folder', 'Move into ' + g.name, g.children.length < 10 && (() => move(p, list, g.children, g.children.length))]),
-      null, ['trash', 'Remove', () => { list.splice(i, 1); touch(); }, { danger: true }]
-    ];
-    return h('li', { class: group ? 'group-card' : '', draggable: !ro && 'true',
+    const actions = () => {
+      const i = list.indexOf(p);
+      return [
+        ['pencil', 'Edit…', edit],
+        !group && p.target && ['external', 'Open its content', () => window.open('/papillon/suite/design/object/' + enc(p.target), '_blank', 'noopener')],
+        null, ['arrow-up', 'Move up', i > 0 && (() => move(p, list, list, i - 1))],
+        ['arrow-down', 'Move down', i < list.length - 1 && (() => move(p, list, list, i + 1))],
+        list !== d.pages && ['minus', 'Take out of the group', d.pages.length < 10 && (() => move(p, list, d.pages, d.pages.length))],
+        ...flat().filter(g => isGroup(g) && g.children !== list && !flat([p]).includes(g)).map(g =>
+          ['folder', 'Move into ' + g.name, g.children.length < 10 && (() => move(p, list, g.children, g.children.length))]),
+        null, ['trash', 'Remove', () => { list.splice(i, 1); touch(); }, { danger: true }]
+      ];
+    };
+    const card = h('li', { class: group ? 'group-card' : '', draggable: !ro && 'true',
       ondragstart: e => { e.stopPropagation(); dragged = [p, list]; e.dataTransfer.setData('text/plain', p.name); },
       ondragend: () => { dragged = null; },
       ondragover: e => { if (dragged) { e.preventDefault(); e.stopPropagation(); } },
-      ondrop: e => { e.preventDefault(); e.stopPropagation(); if (dragged && dragged[0] !== p) move(...dragged, list, i); dragged = null; } },
+      ondrop: e => { e.preventDefault(); e.stopPropagation(); if (dragged && dragged[0] !== p) move(...dragged, list, list.indexOf(p)); dragged = null; } },
       h('div', { class: 'card-row' }, pageIcon(p.icon),
         h('button', { type: 'button', class: 'grow', onclick: act(edit) }, h('strong', {}, p.name),
           h('small', {}, group ? children.length + ' items' : (p.hidden ? 'Hidden from navigation · ' : '') + (TYPES[kindOf(p)] || 'Page') + ' · ' + (t.find(x => x.uuid === p.target)?.name || 'a missing object'))),
         !ro && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Actions for ' + p.name, onclick: e => popMenu(e.currentTarget, actions()) }, icon('dots'))),
-      group && h('ul', { class: 'cards' }, children.map((c, n) => pageCard(c, children, n)),
+      group && h('ul', { class: 'cards' }, children.map(c => pageCard(c, children)),
         !ro && h('li', { class: 'add' },
           btn('Add page to ' + p.name, () => pageBox(null, children), 'small', { disabled: children.length >= 10 }),
           btn('Add group to ' + p.name, () => groupBox(null, children), 'small', { disabled: children.length >= 10 }))));
+    cards.set(p, card);
+    return card;
   };
   const address = n => { let u = n.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'page', i = 2; while (flat().some(p => p.url === u)) u = u.replace(/-\d+$/, '') + '-' + i++; return u; };
   const vis = x => labelled('Visibility', exprEditor(x.visible, { label: 'Visibility', readonly: ro, onchange: v => { x.visible = v; } }).el, 'Leave blank to show it to everyone with site access. False or an error hides it from the site and its links. It only tidies navigation: secure what the page shows on the object itself.');
@@ -704,7 +732,7 @@ async function site(st, body) {
     if (!p && into.length >= 10) throw new Error('There is room for ten'); if (!p && !t.length) throw new Error('Create an interface, record type or process model first');
     const x = p ? structuredClone(p) : { name: '', url: '', target: '', targetType: t.some(y => y.kind === 'interface') ? 'interface' : t[0].kind, visible: 'true()', width: 'WIDE', icon: '', isNew: true }, n = input(x.name, { readonly: ro }), u = input(x.url, { readonly: ro || !x.isNew }), box = h('div', {}); let own = !!p;
     n.oninput = () => { if (!own) u.value = address(n.value); }; u.oninput = () => { own = true; }; const ic = iconField(x.icon || 'f015', ro, c => { x.icon = c; });
-    const target = () => { const k = names[x.targetType] || x.targetType, l = t.filter(y => y.kind === k); if (!l.some(y => y.uuid === x.target) && !(p && kindOf(p) === k && x.target === p.target)) x.target = l[0]?.uuid || ''; fill(box, l.length || x.target ? field('Content', select([...l.map(y => [y.uuid, y.name]), ...(l.some(y => y.uuid === x.target) ? [] : [[x.target, 'Missing object']])], x.target, { disabled: ro, onchange: e => { x.target = e.target.value; } })) : h('p', { class: 'notice' }, `There is no ${KIND[k].toLowerCase()} yet. Create one first.`)); }; target();
+    const target = () => { const k = names[x.targetType] || x.targetType, l = t.filter(y => y.kind === k); if (!l.some(y => y.uuid === x.target) && !(p && kindOf(p) === k && x.target === p.target)) x.target = ''; fill(box, l.length || x.target ? field('Content', select([...(x.target ? [] : [['', 'Choose…']]), ...l.map(y => [y.uuid, y.name]), ...(!x.target || l.some(y => y.uuid === x.target) ? [] : [[x.target, 'Missing object']])], x.target, { disabled: ro, onchange: e => { x.target = e.target.value; } })) : h('p', { class: 'notice' }, `There is no ${KIND[k].toLowerCase()} yet. Create one first.`)); }; target();
     dialog(p ? 'Edit Page' : 'Add Page', [h('div', { class: 'two' }, field('Title', n), field('Web Address Identifier', u, x.isNew ? 'Can’t change once saved' : 'Fixed, so bookmarks keep working')), h('div', { class: 'two' }, field('Type', select(Object.entries(TYPES), names[x.targetType] || x.targetType, { disabled: ro, onchange: e => { x.targetType = e.target.value; if (!x.iconOwn && !p) { x.icon = { recordType: 'f0ce', processModel: 'f0e7', report: 'f080', interface: 'f015' }[x.targetType]; ic.set(x.icon); } target(); } })), box), h('div', { class: 'two' }, field('Width', select([['NARROW', 'Narrow'], ['MEDIUM', 'Medium'], ['WIDE', 'Wide'], ['FULL', 'Full'], ...(x.width && !['NARROW', 'MEDIUM', 'WIDE', 'FULL'].includes(x.width) ? [x.width] : [])], x.width || 'WIDE', { disabled: ro, onchange: e => { x.width = e.target.value; } })), field('Icon', ic.el)),
       h('label', { class: 'one f' }, h('input', { type: 'checkbox', disabled: ro, checked: x.hidden, onchange: e => { x.hidden = e.target.checked; } }), 'Hide from navigation'),
       h('small', {}, 'The page still opens at its address when Visibility allows it.'), vis(x)], ro ? [] : [['Cancel', () => {}], [p ? 'OK' : 'Add', () => { if (!n.value.trim()) throw new Error('Give it a title'); if (!x.target) throw new Error('Choose what it shows'); if (!/^[\w-]+$/.test(u.value)) throw new Error('Use letters, numbers and - in the address'); if (flat().some(y => y !== p && y.url === u.value)) throw new Error('Another page has that address'); Object.assign(x, { name: n.value, url: u.value, icon: ic.value }); p ? Object.assign(p, x) : into.push(x); touch(); }, 'primary']], 'mid'); n.focus();
@@ -736,7 +764,7 @@ async function site(st, body) {
   report(o.brandingErrors);
   const displayName = () => {
     const dynamic = S.isStaticDisplayName === 'false';
-    return h('div', {}, field('Display Name', input(S.displayName ?? d.displayName, { readonly: ro || dynamic, oninput: e => setting('displayName', e.target.value, drawPreview) })),
+    return h('div', {}, field('Display Name', input(S.displayName ?? d.displayName, { readonly: ro || dynamic, oninput: e => setting('displayName', e.target.value, previewName) })),
       !ro && btn('Display name expression', () => expression('displayName', 'Display name expression'), 'small'),
       dynamic && !ro && btn('Use fixed name', () => configure({ displayName: o.name, isStaticDisplayName: 'true' }), 'small'));
   };
@@ -769,7 +797,7 @@ async function site(st, body) {
   const draw = () => {
     const at = left.scrollTop;
     fill(left, warnings, pane('Configurations', null, displayName(), field('Web Address Identifier', input(S.urlStub ?? d.urlStub, { readonly: ro, oninput: e => setting('urlStub', e.target.value, null) }), 'Follows /suite/sites/. Changing it breaks saved links'), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: (S.tasksInSitesVisibility || 'HIDDEN') !== 'HIDDEN', disabled: ro, onchange: e => setting('tasksInSitesVisibility', e.target.checked ? 'EVERYONE' : 'HIDDEN') }), 'Show tasks in the site')),
-      pane('Pages', null, h('ul', { class: 'cards' }, d.pages.map((p, i) => pageCard(p, d.pages, i))), !d.pages.length && h('p', { class: 'muted' }, 'Pages show an interface, a record list, an action or a report.'), !ro && h('div', { class: 'row' }, btn('Add Page', () => pageBox(null), 'small', { disabled: d.pages.length >= 10 }), btn('Add Page Group', () => groupBox(null), 'small', { disabled: d.pages.length >= 10 }))),
+      pane('Pages', null, h('ul', { class: 'cards' }, d.pages.map(p => pageCard(p, d.pages))), !d.pages.length && h('p', { class: 'muted' }, 'Pages show an interface, a record list, an action or a report.'), !ro && h('div', { class: 'row' }, btn('Add Page', () => pageBox(null), 'small', { disabled: d.pages.length >= 10 }), btn('Add Page Group', () => groupBox(null), 'small', { disabled: d.pages.length >= 10 }))),
       pane('Navigation Bar', null, choice('primaryNavLayoutType', 'Layout', [['TOPBAR', 'Header Bar'], ['SIDEBAR', 'Sidebar']], side() ? 'SIDEBAR' : 'TOPBAR'), !side() && choice('navigationBarStyle', 'Style', [['STYLE1', 'Helium'], ['STYLE2', 'Mercury'], ['STYLE3', 'Oxygen']], nav()), colour('headerBackgroundColor', 'Background Color', null, side() ? '#2A3445' : { STYLE2: '#0F203A', STYLE3: '#343A40' }[nav()] || '#46708C'), colour('selectedTabBackgroundColor', 'Selected Color', 'The page that is open', '#1D659C'), picture('logo', 'Logo'), picture('favicon', 'Browser Icon (favicon)'), bool('showName', 'Show the display name', null, true),
         choice('pageLabelCase', 'Page titles', [['SENTENCE_CASE', 'As written'], ['UPPERCASE', 'Uppercase']], S.pageLabelCase || 'SENTENCE_CASE'),
         bool('showProfile', 'Show profile in account menu', null, true), bool('showSettings', 'Show account settings', 'Language and password', true),
@@ -778,7 +806,12 @@ async function site(st, body) {
     left.scrollTop = at;
     drawPreview();
   };
-  // Changing the name updates the preview without replacing the focused input.
+  // A name edit leaves the navigation and its page icons alone.
+  const previewName = () => {
+    const logo = right.querySelector('.site-logo'), title = logo.querySelector('strong');
+    if (title) title.textContent = S.displayName || d.displayName;
+    else logo.querySelector('img').alt = S.displayName || d.displayName;
+  };
   const drawPreview = () => {
     const style = { cssProfile: profiles.profiles.find(p => p.name === (S.cssProfile || profiles.default)), accentColor: hexOf('accentColor'), headerBackgroundColor: hexOf('headerBackgroundColor'), selectedColor: hexOf('selectedTabBackgroundColor'), layout: S.primaryNavLayoutType, nav: nav(), buttonShape: S.buttonShape, inputShape: S.inputShape, dialogShape: S.dialogShape, buttonCase: S.buttonLabelCase, pageCase: S.pageLabelCase, pageBackground: hexOf('pageBackgroundColor') }, b = brand(style);
     fill(right, h('h2', {}, 'Branding Preview'), h('div', { class: 'brand-box ' + b.cls, inert: true, style: b.vars }, siteFrame({ name: S.isStaticDisplayName === 'false' ? o.name : S.displayName || d.displayName, showName: S.showName !== 'false', logo: pics.logo, pages: preview(d.pages), style, tasks: (S.tasksInSitesVisibility || 'HIDDEN') === 'HIDDEN' ? null : 2 }, { page: flat().find(p => !isGroup(p) && !p.hidden)?.url, href: () => '#', me: h('span', { class: 'avatar' }, 'JD') }, h('div', { class: 'sample canvas' }, h('h2', {}, flat().find(p => !isGroup(p) && !p.hidden)?.name || 'Page'), field('Text', input('Value')), h('div', { class: 'two' }, field('Choice', select(['Option 1', 'Option 2'], 'Option 1')), field('Date', h('input', { type: 'date' }))), h('p', {}, 'Text with ', h('a', { href: '#' }, 'a link'), '.'), h('div', { class: 'row' }, h('span', { class: 'grow' }), btn('Cancel', () => {}), btn('Submit', () => {}, 'primary'))))));
@@ -804,7 +837,7 @@ async function datatype(st, body) {
   const record = track(st, () => fields, v => { fields = v; st.extra = { lists: { fields } }; draw(); });
   const types = cur => select([...F_TYPES.map(t => [t, t]), ...others.map(x => [x.uuid, x.name + (x.uuid === o.uuid ? ' (this one)' : '')]), ...(F_TYPES.includes(cur) || others.some(x => x.uuid === cur) ? [] : [[cur, typeName(cur)]])], cur, { 'aria-label': 'Type', disabled: ro });
   const move = (i, by) => { const j = i + by; if (j < 0 || j >= fields.length) return; [fields[i], fields[j]] = [fields[j], fields[i]]; put(); draw(); };
-  const draw = () => fill(box, h('table', { class: 'grid dt-fields' }, h('thead', {}, h('tr', {}, ['Name', 'Type', 'List', 'Key', ''].map(x => h('th', {}, x)))), h('tbody', {}, fields.map((f, i) => h('tr', {},
+  const draw = () => fill(box, h('table', { class: 'grid dt-fields' }, h('thead', {}, h('tr', {}, ['Name', 'Type', 'List', 'Key', ''].map(columnHead))), h('tbody', {}, fields.map((f, i) => h('tr', {},
     h('td', {}, input(f.name, { 'aria-label': `Name of field ${i + 1}`, readonly: ro, spellcheck: false, oninput: e => { f.name = e.target.value.trim(); put(); } })),
     h('td', {}, (() => { const t = types(f.type); t.onchange = () => { f.type = t.value; if (!['Integer', 'Text'].includes(f.type)) f.key = false; put(); draw(); }; return t; })()),
     h('td', {}, h('input', { type: 'checkbox', 'aria-label': `${f.name || 'Field'} is a list`, checked: f.list, disabled: ro, onchange: e => { f.list = e.target.checked; if (f.list) f.key = false; put(); draw(); } })),
@@ -827,13 +860,13 @@ async function dataStore(st, body) {
   const typeSel = (e, i) => { const t = select([['', 'Choose a data type…'], ...types.map(x => [x.uuid, x.name]), ...(e.type && !types.some(x => x.uuid === e.type) ? [[e.type, typeName(e.type) + ' (missing)']] : [])], e.type || '', { 'aria-label': `Data type of entity ${i + 1}`, disabled: ro }); t.onchange = () => { e.type = t.value; put(); }; return t; };
   // A constant is how expressions and process steps point at an entity
   const constant = async e => {
-    const home = st.app ? await api('GET', 'studio/objects/' + enc(st.app)) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}DSE_${e.name}`);
+    const home = st.app ? await stay(api('GET', 'studio/objects/' + enc(st.app))) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}DSE_${e.name}`);
     dialog('Make a constant for ' + e.name, [field('Name', n, 'Letters, numbers and _'), h('p', { class: 'muted' }, 'Expressions and Write to Data Store Entity steps use it to reach this entity.')], [['Cancel', () => {}], ['Make it', async () => {
       const r = await api('POST', 'studio/objects', { kind: 'constant', name: n.value.trim(), app: st.app || '', type: 'DataStoreEntity', value: [`${e.uuid}@${o.uuid}`] });
       toast(`Made cons!${n.value.trim()}`); window.open('/papillon/suite/design/object/' + enc(r.uuid), '_blank', 'noopener');
     }, 'primary']]);
   };
-  const draw = () => fill(box, ents.length ? h('table', { class: 'grid dt-fields' }, h('thead', {}, h('tr', {}, ['Entity', 'Data type', ''].map(x => h('th', {}, x)))), h('tbody', {}, ents.map((e, i) => h('tr', {},
+  const draw = () => fill(box, ents.length ? h('table', { class: 'grid dt-fields' }, h('thead', {}, h('tr', {}, ['Entity', 'Data type', ''].map(columnHead))), h('tbody', {}, ents.map((e, i) => h('tr', {},
     h('td', {}, input(e.name || '', { 'aria-label': `Name of entity ${i + 1}`, readonly: ro || saved.has(e.uuid), title: saved.has(e.uuid) ? 'Constants point at entities by ID, but process steps show the name. Make a new entity to rename one' : '', spellcheck: false, oninput: ev => { e.name = ev.target.value.trim(); put(); } })),
     h('td', {}, typeSel(e, i)),
     h('td', { class: 'acts' }, saved.has(e.uuid) && st.can && btn('Make constant', () => constant(e), 'small', { title: 'A constant expressions use to reach this entity' }),
@@ -848,7 +881,7 @@ async function dataStore(st, body) {
 function feed(st, body) {
   const { o } = st, ro = !st.can, shown = h('input', { type: 'checkbox', checked: o.data.showInCatalog !== false, disabled: ro, onchange: e => { st.change.fields = { ...st.change.fields, showInCatalog: String(e.target.checked) }; st.touch(); } });
   const constant = async () => {
-    const home = st.app ? await api('GET', 'studio/objects/' + enc(st.app)) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}${o.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_FEED`);
+    const home = st.app ? await stay(api('GET', 'studio/objects/' + enc(st.app))) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}${o.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_FEED`);
     dialog('Make a constant for ' + o.name, [field('Name', n, 'Letters, numbers and _'), h('p', { class: 'muted' }, 'Post event to feed steps use it as their FeedId.')], [['Cancel', () => {}], ['Make it', async () => {
       const r = await api('POST', 'studio/objects', { kind: 'constant', name: n.value.trim(), app: st.app || '', type: 'TempoFeed', value: [o.uuid] });
       toast(`Made cons!${n.value.trim()}`); window.open('/papillon/suite/design/object/' + enc(r.uuid), '_blank', 'noopener');
@@ -873,7 +906,7 @@ async function portalEditor(st, body) {
   const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const face = (pg, i) => { const t = select([['', 'Choose an interface…'], ...faces.map(x => [x.uuid, x.name])], pg.target || '', { 'aria-label': `Interface of page ${i + 1}`, disabled: ro }); t.onchange = () => { pg.target = t.value; pg.parameters = []; put(); draw(); }; return t; };
   const settings = async pg => {
-    const face = await api('GET', 'studio/objects/' + enc(pg.target));
+    const face = await stay(api('GET', 'studio/objects/' + enc(pg.target)));
     const visible = h('input', { type: 'checkbox', checked: !pg.hidden, disabled: ro });
     const full = h('input', { type: 'checkbox', checked: pg.fullWidth, disabled: ro });
     const choices = (face.data.params || []).map(({ name, type }) => {
@@ -905,7 +938,7 @@ async function portalEditor(st, body) {
     oninput: e => { p[k] = e.target.value.trim(); put(); } }));
   const draw = () => fill(box,
     sec('Pages', 'The first page opens at the portal address. Use Settings to choose URL parameters. Use public web images. User pickers and links requiring sign-in are unavailable.',
-      p.pages.length ? h('table', { class: 'grid dt-fields portal-pages' }, h('thead', {}, h('tr', {}, ['Name', 'Address', 'Interface', ''].map(x => h('th', {}, x)))), h('tbody', {}, p.pages.map((pg, i) => h('tr', {},
+      p.pages.length ? h('table', { class: 'grid dt-fields portal-pages' }, h('thead', {}, h('tr', {}, ['Name', 'Address', 'Interface', ''].map(columnHead))), h('tbody', {}, p.pages.map((pg, i) => h('tr', {},
         h('td', {}, input(pg.name, { 'aria-label': `Name of page ${i + 1}`, readonly: ro, oninput: e => { const was = slug(pg.name); pg.name = e.target.value; if (!pg.url || pg.url === was) { pg.url = slug(pg.name); e.target.closest('tr').querySelector('.pg-url').value = pg.url; } put(); } })),
         h('td', {}, input(pg.url, { class: 'pg-url', 'aria-label': `Address of page ${i + 1}`, readonly: ro, spellcheck: false, oninput: e => { pg.url = e.target.value.trim(); put(); } })),
         h('td', {}, face(pg, i)),
@@ -940,7 +973,7 @@ function processReport(st, body) {
   const box = h('div', {}), out = h('div', {});
   const preview = act(async () => { fill(out, h('p', { class: 'muted' }, 'Loading…')); if (st.dirty) { fill(out, h('p', { class: 'muted' }, 'Save to preview the report.')); return; } const r = await api('POST', 'studio/test', { expression: `a!queryProcessAnalytics(report: "${o.uuid}", query: a!query(pagingInfo: a!pagingInfo(1, 10)))` }); const v = r.value || {}, cols = rep.columns; fill(out, (v.data || []).length ? table(cols.map(c => c.name), v.data.map(row => cols.map(c => { const x = row['c' + c.id]; return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x); }))) : h('p', { class: 'muted' }, 'No matching rows.')); });
   const constant = async () => {
-    const home = st.app ? await api('GET', 'studio/objects/' + enc(st.app)) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}${o.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_REPORT`);
+    const home = st.app ? await stay(api('GET', 'studio/objects/' + enc(st.app))) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}${o.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_REPORT`);
     dialog('Make a constant for ' + o.name, [field('Name', n, 'Letters, numbers and _'), h('p', { class: 'muted' }, 'Interfaces pass it to a!queryProcessAnalytics as the report.')], [['Cancel', () => {}], ['Make it', async () => {
       const r = await api('POST', 'studio/objects', { kind: 'constant', name: n.value.trim(), app: st.app || '', type: 'ProcessReport', value: [o.uuid] });
       toast(`Made cons!${n.value.trim()}`); window.open('/papillon/suite/design/object/' + enc(r.uuid), '_blank', 'noopener');

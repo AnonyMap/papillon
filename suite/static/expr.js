@@ -1,11 +1,13 @@
 import { term } from './terms.js';
 // Expression editor: colours, suggestions, help, checking and formatting over a plain text area.
-import { fill, h, icon, dialog, input, api, popMenu, toast, select, field, table } from './core.js';
+import { fill, h, icon, dialog, input, api, popMenu, toast, select, field, table, stay, onPage } from './core.js';
 import { DOCS } from './docs.js';
 import { PARAMS } from './components.js';
 import * as S from './source.js';
 
 let nameCache = null, cat = null;
+// The next person to sign in on this page can see other objects
+addEventListener('papillon-cleared', () => { nameCache = null; });
 /** Rules, constants and record types, with their inputs and fields. Forgotten whenever something is saved. */
 export const allNames = () => nameCache ??= api('GET', 'studio/names').catch(e => { nameCache = null; throw e; });
 export const forgetNames = () => { nameCache = null; };
@@ -36,9 +38,10 @@ const chars = () => { if (!charWidth) { const s = document.body.appendChild(h('p
  */
 // Asks the AI service for an expression from a description. The designer reads it and decides
 async function aiDraft(current, kind, use) {
-  let status;
+  const here = onPage(); let status;
   try { status = await api('GET', 'studio/ai'); }
   catch (e) { toast(e.message, true); return; }
+  here();
   if (!status.enabled) {
     dialog(`${term('assistant')} is turned off`, 'Ask an administrator to configure an AI provider before drafting. Nothing was sent.', [['OK', () => {}]]);
     return;
@@ -105,7 +108,9 @@ async function aiDraft(current, kind, use) {
 export function exprEditor(value, o = {}) {
   const tall = !!o.height, pre = h('pre', { 'aria-hidden': 'true' }), nums = tall && h('pre', { class: 'gutter', 'aria-hidden': 'true' });
   const ta = h('textarea', { spellcheck: 'false', autocapitalize: 'off', 'aria-label': o.label || 'Expression', id: o.id, value: value || '', readonly: o.readonly, wrap: 'off', placeholder: o.placeholder });
-  const idle = o.hint || (tall ? 'Ctrl+Space shows suggestions' : ''), foot = h('div', { class: 'editor-foot', role: 'status' }, idle), pop = h('ul', { class: 'pop suggest', hidden: true, role: 'listbox' });
+  const leave = 'Press Escape then Tab to leave the editor.';
+  if (tall && !o.readonly) ta.setAttribute('aria-description', leave);
+  const idle = o.hint || (tall ? 'Ctrl+Space shows suggestions. ' + (o.readonly ? '' : leave) : ''), foot = h('div', { class: 'editor-foot', role: 'status' }, idle), pop = h('ul', { class: 'pop suggest', hidden: true, role: 'listbox' });
   const pane = h('div', { class: 'editor-text' }, pre, ta), inner = h('div', { class: 'editor-in' }, nums, pane), bar = h('div', { class: 'editor-bar' }), findBar = h('div', { class: 'editor-find', role: 'group', hidden: true });
   const el = h('div', { class: 'editor' + (tall ? ' tall' : '') + (o.compact ? ' compact' : ''), style: { height: o.height } }, tall && !o.readonly && bar, findBar, inner, foot);
   let bad = null, timer = null, problem = null, quiet = false, committed = ta.value;
@@ -303,7 +308,7 @@ export function exprEditor(value, o = {}) {
     if (!quiet && !e.isComposing && e.inputType === 'insertText') suggestTimer = setTimeout(() => suggest(false).catch(() => {}), 120);
   });
   ta.addEventListener('pointerdown', hide);
-  ta.addEventListener('blur', () => { hide(); if (!problem) say(idle); commit(); if (!tall && ta.value.trim()) check().catch(() => {}); });
+  ta.addEventListener('blur', () => { free = false; hide(); if (!problem) say(idle); commit(); if (!tall && ta.value.trim()) check().catch(() => {}); });
   inner.addEventListener('scroll', hide);
   ta.addEventListener('click', async e => {
     if (!(e.ctrlKey || e.metaKey)) return;
@@ -341,7 +346,10 @@ export function exprEditor(value, o = {}) {
     else if (ctrl && e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); tidy(); }
     else if (ctrl && e.key === '/') { e.preventDefault(); comment(); }
     else if (ctrl && tall && (e.key === 'f' || e.key === 'h')) { e.preventDefault(); finder(true); }
-    else if (e.key === 'Escape') free = true;
+    else if (e.key === 'Escape' && tall && !free) {
+      // Keep a containing dialog open for the following Tab. A second Escape closes it.
+      e.preventDefault(); e.stopPropagation(); free = true; if (!problem) say(leave);
+    }
     // Escape then Tab leaves the editor, so the keyboard is never trapped
     else if (e.key === 'Tab' && tall && !free && !ctrl) { e.preventDefault(); const multi = ta.value.slice(ta.selectionStart, ta.selectionEnd).includes('\n'); if (e.shiftKey) lines(t => t.replace(/^ {1,2}/gm, '')); else if (multi) lines(t => t.replace(/^/gm, '  ')); else put(ta.selectionStart, ta.selectionEnd, '  '); }
     else if (e.key === 'Enter' && o.compact && !e.shiftKey && !ta.value.includes('\n')) { e.preventDefault(); commit(); }
@@ -358,14 +366,14 @@ export function exprEditor(value, o = {}) {
 }
 /** Lists every function with its help. `use` receives the text to insert. */
 export async function functions(use) {
-  const c = await catalog(), known = [...DOCS.values()], more = c.functions.filter(f => !DOCS.has(f.toLowerCase())).map(f => ({ name: f, group: 'More functions', inputs: [], text: '' }));
+  const c = await stay(catalog()), known = [...DOCS.values()], more = c.functions.filter(f => !DOCS.has(f.toLowerCase())).map(f => ({ name: f, group: 'More functions', inputs: [], text: '' }));
   const comps = Object.entries(PARAMS).map(([n, p]) => ({ name: 'a!' + n, group: 'Components', inputs: Object.keys(p), text: '' })), all = [...known, ...comps, ...more];
   const q = input('', { type: 'search', placeholder: 'Find a function, such as date or list', 'aria-label': 'Find a function' }), out = h('div', { class: 'fn-list' });
   const draw = () => { const t = q.value.toLowerCase(), l = all.filter(f => (f.name + ' ' + f.text + ' ' + f.group).toLowerCase().includes(t)); fill(out, [...new Set(l.map(f => f.group))].map(g => [h('h3', {}, g), l.filter(f => f.group === g).map(f => h('button', { type: 'button', onclick: () => { d.close(); use(f.name + '(' + (f.group === 'Components' ? '' : f.inputs.join(', ')) + ')'); } }, h('code', {}, h('b', {}, f.name), f.inputs.length > 0 && `(${f.inputs.slice(0, 8).join(', ')}${f.inputs.length > 8 ? ', …' : ''})`), f.text && h('span', {}, f.text)))]), !l.length && h('p', { class: 'empty' }, 'Nothing matches.')); };
   const d = dialog('Functions', [q, out], [], 'big'); q.oninput = draw; draw(); q.focus();
 }
 async function objectsMenu(_, use) {
-  const names = await allNames(), q = input('', { type: 'search', placeholder: 'Find a rule, constant or record type', 'aria-label': 'Find an object' }), out = h('div', { class: 'fn-list' });
+  const names = await stay(allNames()), q = input('', { type: 'search', placeholder: 'Find a rule, constant or record type', 'aria-label': 'Find an object' }), out = h('div', { class: 'fn-list' });
   const draw = () => { const t = q.value.toLowerCase(), l = names.filter(n => n.name.toLowerCase().includes(t)).slice(0, 200); fill(out, l.map(n => h('button', { type: 'button', onclick: () => { d.close(); use(refOf(n) + (n.params ? `(${n.params.map(p => p.name + ': ').join(', ')})` : '')); } }, h('code', {}, h('b', {}, refOf(n))), h('span', {}, [KINDS[n.kind], n.description].filter(Boolean).join('. ')))), !l.length && h('p', { class: 'empty' }, 'Nothing matches.')); };
   const d = dialog('Use an object', [q, out], [], 'big'); q.oninput = draw; draw(); q.focus();
 }
@@ -378,7 +386,7 @@ export async function queryBuilder(ta, put) {
   const src = ta.value, start = ta.selectionStart, end = ta.selectionEnd;
   const hit = S.queryAt(src, start, end);
   if (hit && !hit.query) return toast('This query has custom code. Edit it in the expression editor.', 'bad');
-  const objects = (await allNames()).slice().sort((a, b) => a.name.localeCompare(b.name));
+  const objects = (await stay(allNames())).slice().sort((a, b) => a.name.localeCompare(b.name));
   const records = objects.filter(n => n.kind === 'recordType');
   const entities = objects.filter(n => n.entityFields).map(n => ({...n, fields:n.entityFields}));
   if (!records.length && !entities.length) return toast('No record types or data store entity constants are available.', 'bad');

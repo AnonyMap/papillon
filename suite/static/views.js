@@ -1,7 +1,8 @@
+import { processVariables } from './render.js';
 import { describe } from './plan.js';
 import { product, term } from './terms.js';
 // Designer's own pages: applications, Explore, Build, Packages, Deploy, Monitor, and application settings.
-import { timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, listTable, loadProblem, problemDetails, visit, confirmBox, upgradeButton, repairButton, session, popMenu, bytes } from './core.js';
+import { processSteps, pauseButton, processStatus, quickTasks, timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, listTable, loadProblem, problemDetails, visit, onPage, stay, confirmBox, upgradeButton, repairButton, session, popMenu, bytes } from './core.js';
 import { KIND, MAKE, enc, objects, kindIcon, canCopy, pathOf, openObj, objLink, frame, createBox, duplicateBox, importBox, removeBox, usesBox, propertiesBox, securityBox, versionsBox, tagChooser } from './studio.js';
 import { reportPage, insightsTitle } from './insights.js';
 import { forgetNames } from './expr.js';
@@ -45,31 +46,33 @@ const sorter = (sort, k, l, set) => h('th', { scope: 'col', 'aria-sort': sort[0]
 /** The gear's menu inside an application. */
 function appMenu(app) {
   const can = app.level !== 'viewer', id = app.uuid;
-  return [['pencil', 'Application Properties…', () => appProperties(id)], ['lock', 'Application Security…', () => securityBox(id)], ['book', 'Application Documentation…', () => docsBox(id, can)], null, ['tree', 'Missing Precedents…', () => missingBox(`studio/apps/${enc(id)}/missing`, app.name, can && (l => Promise.all(l.map(u => api('POST', `studio/apps/${enc(id)}/members`, { uuid: u }))).then(() => go(location.pathname, true))), 'Add to application')], ['shield', 'Security Summary…', () => securitySummary(id)], ['check', 'Manage Test Cases…', () => testCasesBox(id)], null, ['clock', 'Versions…', () => versionsBox(id, () => go(location.pathname, true))], ['download', 'Export Application', () => download('export/' + enc(id))], ['trash', 'Deleted Objects', () => go('/papillon/suite/design/deleted')], app.level === 'admin' && ['trash', 'Delete Application…', () => removeBox([app], () => go('/papillon/suite/design')), { danger: true }]];
+  return [['pencil', 'Application Properties…', () => appProperties(id)], ['lock', 'Application Security…', () => securityBox(id)], ['book', 'Application Documentation…', () => docsBox(id, can)], null, ['tree', 'Missing Precedents…', () => missingBox(`studio/apps/${enc(id)}/missing`, app.name, can && (l => stay(Promise.all(l.map(u => api('POST', `studio/apps/${enc(id)}/members`, { uuid: u })))).then(() => go(location.pathname, true))), 'Add to application')], ['shield', 'Security Summary…', () => securitySummary(id)], ['check', 'Manage Test Cases…', () => testCasesBox(id)], null, ['clock', 'Versions…', () => versionsBox(id, () => go(location.pathname, true))], ['download', 'Export Application', () => download('export/' + enc(id))], ['trash', 'Deleted Objects', () => go('/papillon/suite/design/deleted')], app.level === 'admin' && ['trash', 'Delete Application…', () => removeBox([app], () => go('/papillon/suite/design')), { danger: true }]];
 }
 async function appProperties(id) {
-  const [o, s, all] = await Promise.all([api('GET', 'studio/objects/' + enc(id)), api('GET', `studio/apps/${enc(id)}/settings`), objects()]), ro = o.level === 'viewer', groups = all.filter(x => x.kind === 'group'), pick = v => select([['', 'None'], ...groups.map(g => [g.uuid, g.name]), ...(v && !groups.some(g => g.uuid === v) ? [[v, 'A group that isn’t here']] : [])], v || '', { disabled: ro });
+  const here = onPage(), [o, s, all] = await stay(Promise.all([api('GET', 'studio/objects/' + enc(id)), api('GET', `studio/apps/${enc(id)}/settings`), objects()])), ro = o.level === 'viewer', groups = all.filter(x => x.kind === 'group'), pick = v => select([['', 'None'], ...groups.map(g => [g.uuid, g.name]), ...(v && !groups.some(g => g.uuid === v) ? [[v, 'A group that isn’t here']] : [])], v || '', { disabled: ro });
   const n = input(o.name, { readonly: ro }), p = input(o.data.prefix || '', { readonly: ro, maxlength: 10 }), d = h('textarea', { rows: 3, value: o.description, readonly: ro }), u = pick(s.usersGroup), a = pick(s.adminsGroup), m = all.find(x => x.uuid === id);
   dialog('Application Properties', [h('div', { class: 'two' }, field('Name', n), field('Prefix', p)), field('Description', d), h('div', { class: 'two' }, field('Users Group', u, 'Becomes viewer of new objects'), field('Administrators Group', a, 'Becomes administrator of new objects')), h('dl', { class: 'kv tight' }, h('dt', {}, 'UUID'), h('dd', {}, h('code', {}, id)), h('dt', {}, 'Last modified'), h('dd', {}, `${when(m?.updatedAt)} by ${m?.updatedBy}`))], ro ? [] : [['Cancel', () => {}], ['Save', async () => {
     const f = p.value !== (o.data.prefix || '') ? { fields: { prefix: p.value } } : {}; if (f.fields && !/^[\p{L}\p{N}]*$/u.test(p.value)) throw new Error('A prefix has letters and numbers only');
-    await api('PUT', 'studio/objects/' + enc(id), { version: o.version, change: { name: n.value, description: d.value, ...f } }); await api('PUT', `studio/apps/${enc(id)}/settings`, { usersGroup: u.value, adminsGroup: a.value }); forgetNames(); toast('Saved'); go(location.pathname, true);
+    await api('PUT', 'studio/objects/' + enc(id), { version: o.version, change: { name: n.value, description: d.value, ...f } }); await api('PUT', `studio/apps/${enc(id)}/settings`, { usersGroup: u.value, adminsGroup: a.value }); forgetNames(); toast('Saved'); here(); go(location.pathname, true);
   }, 'primary']]);
 }
 async function docsBox(id, can, done) {
-  const s = await api('GET', `studio/apps/${enc(id)}/settings`), l = structuredClone(s.docs || []), box = h('div', {}), files = (await objects(id)).filter(o => o.kind === 'document');
+  const here = onPage(), s = await api('GET', `studio/apps/${enc(id)}/settings`), l = structuredClone(s.docs || []), box = h('div', {}), files = (await objects(id)).filter(o => o.kind === 'document');
+  here();
   const draw = () => fill(box, table(['Name', 'Link', ''], l.map((x, i) => [input(x.name, { 'aria-label': `Name ${i + 1}`, readonly: !can, oninput: e => { x.name = e.target.value; } }), input(x.url, { 'aria-label': `Link ${i + 1}`, type: 'url', readonly: !can, placeholder: 'https://', oninput: e => { x.url = e.target.value; } }), can && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + (x.name || 'link'), onclick: () => { l.splice(i, 1); draw(); } }, icon('times'))]), 'Nothing listed yet.'), can && l.length < 10 && h('div', { class: 'row', style: { marginTop: '10px' } }, btn('Add Link', () => { l.push({ name: '', url: '' }); draw(); }, 'small'), files.length > 0 && h('button', { type: 'button', class: 'btn small', onclick: e => popMenu(e.currentTarget, files.map(f => ['file', f.name, () => { l.push({ name: f.name, url: '/papillon/suite/api/documents/' + f.uuid }); draw(); }])) }, 'Add Document')));
-  draw(); dialog('Application Documentation', [h('p', { class: 'muted' }, 'Up to ten documents and links that explain this application. They appear on Explore.'), box], can ? [['Cancel', () => {}], ['Save', async () => { if (l.some(x => !x.name.trim())) throw new Error('Give every link a name'); await api('PUT', `studio/apps/${enc(id)}/settings`, { docs: l }); toast('Saved'); (done || (() => go(location.pathname, true)))(); }, 'primary']] : [], 'big');
+  draw(); dialog('Application Documentation', [h('p', { class: 'muted' }, 'Up to ten documents and links that explain this application. They appear on Explore.'), box], can ? [['Cancel', () => {}], ['Save', async () => { if (l.some(x => !x.name.trim())) throw new Error('Give every link a name'); await api('PUT', `studio/apps/${enc(id)}/settings`, { docs: l }); toast('Saved'); here(); (done || (() => go(location.pathname, true)))(); }, 'primary']] : [], 'big');
 }
 async function missingBox(path, name, add, addLabel) {
-  const l = await api('GET', path), on = new Set(l.filter(x => !x.absent && !x.hidden).map(x => x.uuid));
-  dialog('Missing Precedents', [h('p', { class: 'muted' }, `Objects that ${name} needs but doesn’t include. They must already exist wherever you import it.`), table([add ? '' : ' ', 'Name', 'Type', 'Needed by'], l.map(x => [add && !x.absent && !x.hidden && h('input', { type: 'checkbox', 'aria-label': 'Select ' + x.name, checked: true, onchange: e => e.target.checked ? on.add(x.uuid) : on.delete(x.uuid) }), h('span', { class: 'nm' }, x.kind ? [kindIcon(x.kind), objLink(x)] : h('span', { class: 'down' }, x.name)), x.kind ? label(x.kind) : h('code', { class: 'clip' }, x.uuid), x.neededBy.slice(0, 4).join(', ') + (x.neededBy.length > 4 ? ` and ${x.neededBy.length - 4} more` : '')]), 'Nothing is missing.')], add && on.size ? [['Close', () => {}], [addLabel, async () => { if (!on.size) throw new Error('Choose at least one object'); await add([...on]); toast(`${many(on.size, 'object')} added`); }, 'primary']] : [], 'big');
+  const l = await stay(api('GET', path)), on = new Set(l.filter(x => !x.absent && !x.hidden).map(x => x.uuid));
+  dialog('Missing Precedents', [h('p', { class: 'muted' }, `Objects that ${name} needs but doesn’t include. They must already exist wherever you import it.`), table([h('span', { class: 'sr' }, 'Select'), 'Name', 'Type', 'Needed by'], l.map(x => [add && !x.absent && !x.hidden && h('input', { type: 'checkbox', 'aria-label': 'Select ' + x.name, checked: true, onchange: e => e.target.checked ? on.add(x.uuid) : on.delete(x.uuid) }), h('span', { class: 'nm' }, x.kind ? [kindIcon(x.kind), objLink(x)] : h('span', { class: 'down' }, x.name)), x.kind ? label(x.kind) : h('code', { class: 'clip' }, x.uuid), x.neededBy.slice(0, 4).join(', ') + (x.neededBy.length > 4 ? ` and ${x.neededBy.length - 4} more` : '')]), 'Nothing is missing.')], add && on.size ? [['Close', () => {}], [addLabel, async () => { if (!on.size) throw new Error('Choose at least one object'); await add([...on]); toast(`${many(on.size, 'object')} added`); }, 'primary']] : [], 'big');
 }
 async function securitySummary(id) {
-  const [l, all] = await Promise.all([api('GET', `studio/apps/${enc(id)}/security`), objects()]), name = u => all.find(x => x.uuid === u)?.name || u, has = (o, f) => { const g = new Set(); let inh = false, every = false; for (const [k, v] of Object.entries(o.roles)) { if (/^deny|nonmember/i.test(k) || !f.test(k)) continue; inh ||= !!v.inherit; every ||= !!v.all; v.groups.forEach(x => g.add(name(x))); v.users.forEach(x => g.add(x)); } return [every && 'Everyone', ...g, inh && h('span', { class: 'muted' }, 'From its folder')].filter(Boolean).flatMap((x, i) => i ? [', ', x] : [x]); };
+  const [l, all] = await stay(Promise.all([api('GET', `studio/apps/${enc(id)}/security`), objects()])), name = u => all.find(x => x.uuid === u)?.name || u, has = (o, f) => { const g = new Set(); let inh = false, every = false; for (const [k, v] of Object.entries(o.roles)) { if (/^deny|nonmember/i.test(k) || !f.test(k)) continue; inh ||= !!v.inherit; every ||= !!v.all; v.groups.forEach(x => g.add(name(x))); v.users.forEach(x => g.add(x)); } return [every && 'Everyone', ...g, inh && h('span', { class: 'muted' }, 'From its folder')].filter(Boolean).flatMap((x, i) => i ? [', ', x] : [x]); };
   dialog('Security Summary', [h('p', { class: 'muted' }, 'Who can do what with each object. Select a name to change it.'), table(['Object', 'Type', 'Administrators', 'Editors', 'Viewers'], l.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name)).map(o => [h('span', { class: 'nm' }, kindIcon(o.kind), h('button', { type: 'button', class: 'linkish', onclick: act(() => securityBox(o.uuid)) }, o.name)), label(o.kind), has(o, /admin/i), has(o, /edit|author/i), has(o, /view|read|initiat/i)].map(c => Array.isArray(c) && !c.length ? h('span', { class: 'muted' }, '–') : c)), 'No object here has security of its own.')], [], 'big wide');
 }
 async function testCasesBox(id) {
-  const rules = (await objects(id)).filter(o => ['rule', 'decision'].includes(o.kind)), out = h('div', {}, h('p', { class: 'muted' }, 'Loading…')), tests = await Promise.all(rules.map(async o => ({ o, cases: (await api('GET', `studio/objects/${enc(o.uuid)}/tests`)).cases, res: null })));
+  const here = onPage(), rules = (await objects(id)).filter(o => ['rule', 'decision'].includes(o.kind)), out = h('div', {}, h('p', { class: 'muted' }, 'Loading…')), tests = await Promise.all(rules.map(async o => ({ o, cases: (await api('GET', `studio/objects/${enc(o.uuid)}/tests`)).cases, res: null })));
+  here();
   const draw = () => fill(out, table(['Rule', 'Type', 'Test Cases', 'Result'], tests.map(t => [h('span', { class: 'nm' }, kindIcon(t.o.kind), objLink(t.o, id)), label(t.o.kind), t.cases.length || h('span', { class: 'muted' }, 'None'), t.res === null ? '' : h('span', { class: t.res[0] === t.cases.length ? 'up' : 'down' }, `${t.res[0]} of ${t.cases.length} passed`)]), 'There are no rules or decisions here.'));
   const run = async () => { const { checkCase } = await import('./studio.js'); for (const t of tests) { if (!t.cases.length) continue; const d = await api('GET', 'studio/objects/' + enc(t.o.uuid)); let ok = 0; for (const c of t.cases) if ((await checkCase(d, c))[0] === 'pass') ok++; t.res = [ok]; draw(); } };
   draw(); dialog('Manage Test Cases', [h('div', { class: 'row', style: { marginBottom: '12px' } }, btn('Run All', run, 'primary small', { disabled: !tests.some(t => t.cases.length) }), h('span', { class: 'muted' }, `${tests.filter(t => t.cases.length).length} of ${rules.length} have test cases`)), out], [], 'big');
@@ -78,7 +81,7 @@ async function testCasesBox(id) {
 // ---- Explore ----
 
 async function labProgress() {
-  const report = await api('GET', 'studio/starter/check');
+  const report = await stay(api('GET', 'studio/starter/check'));
   const list = items => items.length ? h('ul', {}, items.map(item => h('li', {}, item))) : '–';
   const rows = report.labs.map(l => [
     h('strong', {}, 'Lab ' + l.number + ' · ' + l.title),
@@ -108,8 +111,9 @@ export async function explore(app) {
 }
 /** The hierarchy navigator: an object between what uses it and what it uses. */
 async function navigator2(o, app) {
-  const box = h('div', { class: 'hier' }), past = []; const show = async (x, back) => {
-    const r = await api('GET', `studio/objects/${enc(x.uuid)}/uses`), col = (t, l) => h('div', {}, h('h3', {}, t), l.length ? l.slice(0, 60).map(y => h('button', { type: 'button', onclick: act(() => { past.push(x); return show(y); }) }, kindIcon(y.kind), h('span', {}, y.name, h('small', {}, label(y.kind))))) : h('p', { class: 'muted' }, 'None'));
+  const box = h('div', { class: 'hier' }), past = []; let asked = 0; const show = async (x, back) => {
+    const n = ++asked, r = await api('GET', `studio/objects/${enc(x.uuid)}/uses`); if (n !== asked) return;
+    const col = (t, l) => h('div', {}, h('h3', {}, t), l.length ? l.slice(0, 60).map(y => h('button', { type: 'button', onclick: act(() => { past.push(x); return show(y); }) }, kindIcon(y.kind), h('span', {}, y.name, h('small', {}, label(y.kind))))) : h('p', { class: 'muted' }, 'None'));
     fill(box, col('Dependents', r.usedBy), h('div', { class: 'mid' }, past.length > 0 && btn('Back', () => show(past.pop(), true), 'small ghost'), h('div', { class: 'now b-' + x.kind }, kindIcon(x.kind), h('strong', {}, x.name), h('small', {}, label(x.kind)), x.description && h('p', {}, x.description), btn('Open', () => openObj(x, app), 'small'))), col('Precedents', r.uses));
   };
   dialog('Hierarchy', box, [], 'big wide'); await show(o);
@@ -202,7 +206,7 @@ function comparisonRows({ x, y }) {
 }
 
 async function compareVersions(o) {
-  const path = 'studio/objects/' + enc(o.uuid), [current, history] = await Promise.all([api('GET', path), api('GET', path + '/versions')]);
+  const path = 'studio/objects/' + enc(o.uuid), [current, history] = await stay(Promise.all([api('GET', path), api('GET', path + '/versions')]));
   const choices = [...new Set([current.version, ...history.map(v => v.version)])].map(n => [String(n), 'Version ' + n]);
   if (choices.length < 2) return dialog('Compare versions', h('p', {}, 'Only one version is available. Save another version to compare changes.'));
   dialog('Compare versions of ' + o.name, versionComparison(path, choices), [], 'big');
@@ -238,15 +242,15 @@ export async function build(app) {
   const reload = () => go(location.pathname, true), chosen = () => list.filter(o => picked.has(o.uuid)), box = h('div', { class: 'objects-box' }), bar = h('div', { class: 'grid-tools' }), side = h('div', { class: 'filters' }), top = h('div', { class: 'dz-actions' }), tabs = h('div', {});
   const q = input(saved.q || '', { type: 'search', class: 'slim', placeholder: 'Name or description', 'aria-label': 'Name or description', oninput: () => draw() });
   const kinds = [...new Set(list.map(o => o.kind))].sort((a, b) => label(a).localeCompare(label(b))), people = [...new Set(list.map(o => o.updatedBy).filter(Boolean))].sort();
-  const refresh = async () => { list = (await objects(id)).filter(o => o.uuid !== id); if (unused) unused = new Set(await api('GET', 'studio/unreferenced')); draw(); };
+  let asked = 0; const refresh = async () => { const n = ++asked, l = await objects(id), u = unused && await api('GET', 'studio/unreferenced'); if (n !== asked) return; list = l.filter(o => o.uuid !== id); if (u) unused = new Set(u); draw(); };
   const each = async (f, done) => { let n = 0; for (const o of chosen()) { await f(o); n++; } toast(`${many(n, 'object')} ${done}`); forgetNames(); picked.clear(); await refresh(); };
   const uuids = () => ({ uuids: [...picked] });
   const removeFrom = () => confirmBox(`Remove ${picked.size === 1 ? chosen()[0].name : picked.size + ' objects'} from this application?`, 'The objects themselves stay in Papillon.', 'Remove').then(y => y && each(o => api('POST', `studio/apps/${enc(id)}/members`, { uuid: o.uuid, remove: true }), 'removed'));
   const addTo = at => popMenu(at, ['Add to package', ...packs.map(p => ['package', p.name, async () => { await api('POST', `studio/packages/${p.id}/objects`, uuids()); toast(`${many(picked.size, 'object')} added to ${p.name}`); reload(); }]), packs.length > 0 && null, ['plus', 'New package…', () => packageBox(id, null, reload, [...picked])]]);
-  const addToApp = async () => { const apps = (await objects()).filter(o => o.kind === 'application'), a = select(apps.map(x => [x.uuid, x.name]), apps[0]?.uuid); if (!apps.length) return toast('There are no applications yet', true); dialog('Add to application', field('Application', a), [['Cancel', () => {}], ['Add', async () => { for (const u of picked) await api('POST', `studio/apps/${enc(a.value)}/members`, { uuid: u }); toast('Added'); picked.clear(); draw(); }, 'primary']]); };
-  const applyTags = async () => { const some = chosen(), start = tags.filter(t => some.every(o => o.tags?.includes(t.id))).map(t => t.id), c = await tagChooser(start); dialog('Apply Tags', [h('p', { class: 'muted' }, some.length === 1 ? some[0].name : `${some.length} objects. A tag is on when all of them have it.`), c.el, link('/papillon/suite/design/tags', 'Manage tags')], [['Cancel', () => {}], ['Apply', async () => { const now = new Set(c.value); for (const t of tags) { if (now.has(t.id) && !start.includes(t.id)) await api('POST', `studio/tags/${enc(t.id)}/objects`, uuids()); if (!now.has(t.id) && start.includes(t.id)) await api('POST', `studio/tags/${enc(t.id)}/objects`, { ...uuids(), remove: true }); } toast('Tags changed'); await refresh(); }, 'primary']]); };
-  const moveTo = async () => { const some = chosen(), code = ['rule', 'interface', 'constant', 'decision', 'integration', 'rulesFolder'], docs = ['folder', 'document'], set = some.every(o => code.includes(o.kind)) ? ['rulesFolder'] : some.every(o => docs.includes(o.kind)) ? ['folder', 'communityKnowledgeCenter'] : null; if (!set) return toast('Choose only rules, interfaces and constants, or only documents and folders', true); const fs = (await objects()).filter(o => set.includes(o.kind) && !picked.has(o.uuid)), f = select(fs.map(x => [x.uuid, x.name]), fs[0]?.uuid); if (!fs.length) return toast('There is no folder to move them to', true); dialog('Move to folder', [field('Folder', f), h('p', { class: 'muted' }, 'Objects that inherit security take it from the new folder.')], [['Cancel', () => {}], ['Move', async () => { await each(async o => { const x = await api('GET', 'studio/objects/' + enc(o.uuid)); await api('PUT', 'studio/objects/' + enc(o.uuid), { version: x.version, change: { fields: { parentUuid: f.value } } }); }, 'moved'); }, 'primary']]); };
-  const props = async o => propertiesBox({ o: await api('GET', 'studio/objects/' + enc(o.uuid)), can: true }, refresh);
+  const addToApp = async () => { const apps = (await stay(objects())).filter(o => o.kind === 'application'), a = select(apps.map(x => [x.uuid, x.name]), apps[0]?.uuid); if (!apps.length) return toast('There are no applications yet', true); dialog('Add to application', field('Application', a), [['Cancel', () => {}], ['Add', async () => { for (const u of picked) await api('POST', `studio/apps/${enc(a.value)}/members`, { uuid: u }); toast('Added'); picked.clear(); draw(); }, 'primary']]); };
+  const applyTags = async () => { const some = chosen(), start = tags.filter(t => some.every(o => o.tags?.includes(t.id))).map(t => t.id), c = await stay(tagChooser(start)); dialog('Apply Tags', [h('p', { class: 'muted' }, some.length === 1 ? some[0].name : `${some.length} objects. A tag is on when all of them have it.`), c.el, link('/papillon/suite/design/tags', 'Manage tags')], [['Cancel', () => {}], ['Apply', async () => { const now = new Set(c.value); for (const t of tags) { if (now.has(t.id) && !start.includes(t.id)) await api('POST', `studio/tags/${enc(t.id)}/objects`, uuids()); if (!now.has(t.id) && start.includes(t.id)) await api('POST', `studio/tags/${enc(t.id)}/objects`, { ...uuids(), remove: true }); } toast('Tags changed'); await refresh(); }, 'primary']]); };
+  const moveTo = async () => { const some = chosen(), code = ['rule', 'interface', 'constant', 'decision', 'integration', 'rulesFolder'], docs = ['folder', 'document'], set = some.every(o => code.includes(o.kind)) ? ['rulesFolder'] : some.every(o => docs.includes(o.kind)) ? ['folder', 'communityKnowledgeCenter'] : null; if (!set) return toast('Choose only rules, interfaces and constants, or only documents and folders', true); const fs = (await stay(objects())).filter(o => set.includes(o.kind) && !picked.has(o.uuid)), f = select(fs.map(x => [x.uuid, x.name]), fs[0]?.uuid); if (!fs.length) return toast('There is no folder to move them to', true); dialog('Move to folder', [field('Folder', f), h('p', { class: 'muted' }, 'Objects that inherit security take it from the new folder.')], [['Cancel', () => {}], ['Move', async () => { await each(async o => { const x = await api('GET', 'studio/objects/' + enc(o.uuid)); await api('PUT', 'studio/objects/' + enc(o.uuid), { version: x.version, change: { fields: { parentUuid: f.value } } }); }, 'moved'); }, 'primary']]); };
+  const props = async o => propertiesBox({ o: await stay(api('GET', 'studio/objects/' + enc(o.uuid))), can: true }, refresh);
   const more = one => [['pencil', 'Properties…', one && (() => props(one))], ['clock', 'Versions…', one && (() => versionsBox(one.uuid, refresh))], ['download', 'Download', () => download('export?ids=' + [...picked].join(','))], ['tag', 'Apply Tags…', applyTags]];
   const rowMenu = (o, at) => { if (!picked.has(o.uuid)) { picked.clear(); picked.add(o.uuid); draw(); } const some = chosen(), one = some.length === 1 ? some[0] : null; popMenu(at, [one && ['external', 'Open', () => openObj(one, id)], one && null, one && canCopy(one.kind) && ['copy', 'Duplicate…', () => duplicateBox(one, id, refresh)], id && can && ['package', 'Add to package…', () => addTo(at)], one && ['lock', 'Security…', () => securityBox(one.uuid)], ['tree', 'Dependents…', () => usesBox(some)], ['tree', 'Precedents…', () => usesBox(some, 'uses')], null, ...more(one), null, id && can && ['minus', 'Remove from application', removeFrom], ['trash', 'Delete…', () => removeBox(some, refresh), { danger: true }]]); };
   const order = { name: o => o.name.toLowerCase(), updatedAt: o => o.updatedAt || '', description: o => o.description.toLowerCase(), kind: o => label(o.kind) };
@@ -257,7 +261,7 @@ export async function build(app) {
   function draw(selectionOnly = false) {
     sessionStorage.setItem(key, JSON.stringify({ q: q.value, types: [...types], tags: [...wants], sort, who, since })); pack ? sessionStorage.setItem(packKey, pack.id) : sessionStorage.removeItem(packKey);
     const r = shown(), some = chosen(), one = some.length === 1 && some[0], allOn = r.length > 0 && r.every(o => picked.has(o.uuid)), on = some.length > 0, filtered = types.size || wants.size || who || since || q.value;
-    fill(top, id && [select([['', 'All Application Objects'], ...packs.map(p => [p.id, p.name])], pack?.id || '', { 'aria-label': 'Package', class: 'pack', onchange: e => { pack = packs.find(p => p.id === e.target.value) || null; picked.clear(); draw(); } }), pack ? [can && btn('Edit Package', () => packageBox(id, pack, reload)), btn('Missing Precedents', () => missingBox(`studio/packages/${pack.id}/missing`, pack.name, can && (async l => { await api('POST', `studio/packages/${pack.id}/objects`, { uuids: l }); reload(); }), 'Add to package'))] : can && btn('Create Package', () => packageBox(id, null, reload)), h('span', { class: 'grow' }), pack ? btn('Export Package', () => download(`packages/${pack.id}/export`), '', { disabled: !pack.objects.length }) : btn('Export App', () => download('export/' + enc(id))), admin() && btn('Import Package', () => importBox(reload)), btn('Compare and Deploy', () => deployBox(app, pack, packs))]); top.hidden = !id;
+    fill(top, id && [select([['', 'All Application Objects'], ...packs.map(p => [p.id, p.name])], pack?.id || '', { 'aria-label': 'Package', class: 'pack', onchange: e => { pack = packs.find(p => p.id === e.target.value) || null; picked.clear(); draw(); } }), pack ? [can && btn('Edit Package', () => packageBox(id, pack, reload)), btn('Missing Precedents', () => missingBox(`studio/packages/${pack.id}/missing`, pack.name, can && (async l => { await api('POST', `studio/packages/${pack.id}/objects`, { uuids: l }); reload(); }), 'Add to package'))] : can && btn('Create Package', () => packageBox(id, null, reload)), h('span', { class: 'grow' }), pack ? btn('Export Package', () => download(`packages/${pack.id}/export`), '', { disabled: !canExport(pack) }) : btn('Export App', () => download('export/' + enc(id))), admin() && btn('Import Package', () => importBox(reload)), btn('Compare and Deploy', () => deployBox(app, pack, packs))]); top.hidden = !id;
     fill(tabs, tabBar([['all', 'list', 'All Objects'], ['unused', 'circle', 'Unreferenced Objects'], ...(id ? [] : [['tags', 'tag', 'Object Tags']])], tab, async k => { if (k === 'tags') return go('/papillon/suite/design/tags'); if (k === 'unused' && !unused) unused = new Set(await api('GET', 'studio/unreferenced')); tab = k; picked.clear(); draw(); }));
     const check = (set, v, ...l) => h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: set.has(v), onchange: e => { e.target.checked ? set.add(v) : set.delete(v); draw(); } }), l), had = document.activeElement?.closest?.('.filters') ? [...side.querySelectorAll('input,select')].indexOf(document.activeElement) : -1;
     fill(side, h('div', { class: 'find' }, q, icon('search')), filtered ? h('button', { type: 'button', class: 'linkish', onclick: () => { types.clear(); wants.clear(); who = since = q.value = ''; draw(); } }, 'Clear Filters') : null, h('h2', {}, 'Object Type'), kinds.filter(k => !pack || types.has(k) || list.some(o => o.kind === k && pack.objects.includes(o.uuid))).map(k => check(types, k, label(k), h('span', { class: 'grow' }), h('span', { class: 'muted' }, list.filter(o => o.kind === k && (!pack || pack.objects.includes(o.uuid))).length))), !kinds.length && h('p', { class: 'muted' }, 'None yet'), tags.some(t => list.some(o => o.tags?.includes(t.id))) && [h('h2', {}, 'Tags'), tags.filter(t => list.some(o => o.tags?.includes(t.id))).map(t => check(wants, t.id, h('span', { class: 'tag-dot', style: { '--tag': t.color } }, t.name)))], h('h2', {}, 'Last Modified'), select([['', 'Any time'], ...Object.entries(DAYS)], String(since), { class: 'slim', 'aria-label': 'Last modified', onchange: e => { since = e.target.value; draw(); } }), people.length > 1 && select([['', 'By anyone'], ...people], who, { class: 'slim', 'aria-label': 'Last modified by', onchange: e => { who = e.target.value; draw(); } }));
@@ -273,7 +277,7 @@ export async function build(app) {
     }
     const rows = tree ? nest(r) : r.map(o => [o, 0, false]), th = (k, l) => sorter(sort, k, l, s => { sort = s; draw(); }), scroll = box.querySelector('.scroll')?.scrollTop;
     fill(box, r.length ? h('div', { class: 'scroll' }, h('table', { class: 'table objects' }, h('thead', {}, h('tr', {}, h('th', { class: 'tick' }, h('input', { type: 'checkbox', 'aria-label': 'Select all', checked: allOn, onchange: e => { r.forEach(o => e.target.checked ? picked.add(o.uuid) : picked.delete(o.uuid)); draw(); } })), h('th', { class: 'tick' }, h('span', { class: 'sr' }, 'Type')), th('name', 'Name'), th('description', 'Description'), h('th', {}, 'Tags'), th('updatedAt', 'Last Modified'))),
-      h('tbody', {}, rows.slice(0, 500).map(([o, depth, parent]) => h('tr', { class: picked.has(o.uuid) ? 'on' : '', oncontextmenu: e => { e.preventDefault(); rowMenu(o, { x: e.clientX, y: e.clientY }); } }, h('td', { class: 'tick' }, h('input', { type: 'checkbox', 'aria-label': 'Select ' + o.name, checked: picked.has(o.uuid), onchange: e => { e.target.checked ? picked.add(o.uuid) : picked.delete(o.uuid); e.target.closest('tr').classList.toggle('on', e.target.checked); draw(true); } })), h('td', { class: 'tick' }, kindIcon(o.kind)), h('td', {}, h('div', { class: 'nm', style: { paddingLeft: depth * 22 + 'px' } }, tree && (parent ? h('button', { type: 'button', class: 'twist', 'aria-label': (shut.has(o.uuid) ? 'Expand ' : 'Collapse ') + o.name, onclick: () => { shut.has(o.uuid) ? shut.delete(o.uuid) : shut.add(o.uuid); draw(); } }, icon(shut.has(o.uuid) ? 'chevron-right' : 'chevron-down')) : h('span', { class: 'twist' })), objLink(o, id))), h('td', {}, h('span', { class: 'clip', title: o.description }, o.description)), h('td', {}, h('span', { class: 'row tight-wrap' }, (o.tags || []).map(tagOf).filter(Boolean).map(t => h('span', { class: 'tag-mark', style: { '--tag': t.color } }, t.name)))), h('td', { class: 'nowrap' }, `${when(o.updatedAt)} by ${o.updatedBy ?? ''}`)))))) : h('p', { class: 'empty' }, pack && !pack.objects.length ? can ? 'This package is empty. Select objects under All Application Objects, then Add to Package.' : 'There are no objects to view in this package.' : list.length ? (tab === 'unused' && !unused?.size ? 'Everything here is used somewhere.' : filtered ? 'No object matches. Choose Clear Filters to see the full list.' : 'No object matches.') : !id ? 'There are no objects you can view.' : !can ? 'There are no objects you can view in this application.' : 'This application is empty. Use New to add the first object.'), foot);
+      h('tbody', {}, rows.slice(0, 500).map(([o, depth, parent]) => h('tr', { class: picked.has(o.uuid) ? 'on' : '', oncontextmenu: e => { e.preventDefault(); rowMenu(o, { x: e.clientX, y: e.clientY }); } }, h('td', { class: 'tick' }, h('input', { type: 'checkbox', 'aria-label': 'Select ' + o.name, checked: picked.has(o.uuid), onchange: e => { e.target.checked ? picked.add(o.uuid) : picked.delete(o.uuid); e.target.closest('tr').classList.toggle('on', e.target.checked); draw(true); } })), h('td', { class: 'tick' }, kindIcon(o.kind)), h('td', {}, h('div', { class: 'nm', style: { paddingLeft: depth * 22 + 'px' } }, tree && (parent ? h('button', { type: 'button', class: 'twist', 'aria-label': (shut.has(o.uuid) ? 'Expand ' : 'Collapse ') + o.name, onclick: () => { shut.has(o.uuid) ? shut.delete(o.uuid) : shut.add(o.uuid); draw(); } }, icon(shut.has(o.uuid) ? 'chevron-right' : 'chevron-down')) : h('span', { class: 'twist' })), objLink(o, id))), h('td', {}, h('span', { class: 'clip', title: o.description }, o.description)), h('td', {}, h('span', { class: 'row tight-wrap' }, (o.tags || []).map(tagOf).filter(Boolean).map(t => h('span', { class: 'tag-mark', style: { '--tag': t.color } }, t.name)))), h('td', { class: 'nowrap' }, `${when(o.updatedAt)} by ${o.updatedBy ?? ''}`)))))) : h('p', { class: 'empty' }, pack && !pack.objects.length ? hasSettings(pack) ? 'This package contains admin console settings only.' : can ? 'This package is empty. Select objects under All Application Objects, then Add to Package.' : 'There are no objects to view in this package.' : list.length ? (tab === 'unused' && !unused?.size ? 'Everything here is used somewhere.' : filtered ? 'No object matches. Choose Clear Filters to see the full list.' : 'No object matches.') : !id ? 'There are no objects you can view.' : !can ? 'There are no objects you can view in this application.' : 'This application is empty. Use New to add the first object.'), foot);
     if (scroll) box.querySelector('.scroll').scrollTop = scroll;
   }
   frame({ ...shared(app), on: id ? 'build' : 'objects', full: true, body: h('div', { class: 'dz-build' }, top, tabs, h('div', { class: 'build' }, side, h('div', { class: 'grid-side' }, bar, box))) });
@@ -282,26 +286,35 @@ export async function build(app) {
   draw();
 }
 async function addExisting(app, have, done) {
-  const all = (await objects()).filter(o => o.kind !== 'application' && !have.some(x => x.uuid === o.uuid)), on = new Set(), q = input('', { type: 'search', placeholder: 'Name', 'aria-label': 'Find by name', oninput: () => draw() }), out = h('div', { class: 'checks' });
+  const all = (await stay(objects())).filter(o => o.kind !== 'application' && !have.some(x => x.uuid === o.uuid)), on = new Set(), q = input('', { type: 'search', placeholder: 'Name', 'aria-label': 'Find by name', oninput: () => draw() }), out = h('div', { class: 'checks' });
   const draw = () => { const l = all.filter(o => o.name.toLowerCase().includes(q.value.toLowerCase())).slice(0, 150); fill(out, l.map(o => h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: on.has(o.uuid), onchange: e => e.target.checked ? on.add(o.uuid) : on.delete(o.uuid) }), kindIcon(o.kind), h('span', { class: 'grow' }, o.name), h('span', { class: 'muted' }, label(o.kind)))), !l.length && h('p', { class: 'muted' }, all.length ? 'No matching objects. Try another name.' : 'There are no other objects you can add.')); };
   if (!all.length) return dialog('Add Existing Objects', h('p', {}, 'There are no other objects you can add. Use New in Build to create an object.'));
   dialog('Add Existing Objects', [q, out], [['Cancel', () => {}], ['Add', async () => { if (!on.size) throw new Error('Choose at least one object'); for (const u of on) await api('POST', `studio/apps/${enc(app)}/members`, { uuid: u }); toast(`${on.size} added`); done(); }, 'primary']]); draw(); q.focus();
 }
 async function addFromApp(app, have, done) {
-  const apps = (await objects()).filter(o => o.kind === 'application' && o.uuid !== app), a = select(apps.map(x => [x.uuid, x.name]), apps[0]?.uuid); if (!apps.length) return toast('There is no other application', true);
+  const apps = (await stay(objects())).filter(o => o.kind === 'application' && o.uuid !== app), a = select(apps.map(x => [x.uuid, x.name]), apps[0]?.uuid); if (!apps.length) return toast('There is no other application', true);
   dialog('Add From Another Application', [field('Application', a), h('p', { class: 'muted' }, 'Adds every object you can see in it. Both applications then share the same objects.')], [['Cancel', () => {}], ['Add', async () => { const l = (await objects(a.value)).filter(o => o.uuid !== a.value && !have.some(x => x.uuid === o.uuid)); for (const o of l) await api('POST', `studio/apps/${enc(app)}/members`, { uuid: o.uuid }); toast(`${l.length} added`); done(); }, 'primary']]);
 }
 
 // ---- Packages and deployment ----
 
+const consoleOptions = [['branding', 'Branding and logo'], ['calendars', 'Business calendars'], ['css-profiles', 'CSS profiles and default'], ['settings', 'Saved settings from the Settings page']];
+const hasSettings = p => !!p?.adminConsoleSettings?.length;
+const canExport = p => hasSettings(p) ? admin() : !!p?.objects.length;
+
 function packageBox(app, p, done, uuids) {
-  const n = input(p?.name || ''), d = h('textarea', { rows: 2, value: p?.description || '' }), t = input(p?.ticket || '', { type: 'url', placeholder: 'https://' }), r = input(p?.release || '');
-  dialog(p ? 'Edit Package' : 'Create Package', [field('Name', n), field('Description', d), h('div', { class: 'two' }, field('Link to Ticket', t), field('Release', r)), p && h('p', { class: 'muted small' }, 'UUID ', h('code', {}, p.id))], [...(p ? [['Delete', async () => { if (!await confirmBox(`Delete ${p.name}?`, 'Its objects stay in the application.', 'Delete')) return false; await api('DELETE', 'studio/packages/' + p.id); toast('Package deleted'); done(); }, 'danger']] : []), ['Cancel', () => {}], [p ? 'Save' : 'Create', async () => { const b = { app, name: n.value, description: d.value, ticket: t.value, release: r.value, uuids }; if (p) await api('PUT', 'studio/packages/' + p.id, b); else { const x = await api('POST', 'studio/packages', b); sessionStorage.setItem('pp-package-' + app, x.id); } toast(p ? 'Saved' : `${n.value} created`); done(); }, 'primary']]); n.focus();
+  const here = onPage(), n = input(p?.name || ''), d = h('textarea', { rows: 2, value: p?.description || '' }), t = input(p?.ticket || '', { type: 'url', placeholder: 'https://' }), r = input(p?.release || '');
+  const selected = new Set(p?.adminConsoleSettings || []);
+  const options = [...consoleOptions, ...[...selected].filter(k => !consoleOptions.some(([key]) => key === k)).map(k => [k, k])];
+  const settings = admin() && h('fieldset', {}, h('legend', {}, 'Admin console settings'),
+    options.map(([key, label]) => h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: selected.has(key), onchange: e => e.target.checked ? selected.add(key) : selected.delete(key) }), label)),
+    h('p', { class: 'muted small' }, 'Uses current values at export. Server overrides stay here. Only administrators can export packages with settings.'));
+  dialog(p ? 'Edit Package' : 'Create Package', [field('Name', n), field('Description', d), h('div', { class: 'two' }, field('Link to Ticket', t), field('Release', r)), settings, p && h('p', { class: 'muted small' }, 'UUID ', h('code', {}, p.id))], [...(p ? [['Delete', async () => { if (!await confirmBox(`Delete ${p.name}?`, 'Its objects stay in the application.', 'Delete')) return false; await api('DELETE', 'studio/packages/' + p.id); toast('Package deleted'); here(); done(); }, 'danger']] : []), ['Cancel', () => {}], [p ? 'Save' : 'Create', async () => { const b = { app, name: n.value, description: d.value, ticket: t.value, release: r.value, uuids, adminConsoleSettings: admin() ? [...selected] : undefined }; if (p) await api('PUT', 'studio/packages/' + p.id, b); else { const x = await api('POST', 'studio/packages', b); sessionStorage.setItem('pp-package-' + app, x.id); } toast(p ? 'Saved' : `${n.value} created`); here(); done(); }, 'primary']]); n.focus();
 }
 export async function packages(app) {
   const l = await api('GET', 'studio/packages' + (app ? '?app=' + enc(app.uuid) : '')), can = app && app.level !== 'viewer', reload = () => go(location.pathname, true), openP = p => { sessionStorage.setItem('pp-package-' + p.app, p.id); sessionStorage.removeItem('pp-view-' + p.app); go(`/papillon/suite/design/app/${p.app}/build`); };
   frame({ ...shared(app), on: 'packages', body: [banner([h('h2', {}, 'Packages')], 'A package gathers the objects changed for one piece of work, so they can be deployed together.', can && btn('Create Package', () => packageBox(app.uuid, null, reload), 'primary')),
-    table(['Name', ...(app ? [] : ['Application']), 'Objects', 'Release', 'Last Modified', ''], l.map(p => [h('div', {}, h('button', { type: 'button', class: 'linkish strong', onclick: () => openP(p) }, p.name), p.description && h('div', { class: 'muted' }, p.description), p.ticket && h('a', { href: p.ticket, target: '_blank', rel: 'noopener noreferrer' }, 'Ticket')), ...(app ? [] : [link('/papillon/suite/design/app/' + p.app, p.appName)]), p.objects.length, p.release || '–', `${when(p.updatedAt)} by ${p.updatedBy}`, h('div', { class: 'row tight' }, btn('Export', () => download(`packages/${p.id}/export`), 'small', { disabled: !p.objects.length }), btn('Missing Precedents', () => missingBox(`studio/packages/${p.id}/missing`, p.name, null), 'small'))]), app && !can ? 'There are no packages you can view in this application.' : app ? 'No packages yet. Create one here, or select objects in Build and choose Add to Package.' : 'No packages yet. They are created inside an application.')] });
+    table(['Name', ...(app ? [] : ['Application']), 'Objects', 'Release', 'Last Modified', ''], l.map(p => [h('div', {}, h('button', { type: 'button', class: 'linkish strong', onclick: () => openP(p) }, p.name), p.description && h('div', { class: 'muted' }, p.description), p.ticket && h('a', { href: p.ticket, target: '_blank', rel: 'noopener noreferrer' }, 'Ticket')), ...(app ? [] : [link('/papillon/suite/design/app/' + p.app, p.appName)]), hasSettings(p) ? p.objects.length + ' + admin settings' : p.objects.length, p.release || '–', `${when(p.updatedAt)} by ${p.updatedBy}`, h('div', { class: 'row tight' }, btn('Export', () => download(`packages/${p.id}/export`), 'small', { disabled: !canExport(p) }), btn('Missing Precedents', () => missingBox(`studio/packages/${p.id}/missing`, p.name, null), 'small'))]), app && !can ? 'There are no packages you can view in this application.' : app ? 'No packages yet. Create one here, or select objects in Build and choose Add to Package.' : 'No packages yet. They are created inside an application.')] });
 }
 /** Compare and Deploy: what is missing, then how to take it to another environment. */
 async function deployBox(app, pack, packs) {
@@ -311,8 +324,9 @@ async function deployBox(app, pack, packs) {
     const current = ++check;
     const save = d.el.querySelector('footer button:last-child');
     save.disabled = true;
-    if (what.value && !packs.find(p => p.id === what.value)?.objects.length) {
-      fill(out, h('p', { role: 'status' }, 'This package is empty. Add objects in Build before downloading it.'));
+    const chosen = packs.find(p => p.id === what.value);
+    if (what.value && !canExport(chosen)) {
+      fill(out, h('p', { role: 'status' }, hasSettings(chosen) ? 'Only administrators can export packages with admin console settings.' : 'This package is empty. Add objects in Build before downloading it.'));
       return;
     }
     fill(out, h('p', { class: 'muted' }, 'Checking…'));
@@ -321,12 +335,12 @@ async function deployBox(app, pack, packs) {
     catch (e) { if (current === check) fill(out, h('p', { role: 'alert', class: 'error' }, [403, 404].includes(e.code) ? 'This package is unavailable or you cannot view it.' : 'Could not check dependencies. ', btn('Retry', look, 'small'))); return; }
     if (current !== check) return;
     save.disabled = false;
-    fill(out, l.length ? h('div', { class: 'notice' }, h('strong', {}, `${many(l.length, 'object')} it needs ${l.length === 1 ? 'isn’t' : 'aren’t'} included. `), 'Make sure the other environment has them: ', l.slice(0, 8).map(x => x.name).join(', '), l.length > 8 && ` and ${l.length - 8} more`) : h('p', { class: 'up' }, 'Everything it needs is included.')); };
+    fill(out, hasSettings(chosen) && h('p', {}, 'Admin console settings included: ', chosen.adminConsoleSettings.join(', ')), l.length ? h('div', { class: 'notice' }, h('strong', {}, `${many(l.length, 'object')} it needs ${l.length === 1 ? 'isn’t' : 'aren’t'} included. `), 'Make sure the other environment has them: ', l.slice(0, 8).map(x => x.name).join(', '), l.length > 8 && ` and ${l.length - 8} more`) : h('p', { class: 'up' }, 'Everything it needs is included.')); };
   what.onchange = act(look); const d = dialog('Compare and Deploy', [field('Deploy', what), out, h('ol', { class: 'steps-list' }, h('li', {}, 'Download the package here.'), h('li', {}, 'In the other environment, choose Import Package and Inspect. It compares the package with what is there, object by object.'), h('li', {}, 'Import it. The result is kept under Deploy.')), h('p', { class: 'muted' }, 'Pipelines can do the same with the deployment API and an API key.')], [['Cancel', () => {}], ['Download Package', () => download(what.value ? `packages/${what.value}/export` : 'export/' + enc(app.uuid)), 'primary']], 'mid'); await look();
 }
 export async function deploy(app) {
   const l = admin() ? await api('GET', 'admin/deployments') : [], status = { COMPLETED: ['up', 'Completed'], COMPLETED_WITH_IMPORT_ERRORS: ['down', 'Completed with errors'], FAILED: ['down', 'Failed'], IN_PROGRESS: ['', 'In progress'] }, reload = () => go(location.pathname, true), packs = app ? await api('GET', 'studio/packages?app=' + enc(app.uuid)) : [];
-  const details = async d => { const x = await api('GET', 'studio/deployment/' + d.id), n = x.summary?.objects || x.summary?.objectsExpected; dialog(d.name, [n && h('div', { class: 'stats' }, Object.entries(n).map(([k, v]) => h('div', {}, h('strong', {}, v), k.replace(/^./, c => c.toUpperCase())))), h('pre', { class: 'log' }, x.log || 'Empty')], [], 'big'); };
+  const details = async d => { const x = await stay(api('GET', 'studio/deployment/' + d.id)), n = x.summary?.objects || x.summary?.objectsExpected; dialog(d.name, [n && h('div', { class: 'stats' }, Object.entries(n).map(([k, v]) => h('div', {}, h('strong', {}, v), k.replace(/^./, c => c.toUpperCase())))), h('pre', { class: 'log' }, x.log || 'Empty')], [], 'big'); };
   frame({ ...shared(app), on: 'deploy', body: [banner([h('h2', {}, 'Deployments')], admin() ? 'Everything imported into, inspected in and exported from this environment.' : 'Administrators import packages and see what was deployed.', admin() && btn('Import Package', () => importBox(reload), app ? '' : 'primary'), app && btn('Compare and Deploy', () => deployBox(app, null, packs), 'primary')), table(['Name', 'Type', 'Status', 'Started', ''], l.map(d => [h('strong', {}, d.name), d.kind.replace(/^./, c => c.toUpperCase()), h('span', { class: (status[d.status] || [''])[0] }, (status[d.status] || ['', d.status])[1]), `${when(d.at)} by ${d.by}`, btn('View Details', () => details(d), 'small')]), admin() ? 'No deployments yet.' : 'Use Compare and Deploy to prepare a package, then give it to an administrator of the other environment.')] });
 }
 
@@ -339,7 +353,7 @@ export function insights(app) {
   return reportPage(box, app);
 }
 
-export async function monitor(app) {
+export async function monitor(app, filter = {}) {
   const here = visit(), scope = app ? '?app=' + enc(app.uuid) : '';
   let m, d;
   try { [m, d] = await Promise.all([api('GET', 'studio/health' + scope), api('GET', 'studio/monitor' + scope)]); }
@@ -352,7 +366,6 @@ export async function monitor(app) {
   const id = app?.uuid, box = h('div', {}), bar = h('div', {}), stored = sessionStorage.getItem('pp-monitor') || 'health'; let level = '', group = '';
   const secs = s => s == null ? '–' : s < 1 ? `${Math.round(s * 1000)} ms` : s < 90 ? `${s.toFixed(1)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`;
   const sum = k => d.models.reduce((n, x) => n + (x.runs[k] || 0), 0), warn = m.findings.filter(f => f.level === 'warning'), stat = (t, rows, go1) => h('section', { class: 'mon-card' }, h('h2', {}, go1 ? h('button', { type: 'button', class: 'linkish strong', onclick: go1 }, t) : t), h('dl', {}, rows.map(([k, v, c]) => [h('dt', {}, k), h('dd', { class: c || '' }, v)])));
-  const ST = { active: ['', 'Active'], paused: ['down', 'Stopped on an error'], completed: ['up', 'Completed'], cancelled: ['muted', 'Cancelled'] };
   const PAGES = {
     timings: () => {
       const { hours, routes, rules } = d.timings, max = Math.max(1, ...hours.map(x => x.mean));
@@ -368,7 +381,7 @@ export async function monitor(app) {
     },
     health: (limit = 300) => {
       const groups = [...new Set(m.findings.map(f => f.group))], l = m.findings.filter(f => (!level || f.level === level) && (!group || f.group === group));
-      fill(box, h('div', { class: 'mon' }, stat('Process Activity', [['Active', sum('active')], ['Stopped on an error', sum('paused'), sum('paused') ? 'down' : ''], ['Completed', sum('completed')]], () => show('activity')), stat('Process Models', [['Process models', d.models.length], ['Never started', d.models.filter(x => !x.runs.last).length]], () => show('models')), stat('Record Types', [['Record types', d.records.length], ['Without a table', d.records.filter(r => r.rows == null).length]], () => show('records')), stat('Security', [['Warnings', m.findings.filter(f => f.group === 'Security' && f.level === 'warning').length, m.findings.some(f => f.group === 'Security' && f.level === 'warning') ? 'down' : 'up'], ['Recommendations', m.findings.filter(f => f.group === 'Security' && f.level !== 'warning').length]], () => { group = 'Security'; level = ''; draw(); }), stat('Rule Tests', [['Expression rules', m.rules], ['With test cases', m.rulesWithTests]], id && (() => testCasesBox(id))), stat('Unreferenced Objects', [['Objects', m.objects], ['Unreferenced', m.unreferenced.length]], () => { group = 'Unreferenced'; level = ''; draw(); })),
+      fill(box, h('div', { class: 'mon' }, stat('Process Activity', [['Active', sum('active')], ['Paused', sum('held')], ['Stopped on an error', sum('paused'), sum('paused') ? 'down' : ''], ['Completed', sum('completed')]], () => show('activity')), stat('Process Models', [['Process models', d.models.length], ['Never started', d.models.filter(x => !x.runs.last).length]], () => show('models')), stat('Record Types', [['Record types', d.records.length], ['Without a table', d.records.filter(r => r.rows == null).length]], () => show('records')), stat('Security', [['Warnings', m.findings.filter(f => f.group === 'Security' && f.level === 'warning').length, m.findings.some(f => f.group === 'Security' && f.level === 'warning') ? 'down' : 'up'], ['Recommendations', m.findings.filter(f => f.group === 'Security' && f.level !== 'warning').length]], () => { group = 'Security'; level = ''; draw(); }), stat('Rule Tests', [['Expression rules', m.rules], ['With test cases', m.rulesWithTests]], id && (() => testCasesBox(id))), stat('Unreferenced Objects', [['Objects', m.objects], ['Unreferenced', m.unreferenced.length]], () => { group = 'Unreferenced'; level = ''; draw(); })),
         h('section', { class: 'block guidance' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Design Guidance'), select([['', 'Warnings and recommendations'], ['warning', 'Warnings'], ['recommendation', 'Recommendations']], level, { class: 'slim', 'aria-label': 'Severity', onchange: e => { level = e.target.value; draw(); box.querySelector('[aria-label=Severity]').focus(); } }), select([['', 'Every subject'], ...groups], group, { class: 'slim', 'aria-label': 'Subject', onchange: e => { group = e.target.value; draw(); box.querySelector('[aria-label=Subject]').focus(); } })), h('p', { class: 'muted sub' }, `${many(warn.length, 'warning')} and ${many(m.findings.length - warn.length, 'recommendation')}. Warnings point at something that won’t work or isn’t safe.`), table(['Object', 'Type', 'Severity', 'Subject', 'Guidance'], l.slice(0, limit).map(f => [h('span', { class: 'nm' }, kindIcon(f.kind), objLink(f, id)), label(f.kind), h('span', { class: 'sev ' + f.level }, icon(f.level === 'warning' ? 'warning' : 'info'), f.level === 'warning' ? 'Warning' : 'Recommendation'), f.group, f.text]), m.findings.length ? 'No guidance matches.' : 'Nothing to report.'),
           l.length > limit && btn('Show more guidance', () => {
             PAGES.health(limit + 300);
@@ -396,7 +409,7 @@ export async function monitor(app) {
         table(['Process', 'Process Model', 'Version', 'Ended', ''], data.archives.map(p => [
           p.name, p.modelName, String(p.version), when(p.endedAt), h('div', { class: 'row tight' }, btn('View summary', async e => {
             const opener = e.currentTarget;
-            const x = await api('GET', 'studio/archive/' + p.id);
+            const x = await stay(api('GET', 'studio/archive/' + p.id));
             processDetails(opener, x, [h('p', {}, `Process ${p.id}, ${x.status}. Started ${when(x.startedAt)}. Ended ${when(x.endedAt)}.`)],
               'History', ['Step', 'Result', 'Details'], x.history.map(row => row.map(String)));
           }, 'small'), admin() && btn('Delete', async () => {
@@ -412,15 +425,106 @@ export async function monitor(app) {
       else load(0, '').catch(e => toast(e.message, true));
       d.archives = null;
     },
-    activity: () => fill(box, listTable(['Process', 'Process Model', 'Status', 'Tasks', 'Started', 'Ended', ''], d.processes.map(p => [p.name ?? h('span', { class: 'muted' }, `Process ${p.id}`), objLink({ uuid: p.model, kind: 'processModel', name: p.modelName }, id), p.stuck ? problemDetails(p.stuck, 'Stuck') : h('span', { class: ST[p.status]?.[0] }, ST[p.status]?.[1] || p.status), p.tasks || '–', `${when(p.startedAt)} by ${p.by}`, when(p.endedAt), h('div', { class: 'row tight' }, p.open && btn('View Details', e => processBox(p, e.currentTarget), 'small'), p.repair && repairButton(p, () => go(location.pathname, true)), admin() && upgradeButton(p, () => go(location.pathname, true)), admin() && p.status === 'paused' && btn('Try Again', async () => { await api('POST', `admin/processes/${p.id}/retry`); go(location.pathname, true); }, 'small'), admin() && ['active', 'paused'].includes(p.status) && btn('Cancel', async () => { if (!await confirmBox('Cancel this process?', 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/cancel`); go(location.pathname, true); }, 'small'))]), 'No process has run yet.')),
-    models: () => fill(box, listTable(['Process Model', 'Active', 'Stopped', 'Completed', 'Cancelled', 'Average Time', 'Last Started'], d.models.map(x => [h('span', { class: 'nm' }, kindIcon('processModel'), objLink(x, id)), x.runs.active, h('span', { class: x.runs.paused ? 'down' : '' }, x.runs.paused), x.runs.completed, x.runs.cancelled, secs(x.runs.seconds), x.runs.last ? when(x.runs.last) : 'Never']), 'There are no process models.')),
+    activity: () => processActivity(box, app, d, filter),
+    models: () => fill(box, listTable(['Process Model', 'Active', 'Paused', 'Stopped', 'Completed', 'Cancelled', 'Average Time', 'Last Started'], d.models.map(x => [h('span', { class: 'nm' }, kindIcon('processModel'), objLink(x, id)), x.runs.active, x.runs.held || 0, h('span', { class: x.runs.paused ? 'down' : '' }, x.runs.paused), x.runs.completed, x.runs.cancelled, secs(x.runs.seconds), x.runs.last ? when(x.runs.last) : 'Never']), 'There are no process models.')),
     records: () => fill(box, h('p', { class: 'muted sub' }, 'Row counts are PostgreSQL’s own estimates. Papillon reads tables directly, so there is nothing to sync.'), listTable(['Record Type', 'Table', 'Rows', 'Size'], d.records.map(r => [h('span', { class: 'nm' }, kindIcon('recordType'), objLink(r, id)), h('code', {}, r.table || '–'), r.rows == null ? h('span', { class: 'down' }, 'No table') : r.rows.toLocaleString(), bytes(r.bytes)]), 'There are no record types.')),
   }, show = k => { if (k === 'insights') return go('/papillon/suite/design/' + (id ? 'app/' + enc(id) + '/' : '') + 'insights'); if (!PAGES[k]) k = 'health'; const focused = bar.contains(document.activeElement) || box.contains(document.activeElement); sessionStorage.setItem('pp-monitor', k); fill(bar, tabBar([['health', 'gauge', 'Health Dashboard'], ['activity', 'list', 'Process Activity'], ['insights', 'gauge', insightsTitle()], ['archives', 'drawer', 'Archived Processes'], ['models', 'flow', 'Process Model Metrics'], ['records', 'drawer', 'Record Types'], ['timings', 'gauge', 'Response Times']], k, show)); PAGES[k]();
     if (focused) bar.querySelector('[aria-pressed=true]')?.focus(); }, draw = () => PAGES.health();
   frame({ ...shared(app), on: 'monitor', full: true, body: h('div', { class: 'dz-build' }, bar, h('div', { class: 'dz-scroll' }, box)) }); show(stored);
 }
+function processActivity(box, app, data, filter) {
+  const url = 'studio/monitor/processes', scope = app ? { app: app.uuid } : {};
+  const states = { active: 'Active', held: 'Paused', paused: 'Stopped on an error', completed: 'Completed', cancelled: 'Cancelled' };
+  const search = input(filter.q, { type: 'search', placeholder: 'Process, ID, model or initiator', 'aria-label': 'Filter processes', maxlength: 400, style: { width: 'min(320px, 100%)' } });
+  const status = select([['', 'All statuses'], ...Object.entries(states)], filter.status || '', { 'aria-label': 'Process status' });
+  const results = h('div', {}), summary = h('span', { role: 'status' }), picked = new Set();
+  // One step at a time goes through Repair, which anyone who manages the model can use
+  const actions = { pause: 'Pause', resume: 'Resume', ...(admin() && { retry: 'Retry failed steps' }), cancel: 'Cancel processes' };
+  const action = select(Object.entries(actions), 'pause', { 'aria-label': 'Bulk action' });
+  const pending = new Map();
+  const apply = btn('Apply', async () => {
+    const ids = [...picked], verb = action.value;
+    const warning = { cancel: 'Their tasks and synchronous subprocesses will close. This cannot be undone.',
+      retry: 'Previously attempted steps can repeat external actions.', pause: 'Synchronous subprocesses will pause too.',
+      resume: 'Waiting messages, timers and escalations can run immediately.' };
+    const prompt = { cancel: 'Cancel', retry: 'Retry failed steps in', pause: 'Pause', resume: 'Resume' };
+    if (!await confirmBox(prompt[verb] + ' ' + ids.length + (ids.length === 1 ? ' process?' : ' processes?'),
+      warning[verb] + ' Each process is checked separately.', actions[verb])) return;
+    // Keep the key after a lost reply, even if the rows were reselected in a different order.
+    const selection = JSON.stringify([verb, [...ids].sort((a, b) => a - b)]);
+    if (!pending.has(selection)) pending.set(selection, { ids, action: verb,
+      key: Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('') });
+    const r = await stay(api('POST', url + '?' + new URLSearchParams(scope), pending.get(selection)));
+    pending.delete(selection);
+    dialog(actions[verb], [h('p', {}, r.done + ' done, ' + r.refused + ' refused.'),
+      r.replayed && h('p', { class: 'notice' }, 'This is the answer to your earlier try, which did go through. Nothing was done a second time. To do it again, choose Apply once more.'),
+      listTable(['Process ID', 'Result', 'Details'], r.results.map(x => [x.id, x.ok ? 'Done' : 'Refused', x.message]))], [['Close', () => {}]], 'big');
+    if (results.isConnected) await monitor(app, filter);
+  }, 'small primary');
+  let rows = [], page = 0, more = false, seq = 0, timer;
+  const all = btn('Select all matches', () => { for (const p of rows) picked.add(p.id); draw(); }, 'small');
+  const clear = btn('Clear selection', () => { picked.clear(); draw(); }, 'small');
+  const prev = btn('Previous', () => { page--; draw(); }, 'small'), next = btn('Next', () => { page++; draw(); }, 'small');
+  function counts() {
+    apply.disabled = clear.disabled = !picked.size;
+    all.disabled = picked.size === rows.length;
+    all.textContent = more ? 'Select first 1,000 matches' : 'Select all matches';
+    prev.disabled = !page;
+    next.disabled = (page + 1) * 50 >= rows.length;
+    summary.textContent = (rows.length ? (page * 50 + 1) + '–' + Math.min(rows.length, (page + 1) * 50) + ' of ' + rows.length : '0 results')
+      + (more ? '+ (narrow the filter to see more)' : '') + ' · ' + picked.size + ' selected';
+  }
+  const reload = () => monitor(app, filter);
+  function draw() {
+    counts();
+    fill(results, table(['Select', 'Process', 'Process Model', 'Status', 'Tasks', 'Started', 'Ended', ''], rows.slice(page * 50, (page + 1) * 50).map(p => [
+      h('input', { type: 'checkbox', checked: picked.has(p.id), 'aria-label': 'Select process ' + p.id, onchange: e => {
+        if (e.target.checked) picked.add(p.id); else picked.delete(p.id);
+        counts();
+      } }),
+      h('div', {}, p.name, h('span', { class: 'muted' }, ' #' + p.id)),
+      objLink({ uuid: p.model, kind: 'processModel', name: p.modelName }, app?.uuid),
+      p.held ? processStatus(p) : p.stuck ? problemDetails(p.stuck, 'Stuck') :
+        h('span', { class: { paused: 'down', completed: 'up', cancelled: 'muted' }[p.status] }, states[p.status] || p.status),
+      p.tasks || '–', when(p.startedAt) + ' by ' + p.by, when(p.endedAt),
+      h('div', { class: 'row tight' }, p.open && btn('View Details', e => processBox(p, e.currentTarget), 'small'),
+        p.repair && pauseButton(p, reload), p.repair && repairButton(p, reload), admin() && upgradeButton(p, reload),
+        admin() && !p.held && p.status === 'paused' && btn('Try Again', async () => { await stay(api('POST', 'admin/processes/' + p.id + '/retry')); reload(); }, 'small'),
+        admin() && ['active', 'paused'].includes(p.status) && btn('Cancel', async () => {
+          if (!await confirmBox('Cancel this process?', 'Its tasks close too. This can’t be undone.', 'Cancel process')) return;
+          await stay(api('POST', 'admin/processes/' + p.id + '/cancel')); reload();
+        }, 'small'))
+    ]), 'No processes match.'));
+  }
+  function load(delay = 0) {
+    clearTimeout(timer);
+    const key = ++seq;
+    filter.q = search.value;
+    filter.status = status.value;
+    page = 0; picked.clear(); rows = []; more = false;
+    counts();
+    fill(results, 'Loading processes…');
+    timer = setTimeout(async () => {
+      try {
+        const d = await api('GET', url + '?' + new URLSearchParams({ ...scope, ...filter }));
+        if (key !== seq) return;
+        rows = d.processes; more = d.more; draw();
+      } catch (e) {
+        if (key === seq) fill(results, e.code === 422 ? h('p', { role: 'alert' }, e.message) : loadProblem('processes', () => load()));
+      }
+    }, delay);
+  }
+  search.oninput = () => load(200);
+  status.onchange = () => load();
+  const gap = { marginBottom: '10px' };
+  fill(box, h('div', { class: 'row wrap', style: gap }, search, status, prev, next, summary),
+    h('div', { class: 'row wrap', style: gap }, all, clear, action, apply), results);
+  if (data.processMore || filter.q || filter.status) load();
+  else { rows = data.processes; draw(); }
+}
+
 function processDetails(opener, x, summary, label, columns, rows) {
-  const history = table(columns, rows);
+  const history = rows ? table(columns, rows) : processSteps(x);
   const region = (el, name) => {
     el.tabIndex = 0;
     el.setAttribute('role', 'region');
@@ -428,14 +532,14 @@ function processDetails(opener, x, summary, label, columns, rows) {
     Object.assign(el.style, { maxHeight: '32vh', overflow: 'auto', overflowWrap: 'anywhere', scrollMarginTop: '20vh' });
     return el;
   };
-  if (rows.length) {
-    region(history, label);
+  if (!rows || rows.length) region(history, label);
+  if (rows?.length) {
     history.querySelector('table').style.tableLayout = 'fixed';
     for (const th of history.querySelectorAll('th')) th.style.whiteSpace = 'normal';
   }
   const vars = 'Process variables';
   const { el } = dialog(x.name, [summary, h('h3', { class: 'menu-h' }, label), history,
-    h('h3', { class: 'menu-h' }, vars), region(h('pre', { class: 'out' }, JSON.stringify(x.variables, null, 2)), vars)], [], 'big');
+    h('h3', { class: 'menu-h' }, vars), region(processVariables(x), vars)], [], 'big');
   el.addEventListener('close', () => opener.focus(), { once: true });
   el.style.overflowWrap = 'anywhere';
   const title = el.querySelector('header h2');
@@ -444,12 +548,13 @@ function processDetails(opener, x, summary, label, columns, rows) {
 }
 
 async function processBox(p, opener) {
-  const x = await api('GET', 'studio/process/' + p.id);
-  processDetails(opener, x, [h('p', { class: 'muted' }, `Process ${p.id}, ${x.status}`),
+  const x = await stay(api('GET', 'studio/process/' + p.id));
+  const again = () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); go(location.pathname, true); };
+  processDetails(opener, x, [h('p', { class: 'muted' }, `Process ${p.id}, ${processStatus(x)}` + (x.parent ? `. Subprocess of process ${x.parent}` : '')),
+    p.repair && h('div', { class: 'row' }, pauseButton({ ...x, id: p.id }, again), repairButton({ ...x, id: p.id }, again)),
+    x.status === 'active' && x.state.quick?.length && await quickTasks(p.id),
     x.status === 'active' && p.stuck && h('p', { class: 'down' }, p.stuck)],
-    'Steps so far', ['Step', 'Result'], (x.state.log || []).map(l => [
-      String(l[2]).split(':')[0], l[1] === 'error' ? problemDetails(String(l[2]), 'Step failed') : l[1]
-    ]));
+    'Steps so far');
 }
 
 // ---- Tags and deleted objects ----

@@ -1,34 +1,116 @@
-import { entryControl, fieldValue } from './render.js';
+import { processVariables, entryControl, fieldValue } from './render.js';
 import { term, setTerminology } from './terms.js';
 // Admin console, for whoever runs the servers.
-import { visit, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, loadProblem, problemDetails, field, input, select, dialog, ago, bytes, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
+import { restate, uid, setGuard, passwordBox, processSteps, pauseButton, processStatus, quickTasks, visit, stay, Left, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, settingReview, loadProblem, problemDetails, field, input, select, dialog, ago, bytes, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
 const enc = encodeURIComponent, PAGES = { overview: 'Overview', get health() { return term('healthcheck'); }, branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', files: 'Unused files', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
+let drawing = 0;
 export async function open([p = 'overview', x]) {
   if (session.user.role !== 'admin' && ['users', 'groups'].includes(p)) throw new Error('Only administrators can manage users and groups. Ask an administrator for help.');
   const f = V[p]; if (!f) throw new Error('There is no such page.');
-  const here = visit();
-  let body;
-  try { body = await f(x); }
+  const here = visit(), mine = ++drawing;
+  const reload = () => again(here);
+  let body, dirty;
+  const watch = read => {
+    const initial = JSON.stringify(read());
+    dirty = () => JSON.stringify(read()) !== initial;
+  };
+  try { body = await f(x, reload, watch); }
   catch (e) {
     if (!session.user || e.code == null) throw e;
-    body = [head(PAGES[p]), loadProblem(PAGES[p], reload)];
+    body = p === 'processes' && x && e.code === 404
+      ? [head('Process not found'), h('p', { role: 'alert' }, e.message), link('/papillon/suite/admin/processes', 'View processes')]
+      : [head(PAGES[p]), loadProblem(PAGES[p], reload)];
   }
   here();
-  shell('admin', h('div', { class: 'side-layout' }, h('nav', { class: 'side-nav', 'aria-label': 'Admin console' }, Object.entries(PAGES).map(([k, l]) => { const a = link('/papillon/suite/admin/' + k, l); if (k === p) a.setAttribute('aria-current', 'page'); return a; })), h('div', {}, body)), PAGES[p]);
+  // Two changes in a row read the lists twice. The first answer can come last
+  if (mine !== drawing) return;
+  shell('admin', h('div', { class: 'side-layout admin-console' }, h('nav', { class: 'side-nav', 'aria-label': 'Admin console' }, Object.entries(PAGES).map(([k, l]) => { const a = link('/papillon/suite/admin/' + k, l); if (k === p) a.setAttribute('aria-current', 'page'); return a; })), h('div', {}, body)), PAGES[p]);
+  if (dirty) setGuard(dirty);
   if (p === 'logs') { const e = document.querySelector('.log'); if (e) e.scrollTop = e.scrollHeight; }
 }
 const head = (t, d, ...b) => h('div', { class: 'head' }, h('div', {}, h('h1', {}, t), d && h('p', {}, d)), h('div', { class: 'row' }, b));
-// After a change the lists stay filtered and on the same page
-const reload = async () => {
+// After a change the lists stay filtered and on the same page. Someone who has already gone to another page stays there
+const again = async here => {
+  try { here(); } catch { return; }
   const path = location.pathname, lists = () => [...document.querySelectorAll('.list-table')];
   const places = lists().map(l => l.place?.());
-  await open(where().slice(1));
+  try { await open(where().slice(1)); } catch (e) { if (e instanceof Left) return; throw e; }
   if (location.pathname === path) lists().forEach((l, i) => places[i] && l.restore?.(places[i]));
 };
 const kv = o => h('dl', { class: 'kv' }, o.flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)]));
-const secret = (t, note, s) => dialog(t, [h('p', {}, note), h('p', { class: 'out code' }, s)], [['Copy', async () => { await navigator.clipboard.writeText(s); toast('Copied'); return false; }], ['Done', () => {}, 'primary']]);
+const secret = (t, note, s) => dialog(t, [h('p', {}, note), h('p', { class: 'out code' }, s)], [['Copy', async () => {
+  // Browsers only offer the clipboard over HTTPS
+  try { await navigator.clipboard.writeText(s); toast('Copied'); }
+  catch { getSelection().selectAllChildren(document.querySelector('dialog[open]:last-of-type .code')); toast('The text is selected. Press Ctrl+C to copy it'); }
+  return false;
+}], ['Done', () => {}, 'primary']]);
+// Keep only one page of rows (including email bodies) in the browser.
+// Cursors belong to the submitted filters, even while the next search is being typed.
+async function historyList(list, hint, statuses, render) {
+  // Back restores this entry's filters and cursor stack, never the rows themselves.
+  const remember = list === 'processes' || list === 'audit', user = session.user.username;
+  // The search text stays in this tab's storage, which signing out clears. The history entry only has its key
+  const kept = history.state?.adminList || uid() + Date.now(), saved = (() => { try { return JSON.parse(sessionStorage.getItem('pp-list-' + kept)); } catch { return null; } })();
+  const previous = remember && saved?.list === list && saved.user === user ? saved : null;
+  const search = input(previous?.q || '', { type: 'search', placeholder: hint.replace(/^./, c => c.toUpperCase()), 'aria-label': 'Filter rows by ' + hint });
+  const initial = list === 'processes' ? new URLSearchParams(location.search).get('status') : '';
+  const status = statuses && select([['', 'All statuses'], ...statuses], initial, { 'aria-label': 'Status', onchange: act(reset) });
+  const results = h('div', {}), count = h('span', { role: 'status', tabindex: -1 });
+  const newer = btn('Show newer', () => load(filters, cursors.slice(0, -1)));
+  const older = btn('Show older', () => load(filters, [...cursors, next]));
+  let filters, cursors, next, timer, request = 0;
+  search.oninput = () => {
+    clearTimeout(timer);
+    ++request;
+    timer = setTimeout(act(() => search.isConnected && reset()), 300);
+  };
+  function reset() {
+    clearTimeout(timer);
+    return load({ q: search.value.trim(), status: status?.value || '' }, [], false);
+  }
+  async function load(query, pages, focus = true) {
+    const mine = ++request, params = new URLSearchParams({ page: 1, ...query });
+    if (pages.length) params.set('before', pages.at(-1));
+    let data;
+    try { data = await stay(api('GET', 'admin/' + list + '?' + params)); }
+    catch (e) {
+      if (mine !== request) return;
+      if (list === 'processes' && e.code === 422) {
+        newer.hidden = older.hidden = true;
+        fill(results);
+        count.textContent = e.message;
+        return;
+      }
+      if (filters) count.textContent = 'Could not update results. The previous page is still shown.';
+      throw e;
+    }
+    if (mine !== request) return;
+    filters = query; cursors = pages; next = data.next;
+    if (remember) {
+      const url = new URL(location.href);
+      if (list === 'processes') {
+        if (query.status) url.searchParams.set('status', query.status);
+        else url.searchParams.delete('status');
+      }
+      try { sessionStorage.setItem('pp-list-' + kept, JSON.stringify({ list, user, q: query.q, pages })); } catch { /* storage disabled */ }
+      restate({ ...history.state, adminList: kept }, url);
+    }
+    newer.hidden = !pages.length; older.hidden = !next;
+    count.textContent = `Page ${pages.length + 1} · ${data.rows.length} shown. ${next ? 'Older results available.' : 'No older results.'}`;
+    fill(results, render(data.rows, act(() => load(filters, cursors)), data));
+    const scroll = results.querySelector('.scroll');
+    if (scroll) { scroll.tabIndex = 0; scroll.setAttribute('role', 'region'); scroll.setAttribute('aria-label', PAGES[list] || 'Sign-ins'); }
+    if (focus) count.focus();
+  }
+  await load({ q: search.value, status: status?.value || '' }, previous?.pages || [], false);
+  return h('div', { class: 'list-table' },
+    h('form', { class: 'row', role: 'search', onsubmit: act(e => { e.preventDefault(); return reset(); }) },
+      search, status, h('button', { type: 'submit', class: 'btn' }, 'Search')),
+    h('div', { class: 'row' }, count, newer, older), results);
+}
+
 const V = {
-  async health() {
+  async health(_, reload) {
     const d = await api('GET', 'admin/health'), name = term('healthcheck');
     const download = () => {
       const url = URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' }));
@@ -42,12 +124,12 @@ const V = {
         table(['Finding', 'Count', 'Object or page', 'Advice'], rows(s).map(f => [f.check, String(f.count), link(f.href, f.object), f.advice]), 'No findings.')])];
   },
   async overview() {
-    const d = await api('GET', 'admin/overview'), warn = [d.paused && [`${d.paused} processes stopped on an error`, 'processes?status=paused'], d.failedJobs && [`${d.failedJobs} background jobs gave up`, 'jobs'], d.late && [`${d.late} background jobs are late. Is an engine node running?`, 'jobs'], !d.smtp && d.held && [`${d.held} emails are held because no mail server is set`, 'outbox'], d.nodes.some(n => !n.up && !(n.seenAt < '1971')) && ['A node is down', 'overview']].filter(Boolean);
+    const d = await api('GET', 'admin/overview'), warn = [d.paused && [`${d.paused} processes stopped on an error`, 'processes?status=paused'], d.failedJobs && [`${d.failedJobs} background jobs gave up`, 'jobs'], d.late && [`${d.late} background jobs are late. Is an engine node running?`, 'jobs'], d.urlWarning && [d.urlWarning, 'health'], d.mailFailures && [`Email delivery problems: ${d.mailFailures}`, 'outbox'], !d.smtp && d.held && [`${d.held} emails are held because no mail server is set`, 'outbox'], d.nodes.some(n => !n.up && !(n.seenAt < '1971')) && ['A node is down', 'overview']].filter(Boolean);
     return [head('Overview'), warn.length ? h('ul', { class: 'notice', style: { paddingLeft: '30px' } }, warn.map(([t, l]) => h('li', {}, link('/papillon/suite/admin/' + l.split('?')[0], t)))) : h('p', { class: 'up' }, 'No problems found.'),
       h('section', { class: 'block' }, h('h2', {}, 'Nodes'), table(['Name', 'Address', 'Roles', 'Version', 'Started', 'State'], d.nodes.map(n => [n.name, n.address, n.roles, n.version || '–', ago(n.startedAt), h('span', { class: n.up ? 'up' : 'down' }, n.up ? 'Up' : n.seenAt ? (n.seenAt < '1971' ? 'Stopped' : `Down since ${ago(n.seenAt)}`) : 'Never started')]))),
       h('section', { class: 'block' }, h('h2', {}, 'System'), kv([['Papillon', d.version], ['PostgreSQL', d.postgres], ['Database size', `${(d.dbBytes / 1048576).toFixed(1)} MB`], ['Active users', d.users], ['Design objects', d.objects], ['Running processes', d.active]]))];
   },
-  async profiles() {
+  async profiles(_, reload) {
     const data = await api('GET', 'admin/css-profiles'), list = data.profiles;
     const save = async (profiles, selected) => {
       await api('PUT', 'admin/css-profiles', { revision: data.revision, profiles, default: selected });
@@ -89,12 +171,13 @@ const V = {
         p.name + (p.name === data.default ? ' (default)' : ''), p.font || 'Inherit', p.size || 'Inherit',
         h('div', { class: 'row' }, btn('Edit', () => edit(p), 'small'), btn('Delete', () => remove(p), 'small'))]))];
   },
-  async branding() {
+  async branding(_, reload, watch) {
     const saved = await api('GET', 'branding'), name = input(saved.name, { maxlength: 100, placeholder: 'Papillon' });
     const file = h('input', { type: 'file', accept: 'image/png,image/jpeg' }), preview = h('img', { alt: 'Logo preview', height: 56 });
     const colours = { accentColor: 'Accent colour', headerBackgroundColor: 'Header colour', backgroundColor: 'Background colour' };
     const inputs = Object.fromEntries(Object.keys(colours).map(k => [k, input(saved[k], { placeholder: '#46708C', maxlength: 7 })]));
     let logo;
+    watch(() => [name.value, ...Object.values(inputs).map(x => x.value), logo ?? saved.logoHash ?? '', file.value]);
     const show = () => { preview.src = logo === undefined ? environmentLogo(saved) : logo || '/papillon/suite/static/logo.svg'; };
     show();
     const save = btn('Save branding', async () => {
@@ -124,23 +207,29 @@ const V = {
           name.value = ''; for (const e of Object.values(inputs)) e.value = ''; clear();
         })))];
   },
-  async users() {
+  async users(_, reload) {
     const l = await api('GET', 'admin/users');
-    const edit = u => { const zone = zonePicker(u?.zone), supervisor = select([['', 'None'], ...l.filter(x => x.username !== u?.username && (x.active || x.username === u?.supervisor)).map(x => x.username)], u?.supervisor || ''), department = input(u?.department), f = input(u?.firstName), s = input(u?.lastName), e = input(u?.email, { type: 'email' }), n = input(u?.username, { readonly: !!u }), r = select([['user', 'User: uses apps'], ['designer', `Designer: builds apps in ${term('designer')}`], ['admin', 'Administrator: everything']], u?.role || 'user'), ends = input(u?.expires, { type: 'date', disabled: u?.username === session.user.username }); dialog(u ? 'Change ' + u.username : 'New user', [field('Username', n), field('First name', f), field('Last name', s), field('Email', e), field('Department', department), field('Time zone', zone), field('Role', r), u && field('Supervisor', supervisor), field('Expires', ends, 'The account stops working at the start of this day, UTC. Leave empty for no end')], [['Save', async () => { const b = { username: n.value, firstName: f.value, lastName: s.value, email: e.value, department: department.value, zone: zone.value, role: r.value, supervisor: supervisor.value, ...(ends.disabled ? {} : { expires: ends.value }) }; if (u) await api('PUT', 'admin/users/' + enc(u.username), b); else { const x = await api('POST', 'admin/users', b); secret('User created', `Give ${n.value} this one-time password. It isn’t shown again.`, x.password); } reload(); }, 'primary']]); };
+    const edit = u => { const zone = zonePicker(u?.zone), supervisor = select([['', 'None'], ...l.filter(x => x.username !== u?.username && (x.active || x.username === u?.supervisor)).map(x => x.username)], u?.supervisor || ''), department = input(u?.department), f = input(u?.firstName), s = input(u?.lastName), e = input(u?.email, { type: 'email' }), n = input(u?.username, { readonly: !!u }), r = select([['user', 'User: uses apps'], ['designer', `Designer: builds apps in ${term('designer')}`], ['admin', 'Administrator: everything']], u?.role || 'user'), ends = input(u?.expires, { type: 'date', disabled: u?.username === session.user.username }); dialog(u ? 'Change ' + u.username : 'New user', [field('Username', n), field('First name', f), field('Last name', s), field('Email', e), field('Department', department), field('Time zone', zone), field('Role', r), u && field('Supervisor', supervisor), field('Expires', ends, 'The account stops working at the start of this day, UTC. Leave empty for no end')], [['Save', async () => { const b = { username: n.value, firstName: f.value, lastName: s.value, email: e.value, department: department.value, zone: zone.value, role: r.value, supervisor: supervisor.value, ...(ends.disabled ? {} : { expires: ends.value }) }; 
+      // Only what was changed here, with what it was before, so another administrator's edit isn't undone
+      if (u) {
+        const was = { firstName: u.firstName || '', lastName: u.lastName || '', email: u.email || '', department: u.department || '', zone: u.zone || '', role: u.role, supervisor: u.supervisor || '', expires: u.expires || '' };
+        const changed = Object.keys(was).filter(k => k in b && b[k].trim() !== was[k]);
+        if (changed.length) await api('PUT', 'admin/users/' + enc(u.username), { ...Object.fromEntries(changed.map(k => [k, b[k]])), was: Object.fromEntries(changed.map(k => [k, was[k]])) });
+      } else { const x = await api('POST', 'admin/users', b); secret('User created', `Give ${n.value} this one-time password. It isn’t shown again.`, x.password); } reload(); }, 'primary']]); };
     return [head('Users', null, btn('Default time zone', async () => {
-      const zone = zonePicker(await api('GET', 'admin/zone'), false);
+      const zone = zonePicker(await stay(api('GET', 'admin/zone')), false);
       dialog('Default time zone', field('Time zone', zone), [['Cancel', () => {}], ['Save', async () => {
-        await api('PUT', 'admin/zone', { zone: zone.value }); location.reload();
+        await stay(api('PUT', 'admin/zone', { zone: zone.value })); location.reload();
       }, 'primary']]);
-    }), btn('New user', () => edit(), 'primary')), table(['Username', 'Name', 'Email', 'Role', 'Last sign-in', ''], l.map(u => [u.username, `${u.firstName} ${u.lastName}`, u.email, u.active ? [u.role, u.expires && h('div', { class: 'muted small' }, 'Until ' + u.expires)] : h('span', { class: 'down' }, u.expires && u.expires <= new Date().toISOString().slice(0, 10) ? 'Expired' : 'Turned off'), ago(u.lastLogin), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, u.locked && btn('Unlock', async () => {
+    }), btn('New user', () => edit(), 'primary')), table(['Username', 'Name', 'Email', 'Role', 'Last sign-in', ''], l.map(u => [u.username, `${u.firstName} ${u.lastName}`, u.email, u.active ? [u.role, u.expires && h('div', { class: 'muted small' }, 'Until ' + u.expires)] : h('span', { class: 'down' }, u.expires && u.expires <= new Date().toISOString().slice(0, 10) ? 'Expired' : 'Turned off'), ago(u.lastLogin), h('div', { class: 'row' }, u.locked && btn('Unlock', async () => {
       if (!await confirmBox(`Unlock ${u.username}?`, 'This clears the account lock and any shared address locks from recent sign-ins. The password stays the same.', 'Unlock')) return;
       await api('POST', `admin/users/${enc(u.username)}/unlock`); toast('Account unlocked'); reload();
     }, 'small'), btn('Change', () => edit(u), 'small'), session.twoStep && btn('Reset two-step', async () => {
       if (!await confirmBox('Reset two-step sign-in for ' + u.username + '?', 'This signs them out and removes their authenticator and recovery codes.', 'Reset')) return;
       await api('POST', 'admin/users/' + enc(u.username) + '/reset-two-step'); toast('Two-step sign-in reset');
-    }, 'small'), btn('Reset password', async () => { if (!await confirmBox(`Reset ${u.username}’s password?`, 'They are signed out everywhere and get a new one-time password.', 'Reset')) return; const r = await api('POST', `admin/users/${enc(u.username)}/reset`); secret('Password reset', `Give ${u.username} this one-time password. It isn’t shown again.`, r.password); }, 'small'), btn(u.active ? 'Turn off' : 'Turn on', async () => { await api('PUT', 'admin/users/' + enc(u.username), { active: !u.active }); reload(); }, 'small'))]))];
+    }, 'small'), u.username === session.user.username ? btn('Change password', passwordBox, 'small') : btn('Reset password', async () => { if (!await confirmBox(`Reset ${u.username}’s password?`, 'They are signed out everywhere and get a new one-time password.', 'Reset')) return; const r = await api('POST', `admin/users/${enc(u.username)}/reset`); secret('Password reset', `Give ${u.username} this one-time password. It isn’t shown again.`, r.password); }, 'small'), btn(u.active ? 'Turn off' : 'Turn on', async () => { await api('PUT', 'admin/users/' + enc(u.username), { active: !u.active }); reload(); }, 'small'))]))];
   },
-  async groups() {
+  async groups(_, reload) {
     const l = await api('GET', 'admin/groups');
     const set = async (g, id, group, remove) => { await api('POST', `admin/groups/${enc(g)}/members`, { id, group, remove }); reload(); };
     const add = g => { const q = input('', { placeholder: 'Type a name' }), out = h('div', { class: 'pal' }), d = dialog('Add to ' + g.name, [field('Person or group', q), out]); q.oninput = act(async () => {
@@ -164,10 +253,16 @@ const V = {
           await api('PUT', 'admin/groups/' + enc(g.uuid) + '/rules', { rules }); reload();
         }, 'primary']], 'mid');
     };
-    return [head('Groups', 'Members are kept per environment: importing a package adds members but never removes any. A group added to another is its subgroup: its members count as members of both.'), table(['Group', 'Members', ''], l.map(g => [h('div', {}, h('strong', {}, g.name), h('div', { class: 'muted' }, g.description), (() => { const up = l.filter(p => p.members.some(m => m.group && m.id === g.uuid)); return up.length > 0 && h('div', { class: 'muted' }, 'Part of ', up.map(p => p.name).join(', ')); })()), h('div', { class: 'row' }, g.members.map(m => h('span', { class: 'chip' }, icon(m.group ? 'users' : 'user'), m.label, m.byRule && ' (rule)', m.direct && h('button', { type: 'button', 'aria-label': `Remove ${m.label}`, onclick: act(() => set(g.uuid, m.id, m.group, true)) }, icon('times'))))), h('div', { class: 'row' }, btn('Add', () => add(g), 'small'), btn('Rules (' + g.rules.length + ')', () => rules(g), 'small'))]))];
+    return [head('Groups', 'Members are kept per environment: importing a package adds members but never removes any. A group added to another is its subgroup: its members count as members of both.', btn('New group', () => {
+      const name = input(), about = input();
+      dialog('New group', [field('Name', name), field('Description', about), h('p', { class: 'muted' }, 'To package a group with an application, add it to that application in ' + term('designer') + '.')], [['Cancel', () => {}], ['Create', async () => {
+        await api('POST', 'studio/objects', { kind: 'group', name: name.value.trim(), description: about.value.trim() }); reload();
+      }, 'primary']]); name.focus();
+    }, 'primary')), table(['Group', 'Members', ''], l.map(g => [h('div', {}, h('strong', {}, g.name), h('div', { class: 'muted' }, g.description), (() => { const up = l.filter(p => p.members.some(m => m.group && m.id === g.uuid)); return up.length > 0 && h('div', { class: 'muted' }, 'Part of ', up.map(p => p.name).join(', ')); })()), h('div', { class: 'row' }, g.members.map(m => h('span', { class: 'chip' }, icon(m.group ? 'users' : 'user'), m.label, m.byRule && ' (rule)', m.direct && h('button', { type: 'button', 'aria-label': `Remove ${m.label}`, onclick: act(() => set(g.uuid, m.id, m.group, true)) }, icon('times'))))), h('div', { class: 'row' }, btn('Add', () => add(g), 'small'), btn('Rules (' + g.rules.length + ')', () => rules(g), 'small'))]))];
   },
-  async signin() {
-    const [d, groups, sc, logins] = await Promise.all([api('GET', 'admin/idps'), api('GET', 'admin/groups'), api('GET', 'admin/scim'), api('GET', 'admin/logins')]), p = d.policy, gname = id => groups.find(g => g.uuid === id)?.name || id;
+  async signin(_, reload) {
+    const [d, groups, sc, logins] = await Promise.all([api('GET', 'admin/idps'), api('GET', 'admin/groups'), api('GET', 'admin/scim'), historyList('logins', 'username or address', [['success', 'Success'], ['failed', 'Failed']], rows =>
+      table(['Username', 'Address', 'Result', 'When'], rows.map(x => [x.username, x.ip, x.ok ? 'Success' : 'Failed', new Date(x.at).toLocaleString(undefined, { timeZone: timeZone() })]), 'No sign-ins found.'))]), p = d.policy, gname = id => groups.find(g => g.uuid === id)?.name || id;
     const roles = await api('GET', 'admin/two-step');
     const checks = ['user', 'designer', 'admin'].map(role => input(role, { type: 'checkbox', checked: roles.includes(role) }));
     const newToken = () => { const n = input('', { placeholder: 'Entra ID' }); dialog('New provisioning token', [field('Name', n, 'What will use it'), h('p', { class: 'muted' }, 'The token is shown once. Anyone who has it can create accounts, turn them off and change group membership.')], [['Cancel', () => {}], ['Create', async () => { const r = await api('POST', 'admin/scim', { name: n.value }); dialog('Provisioning token', [h('p', {}, 'Give your identity provider this address and token. Copy the token now: it won’t be shown again.'), field('Tenant URL', h('p', { class: 'out code' }, sc.url)), field('Token', h('p', { class: 'out code', style: { wordBreak: 'break-all' } }, r.token))], [['Done', () => reload()]]); }, 'primary']]); };
@@ -227,8 +322,7 @@ const V = {
     return [head('Sign-in', 'How people prove who they are. Papillon keeps its own passwords, and can also use OpenID Connect, SAML and LDAP directories.', btn('Add OpenID Connect', () => edit(null, 'oidc'), 'primary'), btn('Add SAML', () => edit(null, 'saml')), btn('Add LDAP directory', () => edit(null, 'ldap'))),
       table(['Identity provider', 'Kind', 'Authentication group', 'Creates accounts', ''], d.providers.map((x, i) => [h('div', {}, h('strong', {}, x.name), !x.enabled && h('span', { class: 'muted' }, ' (off)')), kinds[x.kind], x.config.authGroup ? gname(x.config.authGroup) : h('span', { class: 'muted' }, 'None'), x.config.createUsers ? 'Yes' : 'No',
         x.config.configured ? h('div', { class: 'row' }, h('span', { class: 'muted', title: 'Change it with the sso.oidc settings' }, 'Set in configuration'), btn('Test', () => test(x))) : h('div', { class: 'row' }, btn('Edit', () => edit(x)), btn('Test', () => test(x)), i > 0 && btn('Move up', async () => { await api('POST', `admin/idps/${enc(x.id)}/up`); reload(); }), btn('Delete', async () => { if (await confirmBox(`Delete ${x.name}?`, 'People in its authentication group can’t sign in until another provider or a password is set up for them.', 'Delete')) { await api('DELETE', 'admin/idps/' + enc(x.id)); reload(); } }))]), 'No identity providers. Everyone uses a Papillon password.'),
-      h('section', { class: 'block' }, h('h2', {}, 'Recent sign-ins'),
-        table(['Username', 'Address', 'Result', 'When'], logins.map(x => [x.username, x.ip, x.ok ? 'Success' : 'Failed', new Date(x.at).toLocaleString(undefined, { timeZone: timeZone() })]), 'No sign-ins yet.')),
+      h('section', { class: 'block' }, h('h2', {}, 'Sign-ins'), logins),
       scim,
       session.twoStep && h('section', { class: 'block' }, h('h2', {}, 'Require two-step sign-in'), h('p', {}, 'Applies at the next Papillon password sign-in. Single sign-on is unchanged.'),
         h('div', { class: 'row' }, checks.map(x => h('label', {}, x, ' ' + x.value)), btn('Save roles', async () => {
@@ -236,7 +330,7 @@ const V = {
         }))),
       h('section', { class: 'block' }, h('h2', {}, 'Rules'), kv([['Password form', p.passwords ? 'Shown' : 'Hidden. /suite/?signin=native shows it'], ['Shortest password', `${p.minPassword} characters`], ['Locked after', `${p.maxFailures} failed attempts, for ${p.lockoutMinutes} minutes`], ['Signed out after', `${p.idle} idle minutes (administrators ${p.adminIdle}), and after ${p.hours} hours in any case`]]), h('p', { class: 'muted' }, 'Change these with the login.*, password.* and session.* settings. A directory or provider applies its own password rules to its people.'))];
   },
-  async calendar() {
+  async calendar(_, reload, watch) {
     const names = await api('GET', 'admin/calendars');
     const name = new URLSearchParams(location.search).get('name') || 'Default';
     const address = n => '/papillon/suite/admin/calendar?name=' + enc(n);
@@ -248,14 +342,14 @@ const V = {
         ['Cancel', () => {}], ['Create', async () => {
           const next = title.value.trim();
           if (!next) throw new Error('Enter a name');
-          await api('POST', 'admin/calendar?name=' + enc(next), cal);
+          await stay(api('POST', 'admin/calendar?name=' + enc(next), cal));
           go(address(next));
         }, 'primary']]);
     };
     const remove = async () => {
       if (!await confirmBox('Delete ' + name + '?', 'Expressions using this calendar will fail.')) return;
-      await api('DELETE', path);
-      go(address('Default'));
+      await stay(api('DELETE', path));
+      setGuard(null); go(address('Default'));
     };
     const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
     const checks = days.map((_, i) => h('input', { type: 'checkbox', checked: cal.days.includes(i + 1) }));
@@ -265,6 +359,7 @@ const V = {
       return field(label, x);
     };
     const holidays = h('textarea', { rows: 6, placeholder: '2026-12-25', value: cal.holidays.join('\n') });
+    watch(() => [zone.value, ...checks.map(c => c.checked), start.value, end.value, holidays.value]);
     const save = async () => {
       const selected = checks.flatMap((c, i) => c.checked ? [i + 1] : []);
       if (!selected.length) return toast('Choose at least one working day', true);
@@ -276,12 +371,18 @@ const V = {
         (start.value ? end : start).focus();
         return toast('Close after opening on the same day', true);
       }
-      await api('PUT', path, { zone: zone.value, days: selected, start: start.value + ':00', end: end.value + ':00', holidays: holidays.value.split(/\s+/).filter(Boolean) });
+      const dates = [];
+      for (const [i, line] of holidays.value.split('\n').entries()) {
+        if (!line.trim()) continue;
+        try { dates.push(fieldValue('Date', line)); }
+        catch (e) { holidays.focus(); return toast(`Holidays, line ${i + 1}: ${e.message}`, true); }
+      }
+      await api('PUT', path, { zone: zone.value, days: selected, start: start.value + ':00', end: end.value + ':00', holidays: dates });
       toast('Business calendar saved');
       await reload();
     };
     return [head('Business calendar', 'Use the calendar name as the last argument to functions such as caladdhours.', btn('New calendar', create)),
-      h('div', { class: 'row' }, field('Calendar', select(names, name, { onchange: e => go(address(e.target.value)) })), field('Time zone', zone),
+      h('div', { class: 'row' }, field('Calendar', select(names, name, { onchange: e => { const next = e.target.value; e.target.value = name; go(address(next)); } })), field('Time zone', zone),
         name.toLowerCase() !== 'default' && btn('Delete calendar', remove, 'small danger')),
       h('section', { class: 'block' }, h('h2', {}, 'Working days'),
         h('div', { class: 'row' }, days.map((day, i) => h('label', { class: 'one' }, checks[i], day))),
@@ -289,7 +390,7 @@ const V = {
         field('Holidays', holidays, 'Enter one date per line in YYYY-MM-DD format.'),
         h('div', { class: 'btn-row' }, btn('Cancel', reload), btn('Save calendar', save, 'primary')))];
   },
-  async plugins() {
+  async plugins(_, reload) {
     const d = await api('GET', 'admin/plugins'), kinds = { function: 'Function', step: term('smartService') };
     const add = (kind = 'function', name = '') => {
       const k = select([['function', 'Function: runs an expression rule'], ['step', kinds.step + ': runs a process model']], kind), n = input(name), t = h('span');
@@ -324,25 +425,39 @@ const V = {
         d.needed.length ? table(['Plug-in', 'Kind', 'Used by', ''], d.needed.map(x => [h('code', {}, x.name), kinds[x.kind], x.usedBy.slice(0, 3).join(', ') + (x.usedBy.length > 3 ? ` and ${x.usedBy.length - 3} more` : ''), btn('Add stand-in', () => add(x.kind, x.name))]))
           : h('p', { class: 'muted' }, 'Nothing. Every plug-in that applications here use has a stand-in, or none is used.'))];
   },
-  async keys() {
+  async keys(_, reload) {
     const l = await api('GET', 'admin/keys');
     return [head('API keys', 'For deployment pipelines and Web API callers. A key can do whatever its user can. Deployments need an administrator.', btn('New key', () => { const n = input(), u = input(), days = input('', { type: 'number', min: 1, max: 36500 }); dialog('New API key', [field('Name', n, 'What will use it'), field('Acts as user', u), field('Expires after (days)', days, 'Leave empty for no expiry')], [['Create', async () => { if (!days.reportValidity()) return false; const r = await api('POST', 'admin/keys', { name: n.value, username: u.value, days: days.value ? days.valueAsNumber : null }); secret('API key', 'Copy it now. It isn’t shown again.', r.key); reload(); }, 'primary']]); }, 'primary')), table(['Name', 'User', 'Created', 'Last used', 'Expires', ''], l.map(k => [k.name, k.username, ago(k.createdAt), ago(k.lastUsed), k.expires ? new Date(k.expires).toLocaleString(undefined, { timeZone: timeZone() }) : 'Never', btn('Revoke', async () => { if (await confirmBox(`Revoke ${k.name}?`, 'Anything using this key stops working at once.', 'Revoke')) { await api('DELETE', 'admin/keys/' + k.id); reload(); } }, 'small danger')]), 'No keys yet.')];
   },
-  async processes(id) {
-    if (id) { const d = await api('GET', 'admin/processes/' + id); return [head(d.name, `Process ${id}, ${d.status}`, repairButton({ ...d, id }, reload)), h('h2', {}, 'Steps so far'), table(['Step', 'Result'], (d.state.log || []).map(x => [String(x[2]).split(':')[0], x[1] === 'error' ? problemDetails(String(x[2]), 'Step failed') : x[1]])), h('section', { class: 'block' }, h('h2', {}, 'Variables'), h('pre', { class: 'out' }, JSON.stringify(d.variables, null, 2)))]; }
-    const q = new URLSearchParams(location.search).get('status') || '', l = await api('GET', 'admin/processes?status=' + enc(q));
-    const s = select([['', 'All'], ['active', 'Active'], ['paused', 'Stopped on an error'], ['completed', 'Completed'], ['cancelled', 'Cancelled']], q, { 'aria-label': 'Status', onchange: () => { history.replaceState({}, '', '/papillon/suite/admin/processes?status=' + s.value); reload(); } });
-    const go = (p, a) => async () => { if (a === 'cancel' && !await confirmBox(`Cancel ${p.name}?`, 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/${a}`); reload(); };
-    return [head('Processes', null, s), table(['Process', 'Status', 'Started', ''], l.map(p => [h('div', {}, link('/papillon/suite/admin/processes/' + p.id, p.name), h('div', { class: 'muted' }, p.model ? p.model + ' · v' + p.version : 'Deleted model')), h('div', {}, h('span', { class: { paused: 'down', completed: 'up' }[p.status] || '' }, p.status === 'paused' ? 'Stopped' : p.status), (p.tokens || []).filter(t => t.state === 'error').map(t => problemDetails(t.message))), `${ago(p.startedAt)} by ${p.initiator}`, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, repairButton(p, reload), upgradeButton(p, reload), p.status === 'paused' && btn('Try again', go(p, 'retry'), 'small'), ['active', 'paused'].includes(p.status) && btn('Cancel', go(p, 'cancel'), 'small danger'))]), 'No processes.')];
+  async processes(id, reload) {
+    if (id) { const d = await api('GET', 'admin/processes/' + id); return [head(d.name, `Process ${id}, ${processStatus(d)}`, pauseButton({ ...d, id }, reload), repairButton({ ...d, id }, reload)), d.status === 'active' && d.state.quick?.length && await quickTasks(id), h('h2', {}, 'Steps so far'), processSteps(d), h('section', { class: 'block' }, h('h2', {}, 'Variables'), processVariables(d))]; }
+    return [head('Processes'), await historyList('processes', 'process, ID, model or initiator',
+      [['active', 'Active'], ['held', 'Paused'], ['paused', 'Stopped on an error'], ['completed', 'Completed'], ['cancelled', 'Cancelled']], (l, reload) => {
+      const go = (p, a) => async () => { if (a === 'cancel' && !await confirmBox(`Cancel ${p.name}?`, 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/${a}`); reload(); };
+      return table(['Process', 'Status', 'Started', ''], l.map(p => [h('div', {}, link('/papillon/suite/admin/processes/' + p.id, p.name), h('div', { class: 'muted' }, p.model ? p.model + ' · v' + p.version : 'Deleted model')), h('div', {}, h('span', { class: { paused: 'down', completed: 'up' }[p.status] || '' }, processStatus(p)), (p.tokens || []).filter(t => t.state === 'error').map(t => problemDetails(t.message))), `${ago(p.startedAt)} by ${p.initiator}`, h('div', { class: 'row' }, pauseButton(p, reload), repairButton(p, reload), upgradeButton(p, reload), !p.held && p.status === 'paused' && btn('Try again', go(p, 'retry'), 'small'), ['active', 'paused'].includes(p.status) && btn('Cancel', go(p, 'cancel'), 'small danger'))]), 'No processes found.');
+    })];
   },
-  async jobs() { const l = await api('GET', 'admin/jobs'); return [head('Background jobs', 'Timers and emails waiting for an engine node. A failing job is tried five times, then kept here. Email is tried for three days while the mail server is away.', l.some(j => !j.runAt) && btn('Run all that gave up', async () => { await api('POST', 'admin/jobs/retry'); reload(); })), table(['Job', 'Runs', 'Tries', 'Last error', ''], l.map(j => [j.kind, j.runAt ? new Date(j.runAt).toLocaleString(undefined, { timeZone: timeZone() }) : h('span', { class: 'down' }, 'Gave up'), String(j.attempts), problemDetails(j.error) || '–', j.error && btn('Run now', async () => { await api('POST', `admin/jobs/${j.id}/retry`); reload(); }, 'small')]), 'Nothing is waiting.')]; },
-  async deployments() { const l = await api('GET', 'admin/deployments'); return [head('Deployments'), table(['Name', 'Type', 'Result', 'When', ''], l.map(d => [d.name, d.kind, h('span', { class: d.status === 'COMPLETED' ? 'up' : d.status === 'IN_PROGRESS' ? '' : 'down' }, d.status.replace(/_/g, ' ').toLowerCase()), `${ago(d.at)} by ${d.by}`, h('div', { class: 'row' }, d.status === 'PENDING_REVIEW' && d.by !== session.user.username && [
+  async jobs() {
+    return [head('Background jobs', 'Timers and emails waiting for an engine node. A failing job is tried five times, then kept here. Email is tried for three days while the mail server is away.'),
+      await historyList('jobs', 'job, ID or error', [['waiting', 'Waiting'], ['failed', 'Gave up']], (l, reload) => [
+        l.some(j => !j.runAt) && btn('Run all that gave up', async () => { await api('POST', 'admin/jobs/retry'); reload(); }),
+        table(['Job', 'Runs', 'Tries', 'Last error', ''], l.map(j => [j.kind, j.runAt ? new Date(j.runAt).toLocaleString(undefined, { timeZone: timeZone() }) : h('span', { class: 'down' }, 'Gave up'), String(j.attempts), problemDetails(j.error) || '–', j.error && btn('Run now', async () => { await api('POST', `admin/jobs/${j.id}/retry`); reload(); }, 'small')]), 'No jobs found.')])];
+  },
+  async deployments() {
+    return [head('Deployments'), await historyList('deployments', 'name, type, ID or user',
+      ['PENDING_REVIEW', 'IN_PROGRESS', 'COMPLETED', 'COMPLETED_WITH_IMPORT_ERRORS', 'REJECTED', 'FAILED'].map(k => [k, k.replace(/_/g, ' ').toLowerCase()]), (l, reload) => {
+      return table(['Name', 'Type', 'Result', 'When', ''], l.map(d => [d.name, d.kind, h('span', { class: d.status === 'COMPLETED' ? 'up' : d.status === 'IN_PROGRESS' ? '' : 'down' }, d.status.replace(/_/g, ' ').toLowerCase()), `${ago(d.at)} by ${d.by}`, h('div', { class: 'row' }, d.status === 'PENDING_REVIEW' && d.by !== session.user.username && [
       btn('Approve', () => review(d, 'approve'), 'small primary'), btn('Reject', () => review(d, 'reject'), 'small')],
-      btn('Log', async () => { const x = await api('GET', 'studio/deployment/' + d.id); dialog(d.name, h('pre', { class: 'log' }, x.log || 'Empty'), [], 'big'); }, 'small'))]), 'No deployments yet.')];
-    // Another administrator approves or rejects a package that came in through the deployment API
-    function review(d, verdict) { const note = h('textarea', { rows: 3 }); dialog((verdict === 'approve' ? 'Approve ' : 'Reject ') + d.name, [h('p', {}, verdict === 'approve' ? 'The package is imported now, as ' + d.by + ' sent it. Compare it first if you haven’t.' : 'The package isn’t imported. The sender sees it as rejected.'), field('Note for the audit log', note)], [['Cancel', () => {}], [verdict === 'approve' ? 'Approve and deploy' : 'Reject', async () => { await api('POST', `admin/deployments/${enc(d.id)}/${verdict}`, { note: note.value }); toast(verdict === 'approve' ? 'Deploying' : 'Rejected'); go(location.pathname, true); }, 'primary']]); }
+      btn('Log', async () => { const x = await stay(api('GET', 'studio/deployment/' + d.id)); dialog(d.name, h('pre', { class: 'log' }, x.log || 'Empty'), [], 'big'); }, 'small'))]), 'No deployments found.');
+      // Another administrator approves or rejects a package that came in through the deployment API
+      async function review(d, verdict) {
+        const note = h('textarea', { rows: 3 });
+        const deployment = verdict === 'approve' && await stay(api('GET', 'studio/deployment/' + enc(d.id)));
+        dialog((verdict === 'approve' ? 'Approve ' : 'Reject ') + d.name, [h('p', {}, verdict === 'approve' ? 'The package is imported now, as ' + d.by + ' sent it. Compare it first if you haven’t.' : 'The package isn’t imported. The sender sees it as rejected.'), deployment?.summary?.settingChangesError && h('p', { class: 'notice' }, 'The admin console settings in this package can’t be shown: ', deployment.summary.settingChangesError), settingReview(deployment?.summary?.settingChanges), field('Note for the audit log', note)], [['Cancel', () => {}], [verdict === 'approve' ? 'Approve and deploy' : 'Reject', async () => { await api('POST', `admin/deployments/${enc(d.id)}/${verdict}`, { note: note.value, settings: deployment?.summary?.settingsSeen }); toast(verdict === 'approve' ? 'Deploying' : 'Rejected'); reload(); }, 'primary']], 'big');
+      }
+    })];
   },
-  async mailboxes() {
+  async mailboxes(_, reload) {
     const { mailboxes, models, unavailable } = await api('GET', 'admin/mailboxes');
     if (unavailable) return [head('Incoming mail', 'Install Papillon on a server to poll IMAP mailboxes.')];
     const edit = m => {
@@ -378,12 +493,19 @@ const V = {
       }, 'small'))
     ]), 'No mailboxes.')];
   },
-  async outbox() { const l = await api('GET', 'admin/outbox');
-    // Held mail can be old. Nothing leaves until someone here says so
-    const send = async id => { const { queued } = await api('POST', 'admin/outbox/send', id ? { id } : {}); toast(`${queued} on the way`); reload(); };
-    return [head('Email', 'Everything apps sent. Without a mail server (smtp.host), messages are held here. Once there is one, send the held ones from here.',
-      l.some(m => m.status === 'held') && btn('Send all held', () => dialog('Send all held email?', h('p', {}, 'Every held message goes out now, including old ones not listed here.'), [['Cancel', () => {}], ['Send', () => send()]]))), table(['To', 'Subject', 'Status', 'When', ''], l.map(m => [m.to, m.subject, [m.status, problemDetails(m.error, 'Delivery details')], ago(m.at), h('div', { class: 'row' }, btn('Read', () => dialog(m.subject || 'Message', h('p', { class: 'pre' }, m.body)), 'small'), m.status === 'held' && btn('Send', () => send(m.id), 'small'))]), 'No messages.')]; },
-  async files() {
+  async outbox() {
+    return [head('Email', 'Everything apps sent. Without a mail server (smtp.host), messages are held here. Once there is one, send the held ones from here.'),
+      await historyList('outbox', 'recipient, subject, message or error', [['held', 'Held'], ['queued', 'Queued'], ['sent', 'Sent'], ['failed', 'Failed']], (l, reload, { setup }) => {
+        // Held mail can be old. Nothing leaves until someone here says so
+        const send = async id => { const { queued } = await api('POST', 'admin/outbox/send', id ? { id } : {}); toast(`${queued} on the way`); reload(); };
+        return [setup && h('p', { class: 'notice' }, setup), !setup && l.some(m => m.status === 'held') && btn('Send all held', () => dialog('Send all held email?', h('p', {}, 'Every held message goes out now, including old ones not listed here.'), [['Cancel', () => {}], ['Send', () => send()]])),
+          table(['To', 'Subject', 'Status', 'When', ''], l.map(m => [m.to, m.subject, [m.status,
+            m.jobError && h('div', { class: 'down' }, m.jobError),
+            m.jobError && h('div', {}, m.retryAt ? 'Next attempt: ' + new Date(m.retryAt).toLocaleString(undefined, { timeZone: timeZone(), timeZoneName: 'short' }) : 'Retries stopped. See Background jobs.'),
+            problemDetails(m.error, 'Delivery details')], ago(m.at), h('div', { class: 'row' }, btn('Read', () => dialog(m.subject || 'Message', h('p', { class: 'pre' }, m.body)), 'small'), !setup && m.status === 'held' && btn('Send', () => send(m.id), 'small'))]), 'No messages found.')];
+      })];
+  },
+  async files(_, reload) {
     const box = h('div', {}), scan = btn('Look for unused files', () => look(), 'primary');
     const look = async () => {
       if (box.contains(document.activeElement)) scan.focus();
@@ -404,13 +526,17 @@ const V = {
         all.indeterminate = count > 0 && !all.checked;
       };
       fill(box, d.files.length ? h('div', { class: 'row' }, h('p', { class: 'grow', role: 'status' }, `${d.count.toLocaleString()} ${d.count === 1 ? 'file' : 'files'}, ${bytes(d.size)} in total.` + (d.count > d.files.length ? ` The oldest ${d.files.length} are shown.` : '')), h('label', { class: 'check' }, all, ' Choose all'), btn('Delete chosen', remove, 'danger')) : null,
-        table(['', 'File', 'Size', 'Uploaded'], d.files.map((f, i) => [checks[i], h('a', { href: '/papillon/suite/api/documents/' + enc(f.id), download: '' }, f.name), bytes(f.size), `${ago(f.at)} by ${f.by}`]), 'No unused files.'));
+        table([h('span', { class: 'sr' }, 'Select'), 'File', 'Size', 'Uploaded'], d.files.map((f, i) => [checks[i], h('a', { href: '/papillon/suite/api/documents/' + enc(f.id), download: '' }, f.name), bytes(f.size), `${ago(f.at)} by ${f.by}`]), 'No unused files.'));
     };
     return [head('Unused files', 'Files older than a week that are in no folder and that nothing in this database mentions, such as uploads on forms nobody submitted. Outside databases aren’t searched.', scan), box];
   },
-  async audit() { const l = await api('GET', 'admin/audit'); return [head('Design changes', 'The latest 200 changes to objects, accounts and settings. Logs has the whole audit log, with sign-ins.'), table(['When', 'User', 'Action', 'Object', 'Detail'], l.map(a => [new Date(a.at).toLocaleString(undefined, { timeZone: timeZone() }), a.user, a.action, a.name ? link('/papillon/suite/design/object/' + enc(a.target), a.name) : a.target, a.detail]))]; },
-  async logs(f = 'server.log') { const l = await api('GET', 'admin/logs/' + f); return [head('Logs', 'The last 500 lines from the node that answered. Each node keeps its own files.', select([['server.log', 'Server'], ['audit.csv', 'Audit'], ['deployments.csv', 'Deployments']], f, { 'aria-label': 'Log', onchange: e => { history.replaceState({}, '', '/papillon/suite/admin/logs/' + e.target.value); reload(); } }), btn('Refresh', reload)), h('pre', { class: 'log', tabindex: 0 }, l.join('\n') || 'No entries in this log.')]; },
-  async settings() {
+  async audit() {
+    return [head('Design changes', 'Changes to objects, accounts and settings. See Sign-in for sign-ins.'),
+      await historyList('audit', 'user, action, object or detail', null, l =>
+        table(['When', 'User', 'Action', 'Object', 'Detail'], l.map(a => [new Date(a.at).toLocaleString(undefined, { timeZone: timeZone() }), a.user, a.action, a.name ? link('/papillon/suite/design/object/' + enc(a.target), a.name) : a.target, a.detail]), 'No changes found.'))];
+  },
+  async logs(f = 'server.log', reload) { const l = await api('GET', 'admin/logs/' + f); return [head('Logs', 'The last 500 lines from the node that answered. Each node keeps its own files.', select([['server.log', 'Server'], ['audit.csv', 'Audit'], ['deployments.csv', 'Deployments']], f, { 'aria-label': 'Log', onchange: e => { history.replaceState({}, '', '/papillon/suite/admin/logs/' + e.target.value); reload(); } }), btn('Refresh', reload)), h('pre', { class: 'log', tabindex: 0 }, l.join('\n') || 'No entries in this log.')]; },
+  async settings(_, reload) {
     const rows = await api('GET', 'admin/settings');
     setTerminology(rows.find(s => s.name === 'ui.terminology')?.value);
     const warnings = s => (s.overrides || []).map(x => h('div', { class: 'notice' },

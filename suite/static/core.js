@@ -24,7 +24,7 @@ export function fill(el, ...kids) { el.replaceChildren(...kids.flat(9).filter(k 
 export const session = { user: null, csrf: null, version: '' };
 // When this session ends, as far as this page knows: without use (`due`), and in any case (`limit`)
 const timers = {};
-let warning, told = false, ended = false, due = Infinity, limit = Infinity;
+let warning, told = false, ended = false, due = Infinity, limit = Infinity, since = 0;
 function later(name, at, f) {
   clearTimeout(timers[name]);
   if (!Number.isFinite(at)) return;
@@ -37,7 +37,7 @@ function keepTime(idle, ends) {
   warning?.close(); warning = null;
   if (!idle) { due = limit = Infinity; told = false; later('warn', due); later('end', due); return; }
   if (ends != null) limit = Date.now() + ends * 1000;
-  due = Math.min(Date.now() + idle * 1000, limit);
+  since = Date.now(); due = Math.min(since + idle * 1000, limit);
   // For short idle limits, warn halfway through the session.
   const lead = (session.idleMinutes > 5 ? 5 : session.idleMinutes / 2) * 60000;
   if (due < limit) later('warn', due - lead, () => {
@@ -63,32 +63,51 @@ async function stillIn(tries = 0) {
   if (me || r?.status === 401 || tries >= 4) endSession();
   else later('end', Date.now() + 15000, () => stillIn(tries + 1));
 }
-// Timers stand still while a computer sleeps
-for (const [on, name] of [[document, 'visibilitychange'], [window, 'pageshow']]) on.addEventListener(name, () => { if (!document.hidden && session.user && Date.now() > due) stillIn(); });
-/** Clears what the person was doing, sent or not, and shows the sign-in page. */
-function endSession() {
-  keepTime(); session.user = null; session.csrf = null; guard = null; ended = true;
+// Timers stand still while a computer sleeps, and Back can bring a whole page back as it was
+for (const [on, name] of [[document, 'visibilitychange'], [window, 'pageshow']]) on.addEventListener(name, e => { if (!document.hidden && session.user && (e.persisted || Date.now() > due)) stillIn(); });
+// Signing out in one tab ends the session of the others. Each asks the server before it clears itself
+const tabs = window.BroadcastChannel && new BroadcastChannel('papillon-session');
+if (tabs) tabs.onmessage = () => stillIn();
+let sessions = 0;
+/** Takes everything the person saw or did off the page, sent or not. */
+function clearPage() {
+  sessions++; places++; keepTime(); session.user = null; session.csrf = null; session.signIn = null; guard = null;
+  // Screens stop, and close the tabs they opened
+  dispatchEvent(new Event('papillon-cleared'));
   // Dialogs, menus and messages sit outside the page and may show its data
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
   document.querySelector('.ctx')?._close(); $('#toasts')?.replaceChildren(); $('#app').replaceChildren();
   // Drafts and copied parts kept for this tab
   try { sessionStorage.clear(); } catch { /* storage disabled */ }
-  route();
+  tabs?.postMessage('ended');
 }
-let used = Date.now();
-for (const k of ['pointerdown', 'keydown', 'input']) addEventListener(k, () => { used = Date.now(); }, true);
+/** The session is over: clears the page and shows the sign-in page. */
+function endSession() { clearPage(); ended = true; route(); }
+let used = Date.now(), asked = 0;
+/** The person is doing something here, or in a tab this page runs. */
+export function inUse(e) {
+  // Not an event a redraw sends itself
+  if (!e.isTrusted) return;
+  used = Date.now();
+  // Typing in a long field sends nothing, but the person is at work: tell the server, at most once a minute
+  if (!session.user || used - Math.max(since, asked) < Math.min(session.idleMinutes * 15000, 60000)) return;
+  asked = used; api('GET', 'me').catch(() => {});
+}
+for (const k of ['pointerdown', 'keydown', 'input']) addEventListener(k, inUse, true);
 /** When the person last did something here. */
 export const lastUse = () => used;
 export class ApiError extends Error { constructor(m, code, at) { super(m); this.code = code; this.at = at; } }
 /** `idle` marks a request the page makes by itself. It doesn't keep the session alive. */
-export async function api(method, path, body, idle) {
+export async function api(method, path, body, idle, signal) {
   if (path === 'screen' && body) body = { ...body, pageWidth: document.documentElement.clientWidth };
-  const form = body instanceof FormData;
-  let r;
+  const form = body instanceof FormData, mine = sessions;
+  let r, t;
   try {
-    r = await fetch('/papillon/suite/api/' + path, { method, headers: { ...(body && !form && { 'content-type': 'application/json' }), ...(session.csrf && { 'x-csrf': session.csrf }), ...(idle && { 'x-idle': '1' }) }, body: form ? body : body && JSON.stringify(body) });
+    r = await fetch('/papillon/suite/api/' + path, { method, signal, headers: { ...(body && !form && { 'content-type': 'application/json' }), ...(session.csrf && { 'x-csrf': session.csrf }), ...(idle && { 'x-idle': '1' }) }, body: form ? body : body && JSON.stringify(body) });
+    t = await r.text();
   } catch { throw new ApiError('Papillon isn’t answering. Check your connection and try again.', 0); }
-  const t = await r.text();
+  // The answer belongs to someone who has signed out since
+  if (mine !== sessions) throw new Left('Your session ended');
   let j; try { j = JSON.parse(t); } catch { j = t; }
   if (r.status === 401 && path !== 'login' && session.user) {
     endSession();
@@ -107,6 +126,12 @@ export function toast(m, bad) {
     : $('#toasts') || document.body.appendChild(h('div', { id: 'toasts' }));
   const e = h('div', { class: 'toast' + (bad ? ' bad' : ''), role: bad ? 'alert' : 'status' }, m);
   t.append(e); setTimeout(() => e.remove(), bad ? 9000 : 3500);
+}
+/** A process can stop at its very first step. Whoever started it should hear that instead of “Started”. */
+export function stoppedNote(r) {
+  if (!r?.stopped) return false;
+  toast(`Started, but it stopped at “${r.stopped}”. ` + (r.reason || 'Ask the people who manage this app to look at it.'), true);
+  return true;
 }
 /** Runs an action from a button, showing any problem. */
 const running = new WeakMap();
@@ -133,23 +158,65 @@ export function dialog(title, body, buttons = [], cls = '') {
   }
   const close = () => { d.close(); d.remove(); };
   d.append(h('header', {}, h('h2', {}, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: close, type: 'button' }, icon('times'))), h('div', { class: 'dialog-body' }, body),
-    ...(buttons.length ? [h('footer', {}, buttons.map(([label, fn, kind]) => h('button', { type: 'button', class: 'btn ' + (kind || ''), onclick: act(async () => { if (await fn() !== false) close(); }) }, label)))] : []));
+    ...(buttons.length ? [h('footer', {}, buttons.map(([label, fn, kind]) => h('button', { type: 'button', class: 'btn ' + (kind || ''), onclick: act(async () => {
+      // An earlier mistake may be fixed by now
+      d.querySelector('.dialog-messages')?.replaceChildren();
+      if (await fn() !== false) close();
+    }) }, label)))] : []));
+  // Only text the person edited counts. Ignore searches and fields removed by a redraw.
+  const original = new WeakMap(), edited = new WeakSet();
+  const typing = 'textarea, input:is([type=text], [type=email], [type=password], [type=url], [type=tel], [type=number], :not([type]))';
+  d.querySelectorAll(typing).forEach(x => original.set(x, x.value));
+  d.addEventListener('beforeinput', ({ target }) => {
+    if (target.matches(typing) && !original.has(target)) original.set(target, target.value);
+  });
+  d.addEventListener('input', ({ target }) => { if (target.matches(typing)) edited.add(target); });
+  d.hasDraft = () => [...d.querySelectorAll(typing)].some(x => edited.has(x) && x.value !== (original.get(x) ?? ''));
+  // Closing a file picker sends a cancel event of its own
+  d.addEventListener('cancel', e => { if (e.target === d && d.hasDraft() && !confirm('Discard your changes?')) e.preventDefault(); });
   d.addEventListener('close', () => d.remove());
   document.body.append(d); d.showModal();
   return { close, el: d };
 }
+export async function quickTasks(process) {
+  const tasks = await stay(api('GET', 'quick-tasks' + (process ? '?process=' + process : '')));
+  if (!tasks.length) return null;
+  return h('section', { class: 'block' }, process && h('h3', {}, 'Quick tasks'), tasks.map(t =>
+    btn(process ? t.name : `${t.name} · ${t.processName}`, async ev => {
+      const box = ev.currentTarget.closest('dialog');
+      const r = await stay(api('POST', `processes/${t.process}/quick/${t.node}`, {}));
+      box?.close();
+      go('/papillon/suite/tasks/' + r.task);
+    }, 'small')));
+}
+export function pauseButton(p, reload) {
+  if (!['active', 'paused'].includes(p.status)) return null;
+  if (p.parentPaused) return h('span', { class: 'muted' }, 'Resume the parent first' + (p.parent ? ' (process ' + p.parent + ')' : ''));
+  return btn(p.held ? 'Resume' : 'Pause', async e => {
+    const box = e.currentTarget.closest('dialog');
+    await stay(api('POST', 'processes/' + p.id + (p.held ? '/resume' : '/pause'), {}));
+    box?.close();
+    await reload();
+  }, 'small');
+}
+
+export function processStatus(p) {
+  if (p.held) return p.status === 'paused' ? 'Paused · Stopped on an error' : 'Paused';
+  return p.status === 'paused' ? 'Stopped on an error' : p.status.replace(/^./, c => c.toUpperCase());
+}
+
 export function upgradeButton(p, reload) {
-  if (!['active', 'paused'].includes(p.status) || !(p.latest > p.version)) return null;
+  if (p.held || !['active', 'paused'].includes(p.status) || !(p.latest > p.version)) return null;
   return btn('Upgrade', async () => {
     if (!await confirmBox('Upgrade process ' + p.id + '?', 'Move from version ' + p.version + ' to ' + p.latest + '. Existing tasks stay assigned. Anyone with a task open will need to reopen it.', 'Upgrade process')) return;
-    await api('POST', 'admin/processes/' + p.id + '/upgrade?version=' + p.latest);
+    await stay(api('POST', 'admin/processes/' + p.id + '/upgrade?version=' + p.latest));
     reload();
   }, 'small');
 }
 
-export const confirmBox = (title, text, label = 'Continue') => new Promise(ok => {
+export const confirmBox = (title, text, label = 'Continue', dismiss = 'Cancel') => new Promise(ok => {
   const message = h('p', { id: uid() }, text);
-  const d = dialog(title, message, [['Cancel', () => ok(false)], [label, () => ok(true), 'danger']]);
+  const d = dialog(title, message, [[dismiss, () => ok(false)], [label, () => ok(true), 'danger']]);
   d.el.setAttribute('aria-describedby', message.id);
   d.el.addEventListener('close', () => ok(false));
 });
@@ -208,17 +275,49 @@ export function zonePicker(value = '', inherit = true) {
 }
 export const bytes = n => n == null ? '–' : n < 1048576 ? `${Math.ceil(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 export const ago = t => { if (!t) return 'never'; const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : new Date(t).toLocaleDateString(undefined, { timeZone: timeZone(), day: 'numeric', month: 'short', year: 'numeric' }); };
+export function columnHead(label) {
+  return h('th', { scope: 'col' }, label || h('span', { class: 'sr' }, 'Actions'));
+}
 export function table(heads, rows, empty = 'Nothing here yet.') {
   if (!rows.length) return h('p', { class: 'empty' }, empty);
-  return h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, heads.map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))));
+  return h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, heads.map(columnHead))), h('tbody', {}, rows.map(r => h('tr', {}, r.map((c, i) => h('td', { 'data-heading': typeof heads[i] === 'string' && heads[i] || null }, c)))))));
+}
+
+const SETTING = { branding: 'Branding', calendar: 'Business calendar', 'css-profiles': 'CSS profiles', name: 'Name', accentColor: 'Accent colour', backgroundColor: 'Background', headerBackgroundColor: 'Header background', logoHash: 'Logo', days: 'Working days', start: 'Start', end: 'End', holidays: 'Holidays', zone: 'Time zone', default: 'Default' };
+const WEEK = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+/** The admin console settings a package brings, next to the ones here. Shows only what differs. */
+export function settingReview(changes) {
+  if (!changes?.length) return null;
+  const text = (x, key) => x == null || x === '' || x.length === 0 ? '(empty)' : key === 'days' ? x.map(d => WEEK[d]).join(', ')
+    : key === 'logoHash' ? 'Image ' + x.slice(0, 8) : Array.isArray(x) ? x.map(v => text(v)).join(', ') : typeof x === 'object' ? JSON.stringify(x, null, 2) : String(x);
+  // Profiles compare by name, everything else field by field
+  const fields = x => x == null || typeof x !== 'object' ? { '': x } : Array.isArray(x.profiles)
+    ? { default: x.default, ...Object.fromEntries(x.profiles.map(p => ['Profile ' + p.name, p])) } : x;
+  // A saved default, or profiles in another order, has nothing to pick out: show it whole
+  const differs = (a, b) => { const [x, y] = [fields(a), fields(b)]; return Object.keys({ ...x, ...y }).some(k => JSON.stringify(x[k]) !== JSON.stringify(y[k])); };
+  const side = (x, other) => {
+    const mine = fields(x), theirs = fields(other);
+    if (x == null) return '–';
+    return h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxWidth: '32em' } }, Object.keys({ ...mine, ...theirs })
+      .filter(k => other == null || !differs(x, other) || JSON.stringify(mine[k]) !== JSON.stringify(theirs[k]))
+      .map(k => h('div', {}, (k && (SETTING[k] || k) + ': ') + (k.startsWith('Profile ') && !mine[k] ? 'none' : text(mine[k], k)))));
+  };
+  const title = x => SETTING[x.name] || (x.name.startsWith('calendar.') ? 'Business calendar ' + (x.new?.name || x.name.slice(9)) : x.name);
+  const same = changes.filter(x => x.status === 'UNCHANGED'), rest = changes.filter(x => x.status !== 'UNCHANGED');
+  return h('div', { class: 'setting-review' }, h('div', { class: 'list-table' },
+    rest.length > 0 && table(['Admin console setting', 'Current', 'Incoming', 'Result'], rest.map(x =>
+      [title(x), side(x.old, x.new), side(x.new, x.old), x.error || x.warning || (x.status === 'SAVE DEFAULT' ? 'saves the default' : 'changes')])),
+    same.length > 0 && h('p', { class: 'muted' }, 'Admin console settings that are the same here: ' + same.map(title).join(', ') + '.')));
 }
 
 // Administrative lists are snapshots. Filter the entire result before
 // paging and reuse the original controls, including their event handlers.
-export function listTable(heads, rows, empty, whole = false) {
+// For expensive controls, a cell can be a factory. Only visible rows need
+// these controls, and their options are not part of the searchable text.
+export function listTable(heads, rows, empty, whole = false, place) {
   const box = h('div', { class: 'list-table' }), size = whole ? rows.length : 50;
   const pageTable = (slice, message) => {
-    const view = table(heads, slice, message);
+    const view = table(heads, slice.map(row => row.map(c => typeof c === 'function' ? c() : c)), message);
     if (slice.length && !view.querySelector('a,button,input,select,summary')) {
       view.tabIndex = 0;
       view.setAttribute('role', 'region');
@@ -230,7 +329,7 @@ export function listTable(heads, rows, empty, whole = false) {
     fill(box, pageTable(rows, empty));
     return box;
   }
-  const index = rows.map(row => row.flat(9).map(c => c instanceof Node ? c.textContent : c ?? '').join(' ').toLowerCase());
+  const index = rows.map(row => row.flat(9).map(c => typeof c === 'function' ? '' : c instanceof Node ? c.textContent : c ?? '').join(' ').toLowerCase());
   const search = input('', { type: 'search', placeholder: 'Filter rows', 'aria-label': 'Filter rows by ' + heads.filter(Boolean).join(', ') });
   const results = h('div', {}), count = h('span', { role: 'status' });
   let page = 0, matches = rows;
@@ -254,13 +353,13 @@ export function listTable(heads, rows, empty, whole = false) {
   // For a page that loads its lists again after a change
   box.place = () => [search.value, page];
   box.restore = ([term, at]) => { search.value = term; filter(at); };
-  draw(0);
+  if (place) box.restore(place); else draw(0);
   fill(box, h('div', { class: 'row wrap' }, search, count, !whole && [prev, next]), results);
   return box;
 }
 
-export function problemDetails(message, summary = 'Error details') {
-  return message && h('details', { class: 'problem-details' }, h('summary', { class: 'down' }, summary),
+export function problemDetails(message, summary = 'Error details', open = false) {
+  return message && h('details', { class: 'problem-details', open }, h('summary', { class: 'down' }, summary),
     h('pre', { class: 'out', tabindex: 0 }, message));
 }
 
@@ -425,19 +524,35 @@ export function brand(s = {}) {
 }
 
 // Routing
-export function go(path, replace) { if (!canLeave()) return; history[replace ? 'replaceState' : 'pushState']({}, '', path); route(); }
-let shown = location.href;
+export function go(path, replace) {
+  if (!canLeave()) return;
+  // Carry the Home entry through a task chain. The search itself stays in session storage.
+  const { taskList, taskQuery } = history.state || {};
+  const state = {};
+  if (taskList && path.startsWith('/papillon/suite/tasks/')) Object.assign(state, { taskList, taskQuery });
+  if (taskList && location.pathname.startsWith('/papillon/suite/tasks/') && path === '/papillon/suite/') {
+    if (taskQuery) path += '?' + taskQuery;
+    state.fromTasks = taskList;
+  }
+  history[replace ? 'replaceState' : 'pushState'](state, '', path);
+  route();
+}
+let shown = location.href, shownState = history.state;
+/** Changes this entry's state and address. Staying on the page puts these back. */
+export function restate(state, url) { history.replaceState(state, '', url); shown = location.href; shownState = history.state; }
 let guard = null;
 /** `f` returns true while there are unsaved changes. */
 export const setGuard = f => { guard = f; };
-const canLeave = () => !guard?.() || confirm('You have changes that aren’t saved. Leave anyway?');
+const dialogDraft = () => [...document.querySelectorAll('dialog[open]')].some(d => d.hasDraft?.());
+const leavePage = dirty => !dirty || confirm('You have changes that aren’t saved. Leave anyway?');
+export const canLeave = () => leavePage(guard?.());
 export const link = (path, ...kids) => h('a', { href: path, onclick: e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); go(path); } }, kids);
 addEventListener('popstate', () => {
   // The browser has already changed the address: staying puts it back
-  if (!canLeave()) { history.pushState({}, '', shown); return; }
+  if (!leavePage(guard?.() || dialogDraft())) { history.pushState(shownState, '', shown); return; }
   guard = null; route();
 });
-addEventListener('beforeunload', e => { if (guard?.()) e.preventDefault(); });
+addEventListener('beforeunload', e => { if (guard?.() || dialogDraft()) e.preventDefault(); });
 
 export function mount(el, title, brand = 'Papillon') {
   const favicon = $('link[rel=icon]');
@@ -484,26 +599,26 @@ export function account(options = {}) {
       const z = zonePicker(u.zone_override);
       dialog('Time zone', field('Time zone', z, 'Currently ' + timeZone()), [['Cancel', () => {}], ['Save', async () => {
         if (!canLeave()) return false;
-        await api('POST', 'zone', { zone: z.value }); guard = null; location.reload();
+        await stay(api('POST', 'zone', { zone: z.value })); guard = null; location.reload();
       }, 'primary']]);
     } }, 'Time zone'),
     options.showSettings !== false && session.oauth && h('button', { type: 'button', onclick: act(async () => {
-      const systems = await api('GET', 'oauth');
+      const systems = await stay(api('GET', 'oauth'));
       const panel = dialog('Connected systems', table(['System', 'Provider', 'Access'], systems.map(x => [x.name, x.provider,
         btn(x.connected ? 'Disconnect' : 'Connect', async () => {
           const path = 'oauth/' + encodeURIComponent(x.id);
           if (x.connected) { await api('DELETE', path); panel.close(); toast('Disconnected'); return; }
-          if (canLeave()) location.assign((await api('POST', path, {})).url);
+          if (canLeave()) location.assign((await stay(api('POST', path, {}))).url);
         })]), 'No systems available to connect.'));
     }) }, 'Connected systems'), h('button', { type: 'button', onclick: act(async () => {
-    const enabled = h('input', { type: 'checkbox', checked: (await api('GET', 'task-email')).enabled });
+    const enabled = h('input', { type: 'checkbox', checked: (await stay(api('GET', 'task-email'))).enabled });
     dialog('Task emails', h('label', { class: 'one' }, enabled, 'Email me when I get a task'), [['Cancel', () => {}], ['Save', async () => {
       await api('POST', 'task-email', { enabled: enabled.checked }); toast('Task email preference saved');
     }, 'primary']]);
   }) }, 'Task emails'), options.showSettings !== false && h('button', { type: 'button', onclick: () => passwordBox() }, 'Change password'), options.showSettings !== false && session.twoStep && h('button', { type: 'button', onclick: setup }, 'Two-step sign-in'), h('button', { type: 'button', onclick: act(async () => {
     if (!await confirmBox('Sign out of other devices?', 'Only this browser session will stay signed in to Papillon.', 'Sign out others')) return;
     await api('POST', 'logout/others'); toast('Signed out of other devices');
-  }) }, 'Sign out of other devices'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); session.user = null; session.csrf = null; session.signIn = null; sessionStorage.removeItem('papillonLogin'); $('#toasts')?.replaceChildren(); if (r.redirect) { sessionStorage.setItem('papillonSignedOut', '1'); location.href = r.redirect; } else go('/papillon/suite/signed-out', true); }) }, 'Sign out')));
+  }) }, 'Sign out of other devices'), h('button', { type: 'button', onclick: act(async () => { if (!canLeave()) return; guard = null; const r = await api('POST', 'logout'); clearPage(); if (r.redirect) { sessionStorage.setItem('papillonSignedOut', '1'); location.href = r.redirect; } else go('/papillon/suite/signed-out', true); }) }, 'Sign out')));
 }
 document.addEventListener('click', e => document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target) || e.target.closest('.menu-list')) d.open = false; }));
 
@@ -511,7 +626,7 @@ function passwordForm(done) {
   const o = input('', { type: 'password', autocomplete: 'current-password', required: true }), p = input('', { type: 'password', autocomplete: 'new-password', required: true, minlength: 10 }), err = h('p', { class: 'error', role: 'alert' });
   return h('form', { onsubmit: async e => { e.preventDefault(); err.textContent = ''; try { await api('POST', 'password', { old: o.value, new: p.value }); await done(); } catch (x) { err.textContent = x.message; } } }, field('Current password', o), field('New password', p, 'Avoid common passwords and your username.'), err, h('button', { class: 'btn primary' }, 'Change password'));
 }
-function passwordBox() { const d = dialog('Change password', passwordForm(() => { d.close(); toast('Password changed. Other devices were signed out'); })); }
+export function passwordBox() { const d = dialog('Change password', passwordForm(() => { d.close(); toast('Password changed. Other devices were signed out'); })); }
 function setup() {
   const p = input('', { type: 'password', autocomplete: 'current-password' });
   dialog('Two-step sign-in', [h('p', {}, 'Use an authenticator app with your Papillon password. Setup signs out other devices.'), field('Current password', p)], [
@@ -566,15 +681,20 @@ async function signIn() {
 
 /** The parts of this page's address after /suite. The browser sample has a folder in front of it. */
 export const where = () => location.pathname.replace(/^.*?\/suite(?=\/|$)/, '').split('/').filter(Boolean).map(decodeURIComponent);
-let routing = 0, leaving = false;
+let routing = 0, places = 0, leaving = false;
 /** Tells a page being loaded whether the person has already gone to another one. Call it before the first await. */
 export const visit = () => { const mine = routing; return () => { if (mine !== routing) throw new Left('This page was left'); }; };
+/** The same for a dialog or a menu, which stays valid while its page only refreshes. */
+export const onPage = () => { const mine = places; return () => { if (mine !== places) throw new Left('This page was left'); }; };
+/** Waits for an answer, and stops there if the person has gone to another page meanwhile: what follows would open or change something on that one. */
+export async function stay(answer) { const here = onPage(), x = await answer; here(); return x; }
 addEventListener('pagehide', () => { leaving = true; });
 addEventListener('pageshow', () => { leaving = false; });
+addEventListener('unhandledrejection', e => { if (e.reason instanceof Left) e.preventDefault(); });
 export async function route() {
   // A dialog belongs to the page that opened it. It stays when that page only refreshes, for example behind an import's result
-  if (location.href !== shown) document.querySelectorAll('dialog[open]').forEach(d => d.close());
-  guard = null; shown = location.href;
+  if (location.href !== shown) { places++; document.querySelectorAll('dialog[open]').forEach(d => d.close()); }
+  guard = null; shown = location.href; shownState = history.state;
   const mine = ++routing;
   if (!session.user && sessionStorage.getItem('papillonSignedOut')) history.replaceState({}, '', '/papillon/suite/signed-out');
   sessionStorage.removeItem('papillonSignedOut');
@@ -589,7 +709,7 @@ export async function route() {
       h('p', {}, 'Your Papillon session has ended.'), btn('Sign in again', () => go('/papillon/suite/', true)))), 'Signed out');
   }
   if (!session.user) return signIn();
-  if (session.user.must_change) return mount(h('main', { class: 'signin' }, h('div', {}, h('h1', {}, 'Choose a password'), h('p', {}, 'Your current password has expired or must be changed.'), passwordForm(async () => { session.user.must_change = false; route(); }))), 'Choose a password');
+  if (session.user.must_change) return mount(h('main', { class: 'signin' }, h('div', {}, h('h1', {}, 'Choose a password'), h('p', {}, 'Choose your own password to go on. A one-time password works only once, and an old one can expire.'), passwordForm(async () => { session.user.must_change = false; route(); }))), 'Choose a password');
   const seg = where();
   try {
     // Designer used to be called Studio
@@ -600,6 +720,9 @@ export async function route() {
   } catch (e) {
     // A page left before it finished loading: its error belongs to no one
     if (mine !== routing || leaving || e instanceof Left) return;
+    if (e instanceof ApiError && (e.code === 0 || e.code >= 500)) {
+      return shell('', h('div', { class: 'oops' }, loadProblem('this page', route), problemDetails(e.message), btn('Go to Home', () => go('/papillon/suite/'))), 'Problem');
+    }
     if (e.code !== 401) { console.error(e); shell('', h('div', { class: 'oops' }, h('h1', {}, 'This page can’t be shown'), h('p', {}, e.message), btn('Go to Home', () => go('/papillon/suite/'))), 'Problem'); } }
 }
 // The system's marking, such as CUI, in a bar at the top and bottom of every page. Portals are public and don't show it
@@ -621,15 +744,22 @@ async function start() {
   session.portalZone = null;
   if (location.pathname.startsWith('/papillon/suite/portal/')) return (await import('./run.js')).portal();
   await boot();
-  try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
+  let known = true;
+  try { Object.assign(session, await api('GET', 'me')); } catch (e) { known = e.code === 401; if (!known) toast(e.message, true); session.user = null; }
+  // A session can end while no page is open. The next person shouldn't find the last one's searches
+  try {
+    if (known) for (const k of Object.keys(sessionStorage)) if (k.startsWith('pp-list-') && JSON.parse(sessionStorage.getItem(k)).user !== session.user?.username) sessionStorage.removeItem(k);
+  } catch { /* storage disabled */ }
+  await route(); }
 start();
 
 // The two monitoring surfaces use the same snapshot and stale-write check.
 export function repairButton(p, reload) {
-  if (!['active', 'paused'].includes(p.status)) return null;
+  if (p.held || !['active', 'paused'].includes(p.status)) return null;
   return btn('Repair', async () => {
-    const url = 'processes/' + p.id + '/repair', x = await api('GET', url);
+    const here = onPage(), url = 'processes/' + p.id + '/repair', x = await api('GET', url);
     const { typeName } = await import("./studio.js");
+    here();
     const edits = new Map(), choices = h('div'), details = h('div');
     const inputs = x.variables.map(v => {
       const original = JSON.stringify(v.value), box = input(original, { oninput: () => {
@@ -654,14 +784,49 @@ export function repairButton(p, reload) {
       explain();
     }
     show();
-    dialog('Repair process ' + p.id, [h('h3', {}, p.name), x.tokens.length > 0 && field('Step', step), choices,
+    // Saving the model doesn't change processes that already run, so trying again fails the same way
+    const older = x.latest > x.version && h('p', { class: 'notice' }, `This process runs version ${x.version} of its model, and version ${x.latest} is published. Changes to the model don’t reach it until ${session.user.role === 'admin' ? 'you upgrade it with the Upgrade button.' : 'an administrator upgrades it.'}`);
+    dialog('Repair process ' + p.id, [h('h3', {}, p.name), older, x.tokens.length > 0 && field('Step', step), choices,
       h('h3', {}, 'Process variables'), h('p', { class: 'muted' }, 'Use JSON values such as 42, true, "text", "2026-12-17", [1,2] or null. Quote usernames and document, group or folder IDs. For a list use ["id1","id2"]. Changes apply before the selected action.'), inputs],
     [['Cancel', () => {}], ['Apply', async () => {
       const variables = Object.fromEntries([...edits].map(([k, raw]) => {
         try { return [k, JSON.parse(raw)]; } catch { throw new Error('Enter valid JSON for ' + k); }
       }));
-      await api('POST', url, { revision: x.revision, variables, action: action.value, token: selected?.joinNode == null ? selected?.id : null, joinNode: selected?.joinNode, path: action.value === 'skip' && path.value ? +path.value : null });
-      toast('Process updated'); reload();
+      const done = await api('POST', url, { revision: x.revision, variables, action: action.value, token: selected?.joinNode == null ? selected?.id : null, joinNode: selected?.joinNode, path: action.value === 'skip' && path.value ? +path.value : null });
+      const again = ['resume', 'restart'].includes(action.value) && done.stopped?.find(t => t.name === selected?.name);
+      if (again) toast(`Tried again, but “${again.name}” stopped again: ${again.error}`, true); else toast('Process updated');
+      here(); reload();
     }, 'primary']]);
   }, 'small');
+}
+
+// A snapshot, like the surrounding process page. Older servers send only the three-column log.
+export function processSteps(x) {
+  const format = new Intl.DateTimeFormat(undefined, { timeZone: timeZone(), dateStyle: 'short', timeStyle: 'medium' });
+  const when = t => t != null && Number.isFinite(+new Date(t)) ? format.format(new Date(t)) : '–';
+  const now = Date.now();
+  const waiting = s => s.finished != null ? s.result : ['assigned', 'accepted'].includes(s.result) && s.people?.length ? 'Waiting for ' + s.people.join(', ')
+    : s.child ? `Waiting for the subprocess ${s.child.name} (process ${s.child.id})`
+      : s.result === 'timer' ? 'Waiting' + (s.due ? ' until ' + when(s.due) : '') : s.result === 'message' ? 'Waiting for a message' : s.result;
+  // While the process is stopped, the reason of its newest failed step is open
+  const stopped = x.status === 'paused' && (x.steps || []).findLast(s => s.result === 'error');
+  const rows = (x.steps || []).map(s => {
+    const ms = s.started == null || (s.finished == null && s.result === 'error') ? null : Math.max(0, (s.finished ?? now) - s.started);
+    const elapsed = ms == null ? '–' : ms < 1000 ? ms + ' ms' : ms < 60000 ? (ms / 1000).toFixed(2) + ' s' :
+      Math.floor(ms / 3600000) + ' h ' + Math.floor(ms / 60000) % 60 + ' min ' + Math.floor(ms / 1000) % 60 + ' s';
+    const run = s.instance ? 'Copy ' + s.instance.join(' of ') + (s.batch ? ' · batch ' + s.batch : '') : s.round ? 'Round ' + s.round : '';
+    const handoffs = (s.handoffs || []).map(a => h('div', { class: 'muted' }, when(a.at), ' · ', a.by,
+      a.action === 'task-return' ? ' returned it' : a.action === 'task-accept' ? ' accepted it' : a.action === 'task-cancel' ? ' cancelled it' : ' passed it to ' + a.to));
+    return [[s.name || 'Step ' + s.node, run && h('div', { class: 'muted' }, run)],
+      [s.detail ? problemDetails(s.detail, s.result === 'error' ? 'Step failed' : s.result, s === stopped) : waiting(s),
+        s.due && s.result !== 'timer' && h('div', { class: 'muted' }, 'Due ' + when(s.due))],
+      when(s.started), when(s.finished), elapsed, [s.actor || '–', ...handoffs]];
+  });
+  const log = x.state.log || [];
+  const old = () => listTable(['Step', 'Result'], log.map(([node, result, text]) => [
+    result === 'error' ? 'Step ' + node : text, result === 'error' ? problemDetails(text, 'Step failed') : result]));
+  if (!rows.length) return old();
+  return h('div', {}, listTable(['Step', 'Result', 'Started', 'Finished', 'Duration', 'Who'], rows),
+    x.stepsTrimmed && h('p', { class: 'muted' }, 'This process has more steps. The latest 2,000 are shown.'),
+    log.length > 0 && h('details', {}, h('summary', {}, 'Recent log (includes steps from older servers)'), old()));
 }

@@ -13,6 +13,7 @@ a!userRecordFilterList|Records|-|Offers Active and Inactive on a Boolean active 
 a!latestHealthCheck|System|-|Runs the local administrator health report and returns findings under report
 a!doesUserHaveAccess|People|fields|Checks whether all selected fields are readable
 a!groupsByType|People|groupType, pagingInfo|Pages through groups of one type
+toxml|Conversion|value, format, name, namespace|Writes XML with one element per top-level list entry
 torecord|Text|xml, type|Reads flat XML into a custom data type
 todatasubset|Lists|arrayToPage, pagingConfiguration|Applies all sort keys before selecting a page
 a!customFieldSum|Records|value|Adds numbers from the row
