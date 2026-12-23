@@ -1596,7 +1596,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
         _ => {
             if let Some(r) = ctx.host.system(n, &a) { return r }
             if let Some(s) = n.strip_prefix("a!") {
-                if !ctx.saving.get() { return Err(ExprError::new(if s.starts_with("query") { format!("a!{s}() isn't supported yet") } else { format!("a!{s}() isn't supported here. Functions that change data only run when something is saved") })) }
+                if !ctx.saving.get() { return Err(ExprError::new(if let Some(name) = crate::eval::meant(s) { format!("There is no a!{s}(). Did you mean a!{name}()?") } else if s.starts_with("query") { format!("a!{s}() isn't supported yet") } else { format!("a!{s}() isn't supported here. Functions that change data only run when something is saved") })) }
                 if !a.is_empty() && matches!(s, "startprocess" | "createknowledgecenter" | "editgroup" | "deletegroup" | "addadminstogroup" | "removegroupadmins" | "exportprocessreporttoexcel" | "exportprocessreporttocsv" | "writetomultipledatastoreentities"
                     | "exportdatastoreentitytoexcel" | "exportdatastoreentitytocsv" | "accepttask" | "reassigntask" | "deletefromdatastoreentities") {
                     return Err(ExprError::new(format!("Use named inputs for {n}()")))

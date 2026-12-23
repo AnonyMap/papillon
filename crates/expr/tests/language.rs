@@ -115,7 +115,7 @@ fn legacy_record_filter_reads_only_the_current_record() {
 }
 #[test] fn locals_comments_unicode() {
     is("/* note */ a!localVariables(local!a: 2, local!b: local!a*3, local!c, local!b & local!c)", "6"); is("with(local!x:1, local!x+1)", "2"); is("\"ñandú\"&char(33)", "ñandú!");
-    fails("a!localVariables(local!a:1, local!zz)", "local!zz isn't defined"); fails("\"open", "quote is missing"); fails("if(1,2", "Expected )"); fails("nofunc(1)", "no function or rule named nofunc");
+    fails("a!localVariables(local!a:1, local!zz)", "no local variable named zz here"); fails("ri!title", "Add it under Rule Inputs"); fails("a!textFeld(label: 1)", "Did you mean a!textField()?"); fails("a!startProcess(1)", "only run when something is saved"); fails("\"open", "quote is missing"); fails("if(1,2", "Expected )"); fails("nofunc(1)", "no function or rule named nofunc");
 }
 #[test] fn runaway_input_is_stopped() { assert!(parse(&"(".repeat(5000)).is_err()); assert!(parse(&"-".repeat(5000)).is_err()); }
 

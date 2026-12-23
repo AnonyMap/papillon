@@ -254,6 +254,33 @@ pub struct Ctx<'h> {
 }
 
 /// Interface components. Each call becomes a map whose `#t` entry names the component.
+/// Says which kind of name is missing, and where a designer adds one.
+fn undefined(d: &str, n: &str) -> String {
+    let (kind, add) = match d {
+        "ri" => ("rule input", ". Add it under Rule Inputs or check the spelling"),
+        "pv" => ("process variable", ". Add it to the process model or check the spelling"),
+        "local" => ("local variable", " here. Define it in a!localVariables() or check the spelling"),
+        "ac" => ("node input", ". Add it to the step or check the spelling"),
+        "" => return format!("{n} isn't defined here. Check the spelling, and put quotes around text"),
+        _ => return format!("{d}!{n} isn't defined here"),
+    };
+    format!("There is no {kind} named {n}{add}")
+}
+/// The a! name someone probably meant: one or two letters away from the one they typed.
+pub(crate) fn meant(typed: &str) -> Option<String> {
+    let known = crate::functions::names().into_iter().filter_map(|n| n.strip_prefix("a!"));
+    let all = COMPONENTS.iter().copied().chain(BUILDERS.iter().map(|b| b.0)).chain(known);
+    let near = |name: &str| {
+        let (a, b): (Vec<char>, Vec<char>) = (typed.to_lowercase().chars().collect(), name.to_lowercase().chars().collect());
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (i, x) in a.iter().enumerate() {
+            let mut corner = row[0]; row[0] = i + 1;
+            for (j, y) in b.iter().enumerate() { let cost = (corner + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1); corner = row[j + 1]; row[j + 1] = cost; }
+        }
+        row[b.len()]
+    };
+    all.map(|n| (near(n), n)).filter(|(far, _)| (1..=2).contains(far)).min_by_key(|(far, _)| *far).map(|(_, n)| n.to_string())
+}
 pub const COMPONENTS: &[&str] = &[
     "formLayout", "headerContentLayout", "paneLayout", "pane", "wizardLayout", "wizardStep", "headerTemplateFull", "headerTemplateImage", "headerTemplateSidebar", "sidebarTemplate", "headerTemplateSimple",
     "billboardLayout", "barOverlay", "columnOverlay", "fullOverlay", "boxLayout", "cardLayout", "cardGroupLayout", "columnsLayout", "columnLayout", "sectionLayout", "sideBySideLayout", "sideBySideItem", "tabLayout", "tabItem", "dashboardLayout",
@@ -563,8 +590,7 @@ impl<'h> Ctx<'h> {
                     if functions::known(&n.to_lowercase()) { return Ok(Value::Func(Arc::new(Closure::Builtin(n.to_lowercase())))); }
                     if let Some(r) = self.host.rule_by_name(n) { return Ok(match &r.body { Body::Const(v) => v.clone(), _ => Value::Func(Arc::new(Closure::Rule(r.uuid.clone()))) }); }
                 }
-                let full = if d.is_empty() { n.to_string() } else { format!("{d}!{n}") };
-                Err(ExprError::new(format!("{full} isn't defined here")))
+                Err(ExprError::new(undefined(d, n)))
             }
         }
     }
@@ -2081,7 +2107,7 @@ impl<'h> Ctx<'h> {
             ExprKind::Lit(_) => Ok(()),
             ExprKind::List(v) => v.iter().try_for_each(|x| self.exec_saves(x, env, value)),
             ExprKind::Name(d, n) => {
-                let Some(b) = env.get(d, n) else { return Err(ExprError::at(format!("{d}!{n} isn't defined here"), e.span)) };
+                let Some(b) = env.get(d, n) else { return Err(ExprError::at(undefined(d, n), e.span)) };
                 if let Some(t) = &b.target { return self.save_to(t, value, env); }
                 if let Some((x, en)) = &b.origin { return self.exec_saves(x, en, value); }
                 env.bind(d, n, Binding { value: value.clone(), ..b });
