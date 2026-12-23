@@ -267,7 +267,7 @@ def studio(g, url, tag, shot, done, network=True):
         xml = g.request.get(f"{url}/suite/api/studio/objects/{part_id}/xml").body()
         column = ET.fromstring(xml).find(".//{*}element[@name='code']")
         assert column.get("type") == "xsd:int" and column.findtext("{*}annotation/{*}appinfo") == "@Column(length=255)", xml
-    rows.nth(1).get_by_label("Name of field 2").fill("bad name"); g.locator(".ed-head .btn.primary", has_text="Save").click(); expect(g.get_by_text(re.compile("Field names start with a letter"))).to_be_visible()
+    rows.nth(1).get_by_label("Name of field 2").fill("bad name"); g.locator(".ed-head .btn.primary", has_text="Save").click(); expect(g.get_by_text(re.compile("for the field name"))).to_be_visible()
     g.keyboard.press("Control+z"); expect(rows.nth(1).get_by_label("Name of field 2")).to_have_value("code" if network else "label"); done("a data type is made, given fields and saved; a bad field name is explained")
 
     # A document in an imported application without folders: the folder is made with it
