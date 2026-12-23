@@ -476,7 +476,7 @@ def course(browser, requests, url, guide, target, industry):
         box.get_by_label("Package", exact=True).set_input_files(package)
         button(box, "Inspect").click()
         expect(box.locator("p strong").first).to_have_text(
-            re.compile(r"^\d+ objects: [1-9]\d* to import, \d+ unchanged, 0 with errors")
+            re.compile(r"^\d+ objects: [1-9]\d* to import, \d+ skipped, 0 failed")
         )
         if import_now:
             button(box, "Import").click()
@@ -485,7 +485,7 @@ def course(browser, requests, url, guide, target, industry):
             except Exception:
                 raise AssertionError("The import didn't finish: " + dest.locator("body").inner_text()[-1500:])
             expect(box.locator("p strong").first).to_have_text(
-                re.compile(r"^[1-9]\d* imported, \d+ unchanged, 0 failed")
+                re.compile(r"^\d+ objects: [1-9]\d* imported, \d+ skipped, 0 failed")
             )
         button(box, "Close").click()
         if import_now:
