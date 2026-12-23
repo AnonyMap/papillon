@@ -78,11 +78,19 @@ impl<'a> PHost<'a> {
         for o in self.reg.of("recordType") {
             let Some(m) = o.data["fieldSecurity"].as_object().filter(|m| !m.is_empty()) else { continue };
             let fields = o.data["fields"].as_array().cloned().unwrap_or_default();
-            let hidden: std::collections::HashSet<String> = m.iter()
+            let mut hidden: std::collections::HashSet<String> = m.iter()
                 .filter(|(_, g)| !g.as_array().into_iter().flatten().filter_map(|g| g.as_str()).any(|g| self.user.groups.contains(g)))
                 .filter_map(|(f, _)| fields.iter().find(|x| x["uuid"].as_str() == Some(f.as_str())).and_then(|x| x["name"].as_str()).map(str::to_string)).collect();
             if hidden.is_empty() { continue }
-            if let Ok(t) = Table::record(&self.reg, &o) { for c in t.cols.iter().filter(|c| hidden.contains(&c.name) && c.calc.is_none()) { out.hidden_columns.insert((t.name.clone(), c.column.to_lowercase())); } }
+            if Table::source_rule(&o).is_some() {
+                // Source rows are looked up by column with a field-name fallback.
+                // Both spellings of a hidden value are private, including aliases.
+                let cols = Table::shape(&self.reg, &o)?.cols;
+                let keys = |c: &records::Col| [c.column.to_lowercase(), c.name.to_lowercase()];
+                let blocked: std::collections::HashSet<_> = cols.iter().filter(|c| hidden.contains(&c.name))
+                    .flat_map(keys).filter(|s| !s.is_empty()).collect();
+                hidden.extend(cols.iter().filter(|c| keys(c).iter().any(|k| blocked.contains(k))).map(|c| c.name.clone()));
+            } else if let Ok(t) = Table::record(&self.reg, &o) { for c in t.cols.iter().filter(|c| hidden.contains(&c.name) && c.calc.is_none()) { out.hidden_columns.insert((t.name.clone(), c.column.to_lowercase())); } }
             out.hidden.insert(o.uuid.clone(), hidden);
         }
         let ctx = papillon_expr::Ctx::new(self);
@@ -143,7 +151,7 @@ impl<'a> PHost<'a> {
     }
     // Let the source page the result. Keep field references usable by rules
     // forwarding filters and sorts to a different type or to todatasubset.
-    fn rule_page(&self, t: &Table, id: &str, q: &Fields) -> R<QueryResult> {
+    fn rule_page(&self, t: &Table, id: &str, q: &Fields, restricted: bool) -> R<QueryResult> {
         fn names(t: &Table, v: &Value) -> R<Value> {
             Ok(match v {
                 Value::Obj(f) if f.kind == "recordField" => {
@@ -155,6 +163,51 @@ impl<'a> PHost<'a> {
                 Value::Map(m) => Value::map(m.iter().map(|(k, x)| Ok((k.clone(), names(t, x)?))).collect::<R<_>>()?),
                 _ => v.clone(),
             })
+        }
+        // The source applies these before paging. Never let it resolve a raw
+        // field name against the unprojected data, even in a nested OR.
+        fn visible(t: &Table, v: &Value, disjunction: bool) -> R<Value> {
+            if v.is_null() { return Ok(Value::Null) }
+            if let Value::List(items) = v {
+                let mut kept = vec![];
+                for item in items.iter().filter(|x| !x.is_null()) {
+                    let x = visible(t, item, false)?;
+                    if !x.is_null() { kept.push(x) }
+                    else if disjunction { return Ok(Value::Null) }
+                }
+                return Ok(if kept.is_empty() { Value::Null } else { Value::list(kept) })
+            }
+            let Some(map) = v.fields() else { return err("Use a filter or sort descriptor for this source") };
+            let mut out = Fields::new();
+            let mut condition = false;
+            let or = arg(map, "operator").to_text().eq_ignore_ascii_case("or") && !arg(map, "#search").truthy();
+            for (k, value) in map {
+                let next = match k.to_ascii_lowercase().as_str() {
+                    "field" => {
+                        let name = match value {
+                            Value::Obj(f) if f.kind == "recordField" => f.id.split_once('/').filter(|(root, _)| *root == t.id).map(|(_, field)| field),
+                            Value::Text(s) => Some(s.as_ref()),
+                            _ => None,
+                        };
+                        let Some(col) = name.and_then(|n| t.col(n).ok()) else { return Ok(Value::Null) };
+                        condition = true;
+                        Value::text(&col.name)
+                    }
+                    "filters" | "logicalexpressions" => {
+                        if value.is_empty() { continue }
+                        let x = visible(t, value, or)?;
+                        if x.is_null() {
+                            if or { return Ok(Value::Null) }
+                            continue
+                        }
+                        condition = true;
+                        x
+                    }
+                    _ => value.clone(),
+                };
+                out.insert(k.clone(), next);
+            }
+            Ok(if condition { Value::map(out) } else { Value::Null })
         }
         if self.in_source.replace(true) { return err("A record source cannot query another rule-backed source") }
         let result = (|| {
@@ -172,15 +225,19 @@ impl<'a> PHost<'a> {
             if start < 1 || batch < -1 { return err("Use a positive startIndex and a nonnegative batchSize, or -1 for all rows") }
             let limit = if batch < 0 { 10000 } else { batch.min(10000) };
             let sort = p.field("sort").cloned().unwrap_or(Value::Null);
+            let sort = if restricted { visible(t, &sort, false)? } else { sort };
             let paging = Value::map([("startIndex".into(), Value::Int(start)), ("batchSize".into(), Value::Int(limit)), ("sort".into(), names(t, &sort)?)].into());
-            let filters = names(t, arg(q, "filters"))?;
+            let raw = arg(q, "filters");
+            let filters = if restricted { names(t, &visible(t, raw, false)?)? } else { names(t, raw)? };
             let accepts = |k: &str| rule.params.iter().any(|(name, _)| name.eq_ignore_ascii_case(k));
             if !filters.is_empty() && !accepts("filters") && (identifier.is_null() || !accepts("identifier")) {
                 return err("The source rule needs a filters input")
             }
-            if !arg(q, "searchText").is_empty() && !accepts("searchText") { return err("The source rule needs a searchText input") }
+            if !restricted && !arg(q, "searchText").is_empty() && !accepts("searchText") { return err("The source rule needs a searchText input") }
             let args = rule.params.iter().map(|(k, _)| match k.to_lowercase().as_str() {
                 "paginginfo" => paging.clone(), "filters" => filters.clone(),
+                // A free-text search implemented by the rule may use any source column.
+                "searchtext" if restricted => Value::Null,
                 "identifier" | "searchtext" | "fetchtotalcount" => arg(q, k).clone(),
                 _ => Value::Null,
             }).collect();
@@ -199,7 +256,7 @@ impl<'a> PHost<'a> {
             for item in data {
                 let mut fields = Fields::new();
                 for col in &t.cols {
-                    let v = item.field(&col.column).or_else(|| item.field(&col.name)).unwrap_or(&Value::Null);
+                    let v = (!col.column.is_empty()).then(|| item.field(&col.column)).flatten().or_else(|| item.field(&col.name)).unwrap_or(&Value::Null);
                     fields.insert(col.name.clone(), v.cast(&col.ty)?);
                 }
                 let k = &fields[&key.name];
@@ -1641,11 +1698,11 @@ impl Host for PHost<'_> {
             }
             let g = self.guards()?;
             // Fields hidden from this person can't be read, filtered, sorted or grouped
+            let before = t.cols.len();
             let t = g.strip(t);
             if let Some(id) = Table::source_rule(&o) {
                 if g.contains_key(&o.uuid) { return err("A rule-backed source cannot enforce this row restriction") }
-                if g.hidden.contains_key(&o.uuid) { return err("A rule-backed source cannot hide fields") }
-                return self.rule_page(&t, id, &q)
+                return self.rule_page(&t, id, &q, before != t.cols.len())
             }
             records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &g, &self.reader())
         });

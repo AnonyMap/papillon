@@ -775,7 +775,7 @@ def exercise_excel_formats(client):
 def exercise_online_indexes(a, b, sql, sql_one):
     section("Concurrent process and task indexes")
     # Both nodes are stopped. Leave the schema fingerprint in place.
-    indexes = ("pp_monitor_order","pp_task_open_date","pp_assignee_user","pp_assignee_group")
+    indexes = ("pp_monitor_order","pp_task_open_date","pp_task_open_priority","pp_task_open_deadline","pp_assignee_user","pp_assignee_group")
     assert sql("drop index pp_monitor_order,pp_assignee_user,pp_assignee_group")
     oid = sql_one("select 'pp_task_open_date'::regclass::oid")
     with ThreadPoolExecutor(2) as workers:
@@ -800,7 +800,7 @@ def exercise_online_indexes(a, b, sql, sql_one):
             sql_one(f"select pg_cancel_backend({writer})")
     eq("two nodes recover together",race(a,b,lambda n: n.cli("start").returncode),[0,0])
     eq("valid index retained",sql_one("select 'pp_task_open_date'::regclass::oid"),oid)
-    eq("all four indexes valid",sql_one(f"select count(*) from pg_index where indisvalid and indexrelid::regclass::text in {indexes}"),"4")
+    eq("all six indexes valid",sql_one(f"select count(*) from pg_index where indisvalid and indexrelid::regclass::text in {indexes}"),"6")
 
 def exercise_presets(adm, ben, b):
     section("Saved grid filters")
@@ -1212,6 +1212,66 @@ def exercise_grid_parameters(adm, sql):
     eq("trend uses unformatted measures", (kpi["primaryDisplay"], kpi["secondaryText"], kpi["trendValue"]), ("6 units","3 before",{"$dec":3}))
     link = preview("""a!recordLink(recordType:'recordType!XPA Batch',identifier:2,targetLocation:"TEMPO")""").ui
     eq("record link uses the records area", link["targetPath"], "/suite/records/"+o["uuid"]+"/2")
+
+def exercise_rule_fields(adm, dee, sql):
+    studio = "/suite/api/studio/objects"
+    def make(client, **obj):
+        code, body = client("POST", studio, obj)
+        assert code == 200, body
+        return body["uuid"]
+    group = make(adm, kind="group", name="Catalog readers")
+    source = make(dee, kind="rule", name="RFS_Items",
+        params=[dict(name=n,type="Variant") for n in ["filters","identifier","pagingInfo","searchText"]],
+        expression='''todatasubset(if(and(a!isNullOrEmpty(ri!filters),a!isNullOrEmpty(ri!searchText)),
+        {a!map(id:1,title:"Lamp",memo:"Zebra"),a!map(id:2,title:"Desk",memo:"Ant")},
+        {a!map(id:2,title:"Desk",memo:"Ant")}),ri!pagingInfo)''')
+    rt = make(dee, kind="recordType", name="RFS Items", sourceRule=source, fields=[
+        dict(name="id",type="Integer",key=True),dict(name="title",type="Text"),dict(name="memo",type="Text")])
+    path = studio+"/"+rt
+    obj = adm("GET",path)[1]
+    field = obj["data"]["fields"][2]["uuid"]
+    code, body = adm("PUT",path,dict(version=obj["version"],lists=dict(fieldSecurity={field:[group]})))
+    assert code == 200, body
+    def query(client, options="", sort=""):
+        code, body = client("POST","/suite/api/studio/test",dict(expression=f"""a!queryRecordType(
+            recordType:'recordType!RFS Items',{options}pagingInfo:a!pagingInfo(1,10{sort})).data"""))
+        assert code == 200, body
+        return body["value"]
+    rows = query(dee)
+    eq("only visible source fields",rows,[dict(id=1,title="Lamp"),dict(id=2,title="Desk")])
+    eq("administrator sees the source field",query(adm)[0]["memo"],"Zebra")
+    for key in ["'recordType!RFS Items.fields.memo'", '"MEMO"']:
+        f = f'a!queryFilter(field:{key},operator:"=",value:"Ant")'
+        eq("hidden source filter ignored",query(dee,"filters:"+f+","),rows)
+        eq("nested hidden source filter ignored",query(dee,'filters:a!queryLogicalExpression(operator:"OR",filters:'+f+'),'),rows)
+        eq("hidden source sort ignored",query(dee,sort=f",a!sortInfo({key},true)"),rows)
+    eq("visible source sort remains",query(dee,sort=',a!sortInfo("title",true)'),rows[::-1])
+    eq("hidden sort leaves the visible tie breaker",query(dee,sort=',{a!sortInfo("memo",false),a!sortInfo("title",true)}'),rows[::-1])
+    eq("visible source filter reaches the rule",query(dee,'filters:a!queryFilter(field:"id",operator:"=",value:2),'),rows[1:])
+    eq("unscoped search cannot probe source values",query(dee,'searchText:"Zebra",'),rows)
+    for args in [dict(kind="recordList"),dict(kind="record",id=2)]:
+        page = Screen(dee,type=rt,**args)
+        check("visible source record opens without memo",page.status==200 and "Desk" in page.text() and "Ant" not in page.text(),page.r)
+    code, data, _ = dee.raw("GET",f"/suite/api/records/{rt}/export?format=csv")
+    check("source export excludes hidden values",code==200 and b"Lamp" in data and b"Zebra" not in data and b"Ant" not in data,data)
+    code, data, _ = dee.raw("GET",f"/suite/api/records/{rt}/export?format=xlsx")
+    assert code == 200, data
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        cells = b"".join(z.read(n) for n in z.namelist() if n.endswith(".xml"))
+        check("Excel export excludes hidden values",b"Lamp" in cells and b"Zebra" not in cells and b"Ant" not in cells)
+    grid = Screen(dee,kind="preview",expression="""a!gridField(showExportButton:true(),pageSize:1,
+        data:'recordType!RFS Items',columns:a!gridColumn(label:"Memo",value:fv!row['recordType!RFS Items.fields.memo']))""")
+    code, data, _ = dee.raw("GET","/suite/api/grids/export?screen="+enc(grid.r["screen"])+"&id="+enc(grid.ui["#id"]))
+    eq("custom grid export omits every hidden cell",(code,list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))),(200,[["Memo"],[""],[""]]))
+    outer = make(dee,kind="recordType",name="RFS Outer",table="rfs_outer",fields=[dict(name="id",type="Integer",key=True)])
+    assert sql("insert into appdata.rfs_outer(id) values (1),(2)")
+    parent = dee("GET",studio+"/"+outer)[1]
+    rel = {"name":"item","type":"MANY_TO_ONE","target":rt,"from":parent["data"]["fields"][0]["uuid"],"to":obj["data"]["fields"][0]["uuid"]}
+    code, body = dee("PUT",studio+"/"+outer,dict(version=parent["version"],lists=dict(relationships=[rel])))
+    assert code == 200, body
+    code, body = dee("POST","/suite/api/studio/test",dict(expression="""a!queryRecordType(recordType:'recordType!RFS Outer',
+        fields:'recordType!RFS Outer.relationships.item.fields.memo',pagingInfo:a!pagingInfo(1,10))"""))
+    check("unsupported source relationship cannot return hidden data", code == 400 and "read-only expression rule" in body.get("error",""),body)
 
 def exercise_grid_permissions(adm, designer, sql):
     section("Permissions change after a manual grid opens")
@@ -2740,6 +2800,32 @@ def exercise_routine_cursors(adm, sql, sql_one):
     assert sql("""drop function appdata.list_rows, appdata.two_lists, appdata.named_list;
         drop procedure appdata.open_list; delete from appdata.call_log where note='both'""")
 
+def exercise_task_pages(adm, sql, sql_one):
+    pid = sql_one("""insert into pp_process(model,model_version,name,status,pvs,state,initiator)
+        values ('inbox-test',1,'Inbox%Desk','active','{}','{}','admin') returning id""").splitlines()[0]
+    assert pid.isdigit(), pid
+    try:
+        assert sql(f"""with tasks as (
+            insert into pp_task(process,token,node,name,inputs,priority,deadline)
+            select {pid},i,1,'Check '||i,'{{}}',i%3,case when i<=3 then now()-i*interval '1 day' end
+            from generate_series(1,204)i order by i returning id,token)
+            insert into pp_task_assignee select id,'user',case when token=204 then 'other' else 'ADMIN' end from tasks""")
+        def page(params):
+            code, body = adm("GET", "/suite/api/home?size=50&"+params)
+            assert code == 200, body
+            return [t["name"] for t in body["tasks"]],body["moreTasks"]
+        eq("assignment, literal search and stable ties",page("q=inbox%25desk"),([f"Check {i}" for i in range(203,153,-1)],True))
+        eq("past the former cutoff",page("offset=200&q=Inbox"),(["Check 3","Check 2","Check 1"],False))
+        eq("deadline puts undated last",page("sort=deadline&q=Inbox")[0][:4],["Check 3","Check 2","Check 1","Check 203"])
+        eq("task name search ignores case",page("q=cHeCk%20203"),(["Check 203"],False))
+        eq("an empty page is final",page("q=Inbox&offset=250"),([],False))
+        eq("overdue high priority",page("priority=0&overdue=true&q=Inbox"),(["Check 3"],False))
+        eq("priority breaks ties by newest",page("sort=priority&q=Inbox")[0][:2],["Check 201","Check 198"])
+        tid = sql_one(f"select id from pp_task where process={pid} and token=1")
+        check("task ID finds the oldest assignment","Check 1" in page("q="+tid)[0])
+    finally:
+        assert sql(f"delete from pp_process where id={pid}")
+
 def main():
     section("Setting up a cluster")
     a, b, prod = Node("node-a", "dev"), Node("node-b", "dev"), Node("prod", "prod")
@@ -3012,6 +3098,7 @@ def main():
     section("People and permissions")
     adm = Client(a, "admin", "first console pw 1"); eq("administrator signs in", adm.status, 200)
     if adm("GET", "/suite/api/home")[0] == 403: adm("POST", "/suite/api/password", {"old": "first console pw 1", "new": "second console pw 2"}); adm = Client(a, "admin", "second console pw 2")
+    exercise_task_pages(adm, sql, sql_one)
     section("Stored procedures")
     exercise_procedure_types(adm, sql)
     assert sql("""
@@ -8221,6 +8308,7 @@ def main():
     exercise_form_controls(Client(a,key=dk))
     exercise_row_identity(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
     exercise_late_answers(Client(a,key=dk))
+    exercise_rule_fields(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_grid_permissions(Client(a,key=dk), Client(a,"dee",passwords["dee"]), sql)
     exercise_grid_downloads(Client(a, key=dk), Client(a, "ben", passwords["ben"]), sql_one)
     exercise_archive_pages(Client(a, key=dk), Client(a,"dee",passwords["dee"]), sql)
@@ -9282,18 +9370,20 @@ def exercise_live_fields(adm, dee, made, sql, sql_one):
     eq("a count of the same record type doesn't depend on the filter", (reports("pagingInfo:a!pagingInfo(1,1)"),reports(one+")")), ([2],[2]))
     eq("nor when sorted by it", reports(one+f",a!sortInfo('{S}fields.reports',false))"), [2])
 
-def styled_book(adm, fmt="00000", formula="Sales!A2+1"):
+def styled_book(adm, fmt="00000", formula="Sales!A2+1", validation="Prices"):
     book = io.BytesIO()
     with zipfile.ZipFile(book,"w",zipfile.ZIP_DEFLATED) as z:
-        z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:r"><sheets><sheet name="Sales" r:id="a"/></sheets></workbook>')
+        z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:r"><sheets><sheet name="Sales" r:id="a"/></sheets><definedNames><definedName name="Prices">Sales!$A$2</definedName><definedName name="Lost">Absent!A1</definedName></definedNames></workbook>')
         z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="a" Target="worksheets/sheet1.xml"/></Relationships>')
         z.writestr("xl/styles.xml", f"""<styleSheet><numFmts><numFmt numFmtId="164" formatCode="{fmt}"/>
             <numFmt numFmtId="165" formatCode="dd-mmm-yyyy"/></numFmts><fonts><font><b/></font></fonts>
-            <cellXfs><xf/><xf fontId="0" numFmtId="164"><alignment horizontal="right"/></xf><xf numFmtId="165"/></cellXfs></styleSheet>""")
+            <cellXfs><xf/><xf fontId="0" numFmtId="164"><alignment horizontal="right"/></xf><xf numFmtId="165"/></cellXfs><dxfs count="1"><dxf><font><b/></font></dxf></dxfs></styleSheet>""")
         z.writestr("xl/worksheets/sheet1.xml", """<worksheet><cols><col min="1" max="2" width="23" customWidth="1"/></cols>
             <sheetData><row><c t="inlineStr"><is><t>{{title}}</t></is></c></row>
             <row><c s="1"><v>37</v></c><c s="2"><v>45292</v></c><c><f>"""+formula+"""</f><v>38</v></c></row>
-            </sheetData></worksheet>""")
+            </sheetData><conditionalFormatting sqref="A2"><cfRule type="expression" priority="1" dxfId="0"><formula>Sales!A2=Prices</formula></cfRule></conditionalFormatting>
+            <dataValidations count="2"><dataValidation type="list" sqref="A3"><formula1>"""+validation+"""</formula1></dataValidation>
+            <dataValidation type="list" sqref="A4"><formula1>Lost</formula1></dataValidation></dataValidations></worksheet>""")
     return 'todocument("'+adm.upload("styles.xlsx",book.getvalue())+'")'
 
 def exercise_excel_styles(adm, plugin_step, sql, sql_one):
@@ -9307,9 +9397,20 @@ def exercise_excel_styles(adm, plugin_step, sql, sql_one):
     with zipfile.ZipFile(io.BytesIO(adm.raw("GET","/suite/api/documents/"+doc)[1])) as archive:
         parse = lambda part: ET.fromstring(archive.read("xl/"+part+".xml"))
         eq("Excel recalculates on open",parse("workbook").find("{*}calcPr").get("fullCalcOnLoad"),"1")
+        names = [(n.get("name"),n.text) for n in parse("workbook").findall(".//{*}definedName")]
+        eq("only local ranges survive and follow the sheets",names,[("Prices","Sales!$A$2"),("Prices_2","'Sales (2)'!$A$2")])
         styles = parse("styles")
+        eq("differential formats",len(styles.find("{*}dxfs")),2)
         for i,fmt,formula in [(1,"00000","Sales!A2+1"),(2,"0.00","'Sales (2)'!A2+1")]:
             sheet = parse(f"worksheets/sheet{i}")
+            name, ref = names[i-1]
+            rule = sheet.find(".//{*}cfRule")
+            eq("conditional format follows sheet and name",(rule.get("dxfId"),rule.findtext("{*}formula")),(str(i-1),ref.replace("$","")+"="+name))
+            validations = sheet.find("{*}dataValidations")
+            eq("validation count and list",(validations.get("count"),len(validations),validations.findtext(".//{*}formula1")),("1",1,name))
+            preview = adm("GET",f"/suite/api/documents/{doc}?preview=sheet&tab={i-1}")[1]
+            eq("preview keeps cached results",preview["rows"][1][2],"38")
+            check("preview explains dropped references","omitted" in preview.get("warning",""))
             eq("column width",sheet.find(".//{*}col").get("width"),"23")
             eq("local formula follows renamed sheet",sheet.findtext(".//{*}f"),formula)
             cell = sheet.find(".//{*}c[@r='A2']")
@@ -9320,6 +9421,8 @@ def exercise_excel_styles(adm, plugin_step, sql, sql_one):
         eq("template inputs stay text",parse("worksheets/sheet1").findtext(".//{*}t"),"=5+2")
     bad = plugin_step("MergeExcelDocuments",dict(Template=styled_book(adm,formula="[Other.xlsx]Sales!A2"),Name='"Rejected"'))
     eq("external reference refused",bad["status"],"paused")
+    bad = plugin_step("MergeExcelDocuments",dict(Template=styled_book(adm,validation="Absent!A1+_xlfn.IMAGE(A1)"),Name='"Rejected validation"'))
+    eq("unsafe validation refused even with missing sheet",bad["status"],"paused")
     assert sql("create table appdata.wr_excel(id integer primary key, code text, stamp text)")
     run = plugin_step("ImportExceltoDB",dict(Document=template,StartRow="1",TableName='"wr_excel"',Columns='{"code","stamp","id"}'))
     assert run["status"]=="completed",run

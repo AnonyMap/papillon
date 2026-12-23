@@ -133,6 +133,8 @@ fn with_lock(c: &mut Conn, key: i32, log: &crate::log::Log, f: impl FnOnce(&mut 
 const INDEXES: &[(&str, &str, &str)] = &[
     ("pp_monitor_order", "pp_process", "((status='paused') desc, started_at desc)"),
     ("pp_task_open_date", "pp_task", "(created_at desc) where status in ('assigned','accepted')"),
+    ("pp_task_open_deadline", "pp_task", "(deadline,created_at desc,id desc) where status in ('assigned','accepted')"),
+    ("pp_task_open_priority", "pp_task", "(priority,created_at desc,id desc) where status in ('assigned','accepted')"),
     ("pp_assignee_user", "pp_task_assignee", "(lower(id),task)"),
     ("pp_assignee_group", "pp_task_assignee", "(id,task) where kind='group'"),
 ];

@@ -1868,7 +1868,7 @@ function sheetPreview(id, file, height, disabled) {
       if (mine !== last) return;
       if (p.note) return fill(box, h('span', { class: 'muted' }, p.note));
       const cut = [p.more && `the first ${p.rows.length} rows` + (p.total ? ` of ${p.total.toLocaleString()}` : ''), p.wide && `the first ${p.rows[0].length} columns`].filter(Boolean).join(' and ');
-      fill(box, p.sheets.length > 1 && h('div', { class: 'sheet-tabs', role: 'group', 'aria-label': 'Sheets' }, p.sheets.map((name, i) =>
+      fill(box, p.warning && h('div', { class: 'muted' }, p.warning), p.sheets.length > 1 && h('div', { class: 'sheet-tabs', role: 'group', 'aria-label': 'Sheets' }, p.sheets.map((name, i) =>
         h('button', { type: 'button', class: 'btn small', 'aria-pressed': String(i === p.tab), onclick: () => show(i, true) }, name))),
       p.rows.length ? h('div', { class: 'scroll', role: 'region', tabindex: 0, 'aria-label': (p.sheets[p.tab] || file) + ' preview', style: { maxHeight: height, overflow: 'auto' } },
         h('table', { class: 'table' }, h('tbody', {}, p.rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))))

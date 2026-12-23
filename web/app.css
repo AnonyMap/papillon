@@ -543,6 +543,11 @@ button[aria-disabled=true] { opacity: .65; cursor: progress; }
 .list-table > .row input { flex: 1 1 12rem; max-width: 26rem; }
 :is(.list-table, .guidance) :is(td, .nm, a), .side-layout .head h1 { white-space: normal; overflow-wrap: anywhere; }
 .list-table td { max-width: 34rem; }
+@media (max-width: 540px) {
+  .inbox > form.row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .inbox > form.row :is(input[type=search], select) { min-width: 0; max-width: 100%; }
+  .inbox > form.row :is(input[type=search], select[aria-label="Sort tasks"]) { grid-column: 1 / -1; }
+}
 .problem-details summary { cursor: pointer; }
 .problem-details pre { max-height: 32vh; max-width: min(36rem, 70vw); white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; }
 

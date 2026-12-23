@@ -8,11 +8,19 @@ use roxmltree::Node;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+mod ranges;
+use ranges::Ranges;
+
+pub(super) const OMITTED: &str = "The merge omitted charts or references that could not be resolved within the source workbook.";
+
 #[derive(Default)]
 struct Book {
     sheets: Vec<(String,String,Option<&'static str>)>,
     names: HashSet<String>,
     styles: Formats,
+    defined: String,
+    globals: HashSet<String>,
+    omitted: bool,
     mac: Option<bool>,
     size: usize,
     start: Option<std::time::Instant>,
@@ -55,7 +63,10 @@ pub fn merge(h: &PHost, docs: &Value, template: &Value, data: &Value, name: &str
 
 impl Book {
     fn finish(self) -> Result<Vec<u8>> {
-        package(self.sheets, Some(self.styles.xml()), self.mac.unwrap_or(false))
+        let mut extra = String::new();
+        if !self.defined.is_empty() { write!(extra,"<definedNames>{}</definedNames>",self.defined)?; }
+        if self.omitted { write!(extra,"<!--{OMITTED}-->")?; }
+        package_with_names(self.sheets, Some(self.styles.xml()), self.mac.unwrap_or(false), &extra)
     }
     fn add(&mut self, files: &Parts, data: Option<&Value>, fill: Option<&Fill>, marking: &str) -> Result<()> {
         let source = xml(files.get("xl/workbook.xml").context("Missing workbook")?)?;
@@ -81,31 +92,39 @@ impl Book {
         ensure!(fill.is_none_or(|f| f.sheet < titles.len()), "No such template sheet");
         self.size += files.get("xl/styles.xml").map_or(0,Vec::len);
         ensure!(self.size <= 30 << 20, "Merged workbook too large");
+        let base = self.styles.0[6].len();
         let styles = self.styles.append(files)?;
         let strings = files.get("xl/sharedStrings.xml").map(|s| shared_strings(s)).transpose()?.unwrap_or_default();
-        let source = Source { styles, strings, names, data, mac };
+        let ranges = Ranges { dxfs: base..self.styles.0[6].len(), ..Ranges::default() };
+        let mut input = Source { styles, strings, names, data, mac, ranges };
+        let before = self.defined.len();
+        input.define(source.root_element(), self)?;
+        self.size += self.defined.len()-before;
+        self.omitted |= files.keys().any(|path| path.starts_with("xl/charts/")) || source.root_element().children().any(|n| n.is_comment() && n.text()==Some(OMITTED));
         let start = *self.start.get_or_insert_with(std::time::Instant::now);
         for (i,(title,state)) in titles.into_iter().enumerate() {
             ensure!(start.elapsed().as_secs() < 60, "These workbooks take too long to combine");
             let doc = xml(worksheet(files,&Value::Int(i as i64))?)?;
-            let body = source.sheet(doc.root_element(),fill.filter(|f| f.sheet == i),marking)?;
+            input.ranges.sheet = Some(i);
+            let body = input.sheet(doc.root_element(),fill.filter(|f| f.sheet == i),marking)?;
             self.size += body.len();
             ensure!(self.size <= 30 << 20, "Merged workbook too large");
             self.sheets.push((title,body,state));
         }
+        self.omitted |= input.ranges.omitted.get();
         Ok(())
     }
 }
 
 // Resource groups must precede the formats that refer to them. Reserve the
 // default font, the two standard fills, an empty border and Normal.
-const GROUPS: [&str;6] = ["numFmts","fonts","fills","borders","cellStyleXfs","cellXfs"];
-struct Formats([Vec<String>;6]);
+const GROUPS: [&str;7] = ["numFmts","fonts","fills","borders","cellStyleXfs","cellXfs","dxfs"];
+struct Formats([Vec<String>;7]);
 impl Default for Formats {
     fn default() -> Self {
         Self([vec![],vec!["<font/>".into()],vec![r#"<fill><patternFill patternType="none"/></fill>"#.into(),
             r#"<fill><patternFill patternType="gray125"/></fill>"#.into()],vec!["<border/>".into()],
-            vec!["<xf/>".into()],vec![r#"<xf xfId="0"/>"#.into()]])
+            vec!["<xf/>".into()],vec![r#"<xf xfId="0"/>"#.into()],vec![]])
     }
 }
 impl Formats {
@@ -118,14 +137,14 @@ impl Formats {
             let Some(group) = styles.root_element().children().find(|n| n.has_tag_name(*name)) else { continue };
             for item in group.children().filter(Node::is_element) {
                 ensure!(self.0[i].len() < 64000, "Too many workbook styles");
-                ensure!(item.has_tag_name(["numFmt","font","fill","border","xf","xf"][i]), "Invalid style resource");
+                ensure!(item.has_tag_name(["numFmt","font","fill","border","xf","xf","dxf"][i]), "Invalid style resource");
                 let mut attrs = vec![];
                 if i == 0 {
                     let key: usize = item.attribute("numFmtId").context("Missing format identifier")?.parse()?;
                     let id = self.0[i].len()+164;
                     custom.insert(key,id);
                     attrs.push(("numFmtId",id));
-                } else if i >= 4 {
+                } else if i == 4 || i == 5 {
                     for (attr,group) in [("fontId",1),("fillId",2),("borderId",3),("xfId",4)] {
                         if let Some(v) = item.attribute(attr) {
                             let n = v.parse::<usize>()?;
@@ -149,12 +168,13 @@ impl Formats {
     fn xml(self) -> String {
         let mut out = format!(r#"<styleSheet xmlns="{NS}">"#);
         for (name,items) in GROUPS.into_iter().zip(self.0) {
+            if name == "dxfs" { out.push_str(r#"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>"#); }
             if items.is_empty() { continue }
             write!(out,r#"<{name} count="{}">"#,items.len()).unwrap();
             for item in items { out.push_str(&item); }
             out.push_str(&format!("</{name}>"));
         }
-        out + r#"<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
+        out + "</styleSheet>"
     }
 }
 
@@ -177,6 +197,7 @@ fn element(out: &mut String, node: Node, replace: &[(&str,usize)]) -> Result<()>
 }
 
 struct Source<'a> {
+    ranges: Ranges,
     styles: Vec<usize>,
     strings: Strings,
     names: HashMap<String,String>,
@@ -298,6 +319,7 @@ impl Source<'_> {
         if let Some(merged) = root.children().find(|n| n.has_tag_name("mergeCells")) {
             element(&mut out,merged,&[])?;
         }
+        self.rules(root, &mut out)?;
         out.push_str(marking);
         Ok(out + "</worksheet>")
     }
@@ -324,27 +346,7 @@ impl Source<'_> {
         Ok(())
     }
     fn formula(&self, text: &str) -> Result<String> {
-        // Rewrite references to renamed sheets, skipping quoted Excel strings.
-        // An external workbook or DDE reference cannot travel with this file.
-        static TOKENS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        let tokens = TOKENS.get_or_init(|| regex::Regex::new(r##""(?:[^"]|"")*"|#(?:REF|VALUE|DIV/0|NUM|NULL|SPILL|CALC)!|'(?:[^']|'')*'!|[\w.]+!|[\[\]|]|(?i:\b(?:WEBSERVICE|DDE|RTD|CALL|REGISTER\.ID|HYPERLINK|IMAGE|COPILOT|IMPORT(?:DATA|XML|HTML|FEED|RANGE))\s*\()"##).unwrap());
-        ensure!(text.len() <= 32768, "Formula too long");
-        let mut out = String::new();
-        let mut at = 0;
-        for token in tokens.find_iter(text) {
-            let s = token.as_str();
-            // Text, and errors such as #REF!
-            if s.starts_with(['"','#']) { continue }
-            let name = s.strip_suffix('!').context("External formulas aren't supported")?;
-            let raw = name.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')).unwrap_or(name).replace("''","'");
-            let title = self.names.get(&raw.to_lowercase()).context("Unknown formula sheet")?;
-            if *title == raw { continue }
-            out.push_str(&text[at..token.start()]);
-            write!(out,"'{}'!",title.replace('\'',"''"))?;
-            at = token.end();
-        }
-        out.push_str(&text[at..]);
-        Ok(out)
+        self.rewrite(text, self.ranges.sheet, false, &mut vec![])?.context("Unknown formula sheet")
     }
 }
 
@@ -372,7 +374,7 @@ mod tests {
 
     #[test]
     fn formula_references_and_literals() {
-        let source = Source { styles: vec![0], strings: Strings::default(), data: None, mac: false,
+        let source = Source { ranges: Ranges::default(), styles: vec![0], strings: Strings::default(), data: None, mac: false,
             names: [("a's".into(),"A's (2)".into()),("sum".into(),"Sum (2)".into())].into() };
         assert_eq!(source.formula(r#"IF(Sum!A1,"Sum!A1",'A''s'!B3)"#).unwrap(),
             r#"IF('Sum (2)'!A1,"Sum!A1",'A''s (2)'!B3)"#);
@@ -385,7 +387,7 @@ mod tests {
 
     #[test]
     fn fill_preserves_formula_and_sparse_cells() {
-        let source = Source { styles: vec![0,4], strings: Strings::default(), data: None, mac: true, names: HashMap::new() };
+        let source = Source { ranges: Ranges::default(), styles: vec![0,4], strings: Strings::default(), data: None, mac: true, names: HashMap::new() };
         let xml = xml(br#"<worksheet><sheetData><row r="3"><c r="B3" s="1"/><c r="C3"><f>B3+1</f><v>3</v></c>
             <c r="F3"><v>7</v></c></row></sheetData></worksheet>"#).unwrap();
         let result = QueryResult { columns: vec![Value::text("day"),Value::text("name")],

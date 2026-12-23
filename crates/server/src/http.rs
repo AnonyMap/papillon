@@ -278,7 +278,8 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("GET", ["home"]) => tx(app, &u, |h| {
             let sites: Vec<J> = h.reg.of("site").iter().filter(|o| h.can(o) >= Level::Viewer).map(|o| json!({ "name": ui::site_name(h, o), "url": o.data["urlStub"], "description": o.description, "accent": ui::site_color(h, o, "accentColor") })).collect();
             let reports: Vec<J> = h.reg.of("report").iter().filter(|o| h.can(o) >= Level::Viewer && o.data["task"] != true).map(|o| json!({ "name": o.name, "url": o.data["urlStub"], "description": o.description })).collect();
-            Ok(Resp::json(json!({ "sites": sites, "reports": reports, "tasks": tasks(h)?, "mentions": crate::news::alerts(h)?, "replyAlerts": crate::replies::alerts(h)?, "processAlerts": crate::proc::alerts(h)?, "quickTasks": crate::proc::has_quick_tasks(h)?, "branding": admin::branding(&mut h.c.borrow_mut())? })))
+            let (tasks, more) = tasks(h, Some(r))?;
+            Ok(Resp::json(json!({ "sites": sites, "reports": reports, "tasks": tasks, "moreTasks": more, "mentions": crate::news::alerts(h)?, "replyAlerts": crate::replies::alerts(h)?, "processAlerts": crate::proc::alerts(h)?, "quickTasks": crate::proc::has_quick_tasks(h)?, "branding": admin::branding(&mut h.c.borrow_mut())? })))
         }),
         ("POST", ["reply-alerts", id, "dismiss"]) => tx(app, &u, |h| {
             h.c.borrow_mut().execute("delete from pp_reply_alert where username=$1 and reply=$2", &[&u.username, &id.parse::<i64>()?])?;
@@ -297,7 +298,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("POST", ["grids", "filters"]) => tx(app, &u, |h| Ok(Resp::json(ui::grid_filters(h, &r.json()?)?))),
         ("GET", ["grids", "export"]) => tx(app, &u, |h| ui::export_grid(h, &r.q("screen").unwrap_or_default(), &r.q("id").unwrap_or_default(), r.q("format"))),
         ("GET", ["records", rt, "export"]) => tx(app, &u, |h| ui::export(h, rt, r.q("screen"), r.q("format"))),
-        ("GET", ["tasks"]) => tx(app, &u, |h| Ok(Resp::json(json!(tasks(h)?)))),
+        ("GET", ["tasks"]) => tx(app, &u, |h| Ok(Resp::json(json!(tasks(h, Some(r))?.0)))),
         ("GET", ["news"]) => tx(app, &u, |h| crate::news::list(h, r)),
         ("POST", ["news"]) => tx(app, &u, |h| crate::news::post(h, &r.json()?)),
         ("POST", ["news", id, "comments"]) => tx(app, &u, |h| crate::news::comment(h, id, &r.json()?)),
@@ -332,7 +333,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             let color = |k: &str| ui::site_color(h, &o, k);
             let name = ui::site_name(h, &o);
             let pic = |k: &str| o.data[k].as_str().filter(|u| h.reg.get(u).is_some_and(|d| h.can(&d) >= Level::Viewer)).map(String::from);
-            let mine = if set("tasksInSitesVisibility") == "HIDDEN" || set("tasksInSitesVisibility").is_empty() { J::Null } else { json!(tasks(h)?.len()) };
+            let mine = if set("tasksInSitesVisibility") == "HIDDEN" || set("tasksInSitesVisibility").is_empty() { J::Null } else { json!(tasks(h, None)?.0.len()) };
             let profile = admin::profile(&mut h.c.borrow_mut(), &set("cssProfile"))?;
             let mut site = json!({ "name": name, "showName": set("showName") != "false", "pages": pages, "logo": pic("logo"), "favicon": pic("favicon"), "tasks": mine,
                 "style": { "cssProfile": profile, "accentColor": color("accentColor"), "headerBackgroundColor": color("headerBackgroundColor"), "selectedColor": color("selectedTabBackgroundColor"), "layout": set("primaryNavLayoutType"), "nav": set("navigationBarStyle"), "buttonShape": set("buttonShape"), "inputShape": set("inputShape"), "dialogShape": set("dialogShape"), "buttonCase": set("buttonLabelCase"),
@@ -484,9 +485,37 @@ pub fn can_download(h: &PHost, id: &str) -> Result<bool> {
     }
     Ok(false)
 }
-fn tasks(h: &PHost) -> Result<Vec<J>> {
+fn tasks(h: &PHost, request: Option<&Req>) -> Result<(Vec<J>, bool)> {
+    let param = |key| request.and_then(|r| r.q(key)).unwrap_or_default();
+    let limit = match param("size").as_str() { "" => 200i64, n => n.parse::<i64>()?.clamp(1, 200) };
+    let offset = match param("offset").as_str() { "" => 0i64, n => n.parse::<u32>()? as i64 };
+    let order = match param("sort").as_str() {
+        "" | "newest" => "",
+        "deadline" => "t.deadline nulls last,",
+        "priority" => "t.priority,",
+        _ => anyhow::bail!("Unknown task order"),
+    };
+    let priority = match param("priority").as_str() {
+        "" => None, "0" => Some(0i32), "1" => Some(1), "2" => Some(2),
+        _ => anyhow::bail!("Unknown task priority"),
+    };
+    let overdue = param("overdue") == "true";
+    let search = param("q");
+    let q = search.trim();
+    let id = q.parse::<i64>().ok();
     let g: Vec<String> = h.user.groups.iter().cloned().collect();
-    Ok(h.c.borrow_mut().query("select t.id,t.name,p.name,t.created_at,p.id,t.deadline,t.priority,p.held_by<>'{}' from pp_task t join pp_process p on p.id=t.process where t.status in ('assigned','accepted') and exists (select 1 from pp_task_assignee a where a.task=t.id and ((a.kind='user' and lower(a.id)=lower($1)) or (a.kind='group' and a.id=any($2)))) order by t.created_at desc limit 200", &[&h.user.username, &g])?.iter().map(|r| json!({ "id": r.get::<_, i64>(0), "name": r.get::<_, String>(1), "process": r.get::<_, String>(2), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(3), "deadline": r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(5), "priority": r.get::<_, i32>(6), "processPaused": r.get::<_,bool>(7) })).collect())
+    let sql = format!("select t.id,t.name,p.name,t.created_at,p.id,t.deadline,t.priority,p.held_by<>'{{}}'
+        from pp_task t join pp_process p on p.id=t.process
+        where t.status in ('assigned','accepted')
+        and exists (select 1 from pp_task_assignee a where a.task=t.id and
+            ((a.kind='user' and lower(a.id)=lower($1)) or (a.kind='group' and a.id=any($2))))
+        and ($3::int is null or t.priority=$3) and (not $4 or t.deadline < now())
+        and ($5='' or t.id=$6 or p.id=$6 or strpos(lower(t.name),lower($5))>0 or strpos(lower(p.name),lower($5))>0)
+        order by {order} t.created_at desc,t.id desc limit $7 offset $8");
+    let mut rows = h.c.borrow_mut().query(&sql, &[&h.user.username, &g, &priority, &overdue, &q, &id, &(limit+1), &offset])?;
+    let more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    Ok((rows.iter().map(|r| json!({ "id": r.get::<_, i64>(0), "name": r.get::<_, String>(1), "process": r.get::<_, String>(2), "at": r.get::<_, chrono::DateTime<chrono::Utc>>(3), "deadline": r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(5), "priority": r.get::<_, i32>(6), "processPaused": r.get::<_,bool>(7) })).collect(), more))
 }
 /// The notice people accept before signing in, when `login.notice` is set.
 /// Read at the point of use, so a change in the admin console reaches every node at once.
