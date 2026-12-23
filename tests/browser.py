@@ -290,6 +290,15 @@ with sync_playwright() as p:
     idle.clock.fast_forward(int(delay) + 1000)
     expect(stay).to_be_visible()
     done("idle warning renews the session and warns again")
+    # Someone who types without sending anything is at work
+    with idle.expect_response("**/suite/api/me"): stay.click()
+    expect(stay).to_have_count(0)
+    idle.evaluate("document.body.append(document.createElement('textarea'))"); idle.clock.fast_forward(int(delay / 2))
+    with idle.expect_response("**/suite/api/me") as renewed: idle.locator("body > textarea").press_sequentially("a long letter")
+    assert renewed.value.ok and "x-idle" not in renewed.value.request.headers
+    idle.clock.fast_forward(int(delay / 2) + 1000); expect(stay).to_have_count(0)
+    idle.clock.fast_forward(int(delay / 2)); expect(stay).to_be_visible()
+    done("typing keeps the session, and an untouched page warns again")
     # Another tab may have kept the session alive. The page asks, without extending it
     lead = minutes * 60000 - delay
     with idle.expect_response("**/suite/api/me") as asked: idle.clock.fast_forward(int(lead) + 2000)

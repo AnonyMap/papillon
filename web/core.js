@@ -24,7 +24,7 @@ export function fill(el, ...kids) { el.replaceChildren(...kids.flat(9).filter(k 
 export const session = { user: null, csrf: null, version: '' };
 // When this session ends, as far as this page knows: without use (`due`), and in any case (`limit`)
 const timers = {};
-let warning, told = false, ended = false, due = Infinity, limit = Infinity;
+let warning, told = false, ended = false, due = Infinity, limit = Infinity, since = 0;
 function later(name, at, f) {
   clearTimeout(timers[name]);
   if (!Number.isFinite(at)) return;
@@ -37,7 +37,7 @@ function keepTime(idle, ends) {
   warning?.close(); warning = null;
   if (!idle) { due = limit = Infinity; told = false; later('warn', due); later('end', due); return; }
   if (ends != null) limit = Date.now() + ends * 1000;
-  due = Math.min(Date.now() + idle * 1000, limit);
+  since = Date.now(); due = Math.min(since + idle * 1000, limit);
   // For short idle limits, warn halfway through the session.
   const lead = (session.idleMinutes > 5 ? 5 : session.idleMinutes / 2) * 60000;
   if (due < limit) later('warn', due - lead, () => {
@@ -83,8 +83,17 @@ function clearPage() {
 }
 /** The session is over: clears the page and shows the sign-in page. */
 function endSession() { clearPage(); ended = true; route(); }
-let used = Date.now();
-for (const k of ['pointerdown', 'keydown', 'input']) addEventListener(k, () => { used = Date.now(); }, true);
+let used = Date.now(), asked = 0;
+/** The person is doing something here, or in a tab this page runs. */
+export function inUse(e) {
+  // Not an event a redraw sends itself
+  if (!e.isTrusted) return;
+  used = Date.now();
+  // Typing in a long field sends nothing, but the person is at work: tell the server, at most once a minute
+  if (!session.user || used - Math.max(since, asked) < Math.min(session.idleMinutes * 15000, 60000)) return;
+  asked = used; api('GET', 'me').catch(() => {});
+}
+for (const k of ['pointerdown', 'keydown', 'input']) addEventListener(k, inUse, true);
 /** When the person last did something here. */
 export const lastUse = () => used;
 export class ApiError extends Error { constructor(m, code, at) { super(m); this.code = code; this.at = at; } }

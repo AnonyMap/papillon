@@ -1,6 +1,6 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
 import { styledEditor, styledText, keepEditor } from './styled.js';
-import { timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog, confirmBox } from './core.js';
+import { inUse, timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog, confirmBox } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
 /** Milliseconds as days and time, the way expressions show an interval: 1 02:03:04 */
@@ -2199,6 +2199,7 @@ export function runScreen(el, opened, o) {
             // This page runs the tab, which would stay open with its data when this page is gone
             if (tab) {
               tab.addEventListener('pagehide', close, { once: true }); addEventListener('pagehide', close);
+              for (const k of ['pointerdown', 'keydown']) tab.addEventListener(k, inUse, true);
             }
             started = true;
             return;
