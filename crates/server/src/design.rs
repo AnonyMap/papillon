@@ -437,6 +437,7 @@ fn bulk(app: &App, u: &User, application: Option<&str>, body: J) -> Result<J> {
     let mut order: Vec<_> = ids.iter().copied().enumerate().collect();
     if matches!(action, "resume" | "cancel") { order.sort_by_key(|&(_, id)| id); }
 
+    let replayed = results.iter().all(|r| !r.is_null());
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     for (index, id) in order {
         if !results[index].is_null() { continue }
@@ -491,7 +492,7 @@ fn bulk(app: &App, u: &User, application: Option<&str>, body: J) -> Result<J> {
         } else if std::time::Instant::now() > end { skipped() } else { answer(tx(app, u, apply)) };
     }
     let done = results.iter().filter(|r| r["ok"] == true).count();
-    Ok(json!({"done":done,"refused":results.len()-done,"results":results}))
+    Ok(json!({"done":done,"refused":results.len()-done,"replayed":replayed,"results":results}))
 }
 
 fn monitor(h: &PHost, app: Option<&str>, page: u32, search: &str, archive_only: bool) -> Result<J> {

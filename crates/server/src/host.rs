@@ -151,7 +151,7 @@ impl<'a> PHost<'a> {
     }
     // Let the source page the result. Keep field references usable by rules
     // forwarding filters and sorts to a different type or to todatasubset.
-    fn rule_page(&self, t: &Table, id: &str, q: &Fields, restricted: bool) -> R<QueryResult> {
+    fn rule_page(&self, t: &Table, id: &str, q: &Fields, full: Option<&Table>) -> R<QueryResult> {
         fn names(t: &Table, v: &Value) -> R<Value> {
             Ok(match v {
                 Value::Obj(f) if f.kind == "recordField" => {
@@ -164,51 +164,86 @@ impl<'a> PHost<'a> {
                 _ => v.clone(),
             })
         }
-        // The source applies these before paging. Never let it resolve a raw
-        // field name against the unprojected data, even in a nested OR.
-        fn visible(t: &Table, v: &Value, disjunction: bool) -> R<Value> {
-            if v.is_null() { return Ok(Value::Null) }
-            if let Value::List(items) = v {
-                let mut kept = vec![];
-                for item in items.iter().filter(|x| !x.is_null()) {
-                    let x = visible(t, item, false)?;
-                    if !x.is_null() { kept.push(x) }
-                    else if disjunction { return Ok(Value::Null) }
-                }
-                return Ok(if kept.is_empty() { Value::Null } else { Value::list(kept) })
+        // The source applies these before paging, so conditions on hidden fields leave before it runs, with the same
+        // outcome as in SQL (records.rs, filter_at): they hold for every row, and a search with nothing to look in finds none
+        enum Kept { Skip, All, Nothing, Some(Value) }
+        struct Seen<'a> { t: &'a Table, full: &'a Table }
+        impl Seen<'_> {
+            /// The visible field's name, None for a hidden one. A field that isn't there at all is an error
+            fn field(&self, v: &Value) -> R<Option<Value>> {
+                let name = match v {
+                    Value::Obj(f) if f.kind == "recordField" => f.id.split_once('/').filter(|(root, _)| *root == self.t.id).map(|(_, field)| field),
+                    Value::Text(s) => Some(s.as_ref()),
+                    _ => None,
+                }.ok_or_else(|| ExprError::new("Choose a field on this record type"))?;
+                let col = self.full.col(name)?;
+                Ok(self.t.cols.iter().any(|c| c.name == col.name).then(|| Value::text(&col.name)))
             }
-            let Some(map) = v.fields() else { return err("Use a filter or sort descriptor for this source") };
-            let mut out = Fields::new();
-            let mut condition = false;
-            let or = arg(map, "operator").to_text().eq_ignore_ascii_case("or") && !arg(map, "#search").truthy();
-            for (k, value) in map {
-                let next = match k.to_ascii_lowercase().as_str() {
-                    "field" => {
-                        let name = match value {
-                            Value::Obj(f) if f.kind == "recordField" => f.id.split_once('/').filter(|(root, _)| *root == t.id).map(|(_, field)| field),
-                            Value::Text(s) => Some(s.as_ref()),
-                            _ => None,
-                        };
-                        let Some(col) = name.and_then(|n| t.col(n).ok()) else { return Ok(Value::Null) };
-                        condition = true;
-                        Value::text(&col.name)
-                    }
-                    "filters" | "logicalexpressions" => {
-                        if value.is_empty() { continue }
-                        let x = visible(t, value, or)?;
-                        if x.is_null() {
-                            if or { return Ok(Value::Null) }
-                            continue
-                        }
-                        condition = true;
-                        x
-                    }
-                    _ => value.clone(),
+            fn all(items: Vec<Kept>) -> Kept {
+                let (mut kept, mut some) = (vec![], false);
+                for x in items { match x { Kept::Skip => (), Kept::All => some = true, Kept::Nothing => return Kept::Nothing, Kept::Some(v) => kept.push(v) } }
+                if !kept.is_empty() { Kept::Some(Value::list(kept)) } else if some { Kept::All } else { Kept::Skip }
+            }
+            fn filter(&self, v: &Value, skip_empty: bool) -> R<Kept> {
+                if v.is_null() { return Ok(Kept::Skip) }
+                if let Value::List(items) = v { return Ok(Self::all(items.iter().map(|x| self.filter(x, skip_empty)).collect::<R<_>>()?)) }
+                let Some(map) = v.fields() else { return err("Use a filter or sort descriptor for this source") };
+                let with = |changes: Vec<(&str, Value)>| {
+                    let mut out: Fields = map.iter().filter(|(k, _)| !changes.iter().any(|(c, _)| k.eq_ignore_ascii_case(c))).map(|(k, v)| (k.clone(), v.clone())).collect();
+                    out.extend(changes.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.to_string(), v)));
+                    Value::map(out)
                 };
-                out.insert(k.clone(), next);
+                if arg(map, "#t").to_text() == "queryLogicalExpression" {
+                    let search = arg(map, "#search").truthy();
+                    let skip = skip_empty || arg(map, "ignoreFiltersWithEmptyValues").truthy();
+                    let mut parts = vec![];
+                    for key in ["filters", "logicalExpressions"] {
+                        for x in arg(map, key).items() {
+                            if search && x.field("field").is_some_and(|f| matches!(self.field(f), Ok(None))) { continue }
+                            parts.push((key, self.filter(&x, skip)?));
+                        }
+                    }
+                    if parts.is_empty() && search { return Ok(Kept::Nothing) }
+                    let op = arg(map, "operator").to_text().to_uppercase();
+                    let or = op == "OR";
+                    if !matches!(op.as_str(), "OR" | "AND" | "NAND" | "") { return err(format!("Unknown logical operator {op}")) }
+                    if parts.iter().all(|(_, x)| matches!(x, Kept::Skip)) { return Ok(Kept::Skip) }
+                    // One of these settles the group: a condition that always holds in OR, one that never does in AND
+                    let settled = parts.iter().any(|(_, x)| if or { matches!(x, Kept::All) } else { matches!(x, Kept::Nothing) });
+                    let (mut filters, mut groups) = (vec![], vec![]);
+                    for (key, x) in parts { if let Kept::Some(v) = x { if key == "filters" { filters.push(v) } else { groups.push(v) } } }
+                    if settled || filters.is_empty() && groups.is_empty() {
+                        return Ok(if (or == settled) != (op == "NAND") { Kept::All } else { Kept::Nothing })
+                    }
+                    let list = |v: Vec<Value>| if v.is_empty() { Value::Null } else { Value::list(v) };
+                    return Ok(Kept::Some(with(vec![("filters", list(filters)), ("logicalExpressions", list(groups))])))
+                }
+                if map.iter().any(|(k, w)| k.eq_ignore_ascii_case("applyWhen") && !w.truthy()) { return Ok(Kept::Skip) }
+                let op = arg(map, "operator").to_text().to_lowercase();
+                let value = arg(map, "value");
+                let blank = value.is_empty() && !matches!(op.as_str(), "is null" | "not null");
+                if blank && skip_empty { return Ok(Kept::Skip) }
+                let Some(name) = self.field(arg(map, "field"))? else {
+                    return match op.as_str() {
+                        "in" if blank && matches!(value, Value::List(_)) => Ok(Kept::Nothing),
+                        "not in" if blank && matches!(value, Value::List(_)) => Ok(Kept::All),
+                        _ if blank => err("The filter on this record field has no value. Use applyWhen, or “is null”"),
+                        _ => Ok(Kept::All),
+                    }
+                };
+                Ok(Kept::Some(with(vec![("field", name)])))
             }
-            Ok(if condition { Value::map(out) } else { Value::Null })
+            fn sort(&self, v: &Value) -> R<Value> {
+                let mut out = vec![];
+                for x in v.items().iter().filter(|x| !x.is_null()) {
+                    let Some(map) = x.fields() else { return err("Use a filter or sort descriptor for this source") };
+                    let Some(name) = self.field(arg(map, "field"))? else { continue };
+                    out.push(Value::map(map.iter().map(|(k, v)| (k.clone(), if k.eq_ignore_ascii_case("field") { name.clone() } else { v.clone() })).collect()));
+                }
+                Ok(if out.is_empty() { Value::Null } else { Value::list(out) })
+            }
         }
+        let seen = full.map(|full| Seen { t, full });
         if self.in_source.replace(true) { return err("A record source cannot query another rule-backed source") }
         let result = (|| {
             let rule = self.reg.get(id).filter(|r| r.kind == "rule" && self.can(r) >= Level::Viewer)
@@ -225,19 +260,29 @@ impl<'a> PHost<'a> {
             if start < 1 || batch < -1 { return err("Use a positive startIndex and a nonnegative batchSize, or -1 for all rows") }
             let limit = if batch < 0 { 10000 } else { batch.min(10000) };
             let sort = p.field("sort").cloned().unwrap_or(Value::Null);
-            let sort = if restricted { visible(t, &sort, false)? } else { sort };
+            let sort = match &seen { Some(s) => s.sort(&sort)?, None => sort };
             let paging = Value::map([("startIndex".into(), Value::Int(start)), ("batchSize".into(), Value::Int(limit)), ("sort".into(), names(t, &sort)?)].into());
             let raw = arg(q, "filters");
-            let filters = if restricted { names(t, &visible(t, raw, false)?)? } else { names(t, raw)? };
+            let filters = match &seen {
+                None => names(t, raw)?,
+                Some(s) => match s.filter(raw, false)? {
+                    Kept::Some(v) => names(t, &v)?,
+                    Kept::Skip | Kept::All => Value::Null,
+                    Kept::Nothing => {
+                        let total = if matches!(arg(q, "fetchTotalCount"), Value::Bool(false)) { -1 } else { 0 };
+                        return Ok(QueryResult { columns: vec![], rows: vec![], ids: vec![], total, start, batch, sort })
+                    }
+                },
+            };
             let accepts = |k: &str| rule.params.iter().any(|(name, _)| name.eq_ignore_ascii_case(k));
             if !filters.is_empty() && !accepts("filters") && (identifier.is_null() || !accepts("identifier")) {
                 return err("The source rule needs a filters input")
             }
-            if !restricted && !arg(q, "searchText").is_empty() && !accepts("searchText") { return err("The source rule needs a searchText input") }
+            if full.is_none() && !arg(q, "searchText").is_empty() && !accepts("searchText") { return err("The source rule needs a searchText input") }
             let args = rule.params.iter().map(|(k, _)| match k.to_lowercase().as_str() {
                 "paginginfo" => paging.clone(), "filters" => filters.clone(),
                 // A free-text search implemented by the rule may use any source column.
-                "searchtext" if restricted => Value::Null,
+                "searchtext" if full.is_some() => Value::Null,
                 "identifier" | "searchtext" | "fetchtotalcount" => arg(q, k).clone(),
                 _ => Value::Null,
             }).collect();
@@ -1698,11 +1743,11 @@ impl Host for PHost<'_> {
             }
             let g = self.guards()?;
             // Fields hidden from this person can't be read, filtered, sorted or grouped
-            let before = t.cols.len();
+            let full = Table::source_rule(&o).map(|_| t.clone());
             let t = g.strip(t);
             if let Some(id) = Table::source_rule(&o) {
                 if g.contains_key(&o.uuid) { return err("A rule-backed source cannot enforce this row restriction") }
-                return self.rule_page(&t, id, &q, before != t.cols.len())
+                return self.rule_page(&t, id, &q, full.as_ref().filter(|f| f.cols.len() != t.cols.len()))
             }
             records::query(&mut **self.c.borrow_mut(), &self.reg, &t, &q, &g, &self.reader())
         });

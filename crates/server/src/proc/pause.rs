@@ -49,6 +49,10 @@ pub fn control(h: &PHost, id: i64, action: &str) -> Result<()> {
             if holds.is_empty() { return deny(409, "This process isn't paused") }
             if holds != [id] { return deny(409, "Resume the parent process first") }
             h.c.borrow_mut().execute("update pp_process set held_by=array_remove(held_by,$1) where id=any($2)", &[&id,&ids])?;
+            // A node from before the update gives up on jobs it isn't allowed to run
+            let keys: Vec<String> = ids.iter().map(i64::to_string).collect();
+            h.c.borrow_mut().execute("update pp_job set run_at=now(), attempts=0, error=null where run_at='infinity' and error like '%is paused%'
+                and kind in ('timer','delay','escalation') and payload->>'process'=any($1)", &[&keys])?;
             let pending = h.c.borrow_mut().query("select id,pending_children from pp_process
                 where id=any($1) and held_by='{}' and pending_children<>'[]' order by id desc", &[&ids])?;
             for row in pending {

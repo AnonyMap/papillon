@@ -25,18 +25,23 @@ impl Source<'_> {
         let original: HashSet<_> = nodes.clone().filter_map(|n| n.attribute("name")).map(str::to_lowercase).collect();
         for node in nodes {
             let raw = node.attribute("name").context("Missing range name")?;
-            ensure!(!raw.is_empty() && raw.encode_utf16().count() <= 255 && raw.chars().all(|c| c.is_alphanumeric() || matches!(c,'_'|'.'|'\\')), "Invalid range name");
+            // Letters of every alphabet. A name with anything else is left behind like one that points outside
+            let odd = raw.is_empty() || raw.encode_utf16().count() > 255 || !raw.chars().all(|c| c.is_alphanumeric() || matches!(c,'_'|'.'|'\\'));
             let scope = node.attribute("localSheetId").map(str::parse::<usize>).transpose()?;
             let id = defs.len();
             ensure!(id < 10000 && self.ranges.ids.insert((scope,raw.to_lowercase()),id).is_none(), "Too many or duplicate defined names");
             let mut name = raw.to_owned();
+            if odd { self.ranges.dropped.insert(id); }
             if let Some(i) = scope {
                 if i >= self.names.len() { self.ranges.dropped.insert(id); }
             } else {
-                let mut suffix = 1;
-                while (suffix > 1 && original.contains(&name.to_lowercase())) || !book.globals.insert(name.to_lowercase()) {
-                    suffix += 1;
-                    name = format!("{}_{suffix}",raw.chars().take(120).collect::<String>());
+                let base: String = raw.chars().take(120).collect();
+                let mut renamed = false;
+                while (renamed && original.contains(&name.to_lowercase())) || !book.globals.insert(name.to_lowercase()) {
+                    let suffix = book.suffixes.entry(base.to_lowercase()).or_insert(1);
+                    *suffix += 1;
+                    renamed = true;
+                    name = format!("{base}_{suffix}");
                 }
             }
             self.ranges.names.push(name);
@@ -73,7 +78,7 @@ impl Source<'_> {
         static TOKENS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         static CHECK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         // Scan separately so a name token cannot swallow e.g. _xlfn.IMAGE.
-        let check = CHECK.get_or_init(|| regex::Regex::new(r##""(?:[^"]|"")*"|'(?:[^']|'')*'!|[\[\]|]|(?i:\b(?:WEBSERVICE|DDE|RTD|CALL|REGISTER\.ID|HYPERLINK|IMAGE|COPILOT|IMPORT(?:DATA|XML|HTML|FEED|RANGE))\s*\()"##).unwrap());
+        let check = CHECK.get_or_init(|| regex::Regex::new(r##""(?:[^"]|"")*"|'(?:[^']|'')*'!|[\[\]|]|(?i:\b(?:WEBSERVICE|DDE|RTD|CALL|EXEC|REGISTER(?:\.ID)?|HYPERLINK|IMAGE|COPILOT|IMPORT(?:DATA|XML|HTML|FEED|RANGE))\s*\(|\b_xleta\.(?:WEBSERVICE|RTD|CALL|HYPERLINK|IMAGE|COPILOT|IMPORT))"##).unwrap());
         let tokens = TOKENS.get_or_init(|| regex::Regex::new(r##""(?:[^"]|"")*"|#(?:REF|VALUE|DIV/0|NUM|NULL|SPILL|CALC)!|'(?:[^']|'')*'!|[\w.]+!|[\w.$\\]+"##).unwrap());
         ensure!(text.len() <= 32768, "Formula too long");
         for m in check.find_iter(text) {
@@ -169,7 +174,8 @@ impl Source<'_> {
                     ensure!(id < self.ranges.dxfs.len(), "Unknown conditional format");
                     (self.ranges.dxfs.start+id).to_string()
                 }
-                "val" if name == "cfvo" && node.attribute("type") == Some("formula") =>
+                // Excel keeps references here for every type, not only for formulas
+                "val" if name == "cfvo" && !a.value().bytes().all(|b| b.is_ascii_digit() || matches!(b,b'.'|b'-')) =>
                     self.rule_formula(a.value(),keep)?,
                 _ => a.value().to_owned(),
             };
@@ -251,8 +257,32 @@ mod tests {
     }
 
     #[test]
+    fn thresholds_and_many_alike_names() {
+        let mut files = input("Data!$A$1","TRUE","1");
+        let scale = |val: &str| format!(r#"<conditionalFormatting sqref="A1"><cfRule type="colorScale" priority="3"><colorScale><cfvo type="num" val="{val}"/><cfvo type="max"/></colorScale></cfRule></conditionalFormatting><dataValidations"#);
+        let sheet = String::from_utf8(files["xl/worksheets/sheet1.xml"].clone()).unwrap();
+        let mut put = |val: &str| { files.insert("xl/worksheets/sheet1.xml".into(),sheet.replacen("<dataValidations",&scale(val),1).into_bytes()); files.clone() };
+        let mut book = Book::default();
+        for _ in 0..2 { book.add(&put("Amount"),None,None,"").unwrap(); }
+        assert!(book.sheets[0].1.contains(r#"val="Amount""#) && book.sheets[1].1.contains(r#"val="Amount_2""#));
+        assert!(Book::default().add(&put("[Book.xlsx]S!A1"),None,None,"").is_err());
+        assert!(Book::default().add(&put("WEBSERVICE(A1)"),None,None,"").is_err());
+
+        // Ten thousand names that start alike, twice, one of them with a character Papillon leaves behind
+        let base = "a".repeat(130);
+        let names: String = (0..9995).map(|i| format!(r#"<definedName name="{base}{i}">1</definedName>"#)).chain(["<definedName name=\"Wh?t\">1</definedName>".into()]).collect();
+        let mut files = put("1");
+        let wb = String::from_utf8(files["xl/workbook.xml"].clone()).unwrap().replace("<definedNames>",&format!("<definedNames>{names}"));
+        files.insert("xl/workbook.xml".into(),wb.into_bytes());
+        let began = std::time::Instant::now();
+        let mut book = Book::default();
+        for _ in 0..3 { book.add(&files,None,None,"").unwrap(); }
+        assert!(book.omitted && !book.defined.contains("Wh?t") && began.elapsed().as_secs() < 20, "{:?}", began.elapsed());
+    }
+
+    #[test]
     fn refused_in_all_formula_locations() {
-        for bad in ["Gone!A1+WEBSERVICE(A1)", "_xlfn.IMAGE(A1)", "'[Book.xlsx]Data'!A1", "DDE(A1)", "Table[Col]"] {
+        for bad in ["Gone!A1+WEBSERVICE(A1)", "_xlfn.IMAGE(A1)", "'[Book.xlsx]Data'!A1", "DDE(A1)", "Table[Col]", "MAP(A1,_xleta.WEBSERVICE)", "EXEC(1)"] {
             for files in [input(bad,"1","2"),input("1",bad,"2"),input("1","2",bad)] {
                 let error = Book::default().add(&files,None,None,"").unwrap_err();
                 assert!(error.to_string().contains("External formulas"),"{bad}: {error}");

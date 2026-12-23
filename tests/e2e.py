@@ -1255,6 +1255,15 @@ def exercise_rule_fields(adm, dee, sql):
         eq("hidden source filter ignored",query(dee,"filters:"+f+","),rows)
         eq("nested hidden source filter ignored",query(dee,'filters:a!queryLogicalExpression(operator:"OR",filters:'+f+'),'),rows)
         eq("hidden source sort ignored",query(dee,sort=f",a!sortInfo({key},true)"),rows)
+    # The same outcomes as on a table
+    memo, two = 'a!queryFilter(field:"memo",operator:"=",value:"Ant"%s)', 'a!queryFilter(field:"id",operator:"=",value:2)'
+    both = lambda op, *f: 'filters:a!queryLogicalExpression(operator:"%s",filters:{%s}),' % (op, ",".join(f))
+    eq("a hidden condition that is switched off doesn't decide an OR",query(dee,both("OR",memo % ",applyWhen:false",two)),rows[1:])
+    eq("a hidden condition holds in an OR",query(dee,both("OR",memo % "",two)),rows)
+    eq("a hidden condition holds in an AND",query(dee,both("AND",memo % "",two)),rows[1:])
+    eq("not a hidden condition finds nothing",query(dee,both("NAND",memo % "")),[])
+    code, body = dee("POST","/suite/api/studio/test",dict(expression="a!queryRecordType(recordType:'recordType!RFS Items',filters:a!queryFilter(field:\"mem\",operator:\"=\",value:1),pagingInfo:a!pagingInfo(1,10))"))
+    check("a field that isn't there is an error, not every row",code==400 and "no field named mem" in body["error"],body)
     eq("visible source sort remains",query(dee,sort=',a!sortInfo("title",true)'),rows[::-1])
     eq("hidden sort leaves the visible tie breaker",query(dee,sort=',{a!sortInfo("memo",false),a!sortInfo("title",true)}'),rows[::-1])
     eq("visible source filter reaches the rule",query(dee,'filters:a!queryFilter(field:"id",operator:"=",value:2),'),rows[1:])
@@ -9756,7 +9765,7 @@ def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
         eq("the summary identifies each outcome",[(x["id"],x["ok"]) for x in result["results"]],list(zip(ids,[True,False,True])))
     finally:
         assert sql("drop trigger test_refuse_pause on pp_process; drop function test_refuse_pause()")
-    eq("the same refusal survives removal of the trigger",adm("POST",endpoint,pause),(200,result))
+    eq("the same refusal survives removal of the trigger",adm("POST",endpoint,pause),(200,result | dict(replayed=True)))
     # One process is in the middle of a slow step
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(1) as pool:
@@ -9790,11 +9799,11 @@ def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
     retry = dict(action="retry",ids=stopped+[other],key=f"retry-{other}")
     with ThreadPoolExecutor(2) as pool:
         replies = list(pool.map(lambda _: adm("POST",endpoint,retry),range(2)))
-    eq("overlapping retries share the result",replies[0],replies[1])
+    eq("overlapping retries share the result",*[r[1].get("results") for r in replies])
     code, answer = replies[0]
     assert code==200, answer
     eq("only the two stopped steps ran",answer["done"],2)
-    eq("lost reply is returned again",adm("POST",endpoint,retry),replies[0])
+    eq("lost reply is returned again, and says so",adm("POST",endpoint,retry),(200,answer | dict(replayed=True)))
     for change in (dict(action="cancel"),dict(ids=stopped[::-1])):
         eq("cannot change a keyed request",adm("POST",endpoint,{**retry,**change})[0],409)
     eq("cannot change a keyed request's application",adm("POST",scoped,retry)[0],409)

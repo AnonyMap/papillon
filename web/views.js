@@ -445,6 +445,7 @@ function processActivity(box, app, data, filter) {
     const r = await stay(api('POST', url + '?' + new URLSearchParams(scope), pending.get(selection)));
     pending.delete(selection);
     dialog(actions[verb], [h('p', {}, r.done + ' done, ' + r.refused + ' refused.'),
+      r.replayed && h('p', { class: 'notice' }, 'This is the answer to your earlier try, which did go through. Nothing was done a second time. To do it again, choose Apply once more.'),
       listTable(['Process ID', 'Result', 'Details'], r.results.map(x => [x.id, x.ok ? 'Done' : 'Refused', x.message]))], [['Close', () => {}]], 'big');
     if (results.isConnected) await monitor(app, filter);
   }, 'small primary');

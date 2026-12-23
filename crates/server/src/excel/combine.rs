@@ -20,6 +20,8 @@ struct Book {
     styles: Formats,
     defined: String,
     globals: HashSet<String>,
+    /// The last number given to names that start alike, so many of them don't each count from one
+    suffixes: HashMap<String,usize>,
     omitted: bool,
     mac: Option<bool>,
     size: usize,
@@ -97,11 +99,11 @@ impl Book {
         let strings = files.get("xl/sharedStrings.xml").map(|s| shared_strings(s)).transpose()?.unwrap_or_default();
         let ranges = Ranges { dxfs: base..self.styles.0[6].len(), ..Ranges::default() };
         let mut input = Source { styles, strings, names, data, mac, ranges };
+        let start = *self.start.get_or_insert_with(std::time::Instant::now);
         let before = self.defined.len();
         input.define(source.root_element(), self)?;
         self.size += self.defined.len()-before;
         self.omitted |= files.keys().any(|path| path.starts_with("xl/charts/")) || source.root_element().children().any(|n| n.is_comment() && n.text()==Some(OMITTED));
-        let start = *self.start.get_or_insert_with(std::time::Instant::now);
         for (i,(title,state)) in titles.into_iter().enumerate() {
             ensure!(start.elapsed().as_secs() < 60, "These workbooks take too long to combine");
             let doc = xml(worksheet(files,&Value::Int(i as i64))?)?;

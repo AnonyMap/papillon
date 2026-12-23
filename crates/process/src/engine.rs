@@ -592,6 +592,7 @@ impl<'a> Engine<'a> {
                 "seconds" => secs += v, _ => (),
             }
         }
+        if !(months + days + secs).is_finite() { return Err(ExprError::new("A wait needs a finite amount of time")) }
         let now = self.host.now();
         // Never round-trip elapsed waits through an ambiguous local hour.
         if months.trunc() != 0.0 || days.trunc() != 0.0 {
