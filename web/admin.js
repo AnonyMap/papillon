@@ -1,7 +1,7 @@
 import { processVariables, entryControl, fieldValue } from './render.js';
 import { term, setTerminology } from './terms.js';
 // Admin console, for whoever runs the servers.
-import { processSteps, pauseButton, processStatus, quickTasks, visit, stay, Left, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, loadProblem, problemDetails, field, input, select, dialog, ago, bytes, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
+import { setGuard, processSteps, pauseButton, processStatus, quickTasks, visit, stay, Left, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, loadProblem, problemDetails, field, input, select, dialog, ago, bytes, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
 const enc = encodeURIComponent, PAGES = { overview: 'Overview', get health() { return term('healthcheck'); }, branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', files: 'Unused files', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 let drawing = 0;
 export async function open([p = 'overview', x]) {
@@ -9,16 +9,23 @@ export async function open([p = 'overview', x]) {
   const f = V[p]; if (!f) throw new Error('There is no such page.');
   const here = visit(), mine = ++drawing;
   const reload = () => again(here);
-  let body;
-  try { body = await f(x, reload); }
+  let body, dirty;
+  const watch = read => {
+    const initial = JSON.stringify(read());
+    dirty = () => JSON.stringify(read()) !== initial;
+  };
+  try { body = await f(x, reload, watch); }
   catch (e) {
     if (!session.user || e.code == null) throw e;
-    body = [head(PAGES[p]), loadProblem(PAGES[p], reload)];
+    body = p === 'processes' && x && e.code === 404
+      ? [head('Process not found'), h('p', { role: 'alert' }, e.message), link('/suite/admin/processes', 'View processes')]
+      : [head(PAGES[p]), loadProblem(PAGES[p], reload)];
   }
   here();
   // Two changes in a row read the lists twice. The first answer can come last
   if (mine !== drawing) return;
-  shell('admin', h('div', { class: 'side-layout' }, h('nav', { class: 'side-nav', 'aria-label': 'Admin console' }, Object.entries(PAGES).map(([k, l]) => { const a = link('/suite/admin/' + k, l); if (k === p) a.setAttribute('aria-current', 'page'); return a; })), h('div', {}, body)), PAGES[p]);
+  shell('admin', h('div', { class: 'side-layout admin-console' }, h('nav', { class: 'side-nav', 'aria-label': 'Admin console' }, Object.entries(PAGES).map(([k, l]) => { const a = link('/suite/admin/' + k, l); if (k === p) a.setAttribute('aria-current', 'page'); return a; })), h('div', {}, body)), PAGES[p]);
+  if (dirty) setGuard(dirty);
   if (p === 'logs') { const e = document.querySelector('.log'); if (e) e.scrollTop = e.scrollHeight; }
 }
 const head = (t, d, ...b) => h('div', { class: 'head' }, h('div', {}, h('h1', {}, t), d && h('p', {}, d)), h('div', { class: 'row' }, b));
@@ -35,7 +42,11 @@ const secret = (t, note, s) => dialog(t, [h('p', {}, note), h('p', { class: 'out
 // Keep only one page of rows (including email bodies) in the browser.
 // Cursors belong to the submitted filters, even while the next search is being typed.
 async function historyList(list, hint, statuses, render) {
-  const search = input('', { type: 'search', placeholder: hint.replace(/^./, c => c.toUpperCase()), 'aria-label': 'Filter rows by ' + hint });
+  // Back restores this entry's filters and cursor stack, never the rows themselves.
+  const remember = list === 'processes' || list === 'audit', user = session.user.username;
+  const saved = history.state?.adminList;
+  const previous = remember && saved?.list === list && saved.user === user ? saved : null;
+  const search = input(previous?.q || '', { type: 'search', placeholder: hint.replace(/^./, c => c.toUpperCase()), 'aria-label': 'Filter rows by ' + hint });
   const initial = list === 'processes' ? new URLSearchParams(location.search).get('status') : '';
   const status = statuses && select([['', 'All statuses'], ...statuses], initial, { 'aria-label': 'Status', onchange: act(reset) });
   const results = h('div', {}), count = h('span', { role: 'status', tabindex: -1 });
@@ -69,15 +80,22 @@ async function historyList(list, hint, statuses, render) {
     }
     if (mine !== request) return;
     filters = query; cursors = pages; next = data.next;
-    if (list === 'processes' && query.status !== (new URLSearchParams(location.search).get('status') || '')) history.replaceState({}, '', location.pathname + '?status=' + enc(query.status));
+    if (remember) {
+      const url = new URL(location.href);
+      if (list === 'processes') {
+        if (query.status) url.searchParams.set('status', query.status);
+        else url.searchParams.delete('status');
+      }
+      history.replaceState({ ...history.state, adminList: { list, user, q: query.q, pages } }, '', url);
+    }
     newer.hidden = !pages.length; older.hidden = !next;
     count.textContent = `Page ${pages.length + 1} · ${data.rows.length} shown. ${next ? 'Older results available.' : 'No older results.'}`;
-    fill(results, render(data.rows, act(() => load(filters, cursors))));
+    fill(results, render(data.rows, act(() => load(filters, cursors)), data));
     const scroll = results.querySelector('.scroll');
     if (scroll) { scroll.tabIndex = 0; scroll.setAttribute('role', 'region'); scroll.setAttribute('aria-label', PAGES[list] || 'Sign-ins'); }
     if (focus) count.focus();
   }
-  await reset();
+  await load({ q: search.value, status: status?.value || '' }, previous?.pages || [], false);
   return h('div', { class: 'list-table' },
     h('form', { class: 'row', role: 'search', onsubmit: act(e => { e.preventDefault(); return reset(); }) },
       search, status, h('button', { type: 'submit', class: 'btn' }, 'Search')),
@@ -99,7 +117,7 @@ const V = {
         table(['Finding', 'Count', 'Object or page', 'Advice'], rows(s).map(f => [f.check, String(f.count), link(f.href, f.object), f.advice]), 'No findings.')])];
   },
   async overview() {
-    const d = await api('GET', 'admin/overview'), warn = [d.paused && [`${d.paused} processes stopped on an error`, 'processes?status=paused'], d.failedJobs && [`${d.failedJobs} background jobs gave up`, 'jobs'], d.late && [`${d.late} background jobs are late. Is an engine node running?`, 'jobs'], !d.smtp && d.held && [`${d.held} emails are held because no mail server is set`, 'outbox'], d.nodes.some(n => !n.up && !(n.seenAt < '1971')) && ['A node is down', 'overview']].filter(Boolean);
+    const d = await api('GET', 'admin/overview'), warn = [d.paused && [`${d.paused} processes stopped on an error`, 'processes?status=paused'], d.failedJobs && [`${d.failedJobs} background jobs gave up`, 'jobs'], d.late && [`${d.late} background jobs are late. Is an engine node running?`, 'jobs'], d.urlWarning && [d.urlWarning, 'health'], d.mailFailures && [`Email delivery problems: ${d.mailFailures}`, 'outbox'], !d.smtp && d.held && [`${d.held} emails are held because no mail server is set`, 'outbox'], d.nodes.some(n => !n.up && !(n.seenAt < '1971')) && ['A node is down', 'overview']].filter(Boolean);
     return [head('Overview'), warn.length ? h('ul', { class: 'notice', style: { paddingLeft: '30px' } }, warn.map(([t, l]) => h('li', {}, link('/suite/admin/' + l.split('?')[0], t)))) : h('p', { class: 'up' }, 'No problems found.'),
       h('section', { class: 'block' }, h('h2', {}, 'Nodes'), table(['Name', 'Address', 'Roles', 'Version', 'Started', 'State'], d.nodes.map(n => [n.name, n.address, n.roles, n.version || '–', ago(n.startedAt), h('span', { class: n.up ? 'up' : 'down' }, n.up ? 'Up' : n.seenAt ? (n.seenAt < '1971' ? 'Stopped' : `Down since ${ago(n.seenAt)}`) : 'Never started')]))),
       h('section', { class: 'block' }, h('h2', {}, 'System'), kv([['Papillon', d.version], ['PostgreSQL', d.postgres], ['Database size', `${(d.dbBytes / 1048576).toFixed(1)} MB`], ['Active users', d.users], ['Design objects', d.objects], ['Running processes', d.active]]))];
@@ -146,12 +164,13 @@ const V = {
         p.name + (p.name === data.default ? ' (default)' : ''), p.font || 'Inherit', p.size || 'Inherit',
         h('div', { class: 'row' }, btn('Edit', () => edit(p), 'small'), btn('Delete', () => remove(p), 'small'))]))];
   },
-  async branding(_, reload) {
+  async branding(_, reload, watch) {
     const saved = await api('GET', 'branding'), name = input(saved.name, { maxlength: 100, placeholder: 'Papillon' });
     const file = h('input', { type: 'file', accept: 'image/png,image/jpeg' }), preview = h('img', { alt: 'Logo preview', height: 56 });
     const colours = { accentColor: 'Accent colour', headerBackgroundColor: 'Header colour', backgroundColor: 'Background colour' };
     const inputs = Object.fromEntries(Object.keys(colours).map(k => [k, input(saved[k], { placeholder: '#46708C', maxlength: 7 })]));
     let logo;
+    watch(() => [name.value, ...Object.values(inputs).map(x => x.value), logo ?? saved.logoHash ?? '', file.value]);
     const show = () => { preview.src = logo === undefined ? environmentLogo(saved) : logo || '/suite/static/logo.svg'; };
     show();
     const save = btn('Save branding', async () => {
@@ -189,7 +208,7 @@ const V = {
       dialog('Default time zone', field('Time zone', zone), [['Cancel', () => {}], ['Save', async () => {
         await stay(api('PUT', 'admin/zone', { zone: zone.value })); location.reload();
       }, 'primary']]);
-    }), btn('New user', () => edit(), 'primary')), table(['Username', 'Name', 'Email', 'Role', 'Last sign-in', ''], l.map(u => [u.username, `${u.firstName} ${u.lastName}`, u.email, u.active ? [u.role, u.expires && h('div', { class: 'muted small' }, 'Until ' + u.expires)] : h('span', { class: 'down' }, u.expires && u.expires <= new Date().toISOString().slice(0, 10) ? 'Expired' : 'Turned off'), ago(u.lastLogin), h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, u.locked && btn('Unlock', async () => {
+    }), btn('New user', () => edit(), 'primary')), table(['Username', 'Name', 'Email', 'Role', 'Last sign-in', ''], l.map(u => [u.username, `${u.firstName} ${u.lastName}`, u.email, u.active ? [u.role, u.expires && h('div', { class: 'muted small' }, 'Until ' + u.expires)] : h('span', { class: 'down' }, u.expires && u.expires <= new Date().toISOString().slice(0, 10) ? 'Expired' : 'Turned off'), ago(u.lastLogin), h('div', { class: 'row' }, u.locked && btn('Unlock', async () => {
       if (!await confirmBox(`Unlock ${u.username}?`, 'This clears the account lock and any shared address locks from recent sign-ins. The password stays the same.', 'Unlock')) return;
       await api('POST', `admin/users/${enc(u.username)}/unlock`); toast('Account unlocked'); reload();
     }, 'small'), btn('Change', () => edit(u), 'small'), session.twoStep && btn('Reset two-step', async () => {
@@ -293,7 +312,7 @@ const V = {
         }))),
       h('section', { class: 'block' }, h('h2', {}, 'Rules'), kv([['Password form', p.passwords ? 'Shown' : 'Hidden. /suite/?signin=native shows it'], ['Shortest password', `${p.minPassword} characters`], ['Locked after', `${p.maxFailures} failed attempts, for ${p.lockoutMinutes} minutes`], ['Signed out after', `${p.idle} idle minutes (administrators ${p.adminIdle}), and after ${p.hours} hours in any case`]]), h('p', { class: 'muted' }, 'Change these with the login.*, password.* and session.* settings. A directory or provider applies its own password rules to its people.'))];
   },
-  async calendar(_, reload) {
+  async calendar(_, reload, watch) {
     const names = await api('GET', 'admin/calendars');
     const name = new URLSearchParams(location.search).get('name') || 'Default';
     const address = n => '/suite/admin/calendar?name=' + enc(n);
@@ -312,7 +331,7 @@ const V = {
     const remove = async () => {
       if (!await confirmBox('Delete ' + name + '?', 'Expressions using this calendar will fail.')) return;
       await stay(api('DELETE', path));
-      go(address('Default'));
+      setGuard(null); go(address('Default'));
     };
     const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
     const checks = days.map((_, i) => h('input', { type: 'checkbox', checked: cal.days.includes(i + 1) }));
@@ -322,6 +341,7 @@ const V = {
       return field(label, x);
     };
     const holidays = h('textarea', { rows: 6, placeholder: '2026-12-25', value: cal.holidays.join('\n') });
+    watch(() => [zone.value, ...checks.map(c => c.checked), start.value, end.value, holidays.value]);
     const save = async () => {
       const selected = checks.flatMap((c, i) => c.checked ? [i + 1] : []);
       if (!selected.length) return toast('Choose at least one working day', true);
@@ -333,12 +353,18 @@ const V = {
         (start.value ? end : start).focus();
         return toast('Close after opening on the same day', true);
       }
-      await api('PUT', path, { zone: zone.value, days: selected, start: start.value + ':00', end: end.value + ':00', holidays: holidays.value.split(/\s+/).filter(Boolean) });
+      const dates = [];
+      for (const [i, line] of holidays.value.split('\n').entries()) {
+        if (!line.trim()) continue;
+        try { dates.push(fieldValue('Date', line)); }
+        catch (e) { holidays.focus(); return toast(`Holidays, line ${i + 1}: ${e.message}`, true); }
+      }
+      await api('PUT', path, { zone: zone.value, days: selected, start: start.value + ':00', end: end.value + ':00', holidays: dates });
       toast('Business calendar saved');
       await reload();
     };
     return [head('Business calendar', 'Use the calendar name as the last argument to functions such as caladdhours.', btn('New calendar', create)),
-      h('div', { class: 'row' }, field('Calendar', select(names, name, { onchange: e => go(address(e.target.value)) })), field('Time zone', zone),
+      h('div', { class: 'row' }, field('Calendar', select(names, name, { onchange: e => { const next = e.target.value; e.target.value = name; go(address(next)); } })), field('Time zone', zone),
         name.toLowerCase() !== 'default' && btn('Delete calendar', remove, 'small danger')),
       h('section', { class: 'block' }, h('h2', {}, 'Working days'),
         h('div', { class: 'row' }, days.map((day, i) => h('label', { class: 'one' }, checks[i], day))),
@@ -390,7 +416,7 @@ const V = {
     return [head('Processes'), await historyList('processes', 'process, ID, model or initiator',
       [['active', 'Active'], ['held', 'Paused'], ['paused', 'Stopped on an error'], ['completed', 'Completed'], ['cancelled', 'Cancelled']], (l, reload) => {
       const go = (p, a) => async () => { if (a === 'cancel' && !await confirmBox(`Cancel ${p.name}?`, 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await api('POST', `admin/processes/${p.id}/${a}`); reload(); };
-      return table(['Process', 'Status', 'Started', ''], l.map(p => [h('div', {}, link('/suite/admin/processes/' + p.id, p.name), h('div', { class: 'muted' }, p.model ? p.model + ' · v' + p.version : 'Deleted model')), h('div', {}, h('span', { class: { paused: 'down', completed: 'up' }[p.status] || '' }, processStatus(p)), (p.tokens || []).filter(t => t.state === 'error').map(t => problemDetails(t.message))), `${ago(p.startedAt)} by ${p.initiator}`, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, pauseButton(p, reload), repairButton(p, reload), upgradeButton(p, reload), !p.held && p.status === 'paused' && btn('Try again', go(p, 'retry'), 'small'), ['active', 'paused'].includes(p.status) && btn('Cancel', go(p, 'cancel'), 'small danger'))]), 'No processes found.');
+      return table(['Process', 'Status', 'Started', ''], l.map(p => [h('div', {}, link('/suite/admin/processes/' + p.id, p.name), h('div', { class: 'muted' }, p.model ? p.model + ' · v' + p.version : 'Deleted model')), h('div', {}, h('span', { class: { paused: 'down', completed: 'up' }[p.status] || '' }, processStatus(p)), (p.tokens || []).filter(t => t.state === 'error').map(t => problemDetails(t.message))), `${ago(p.startedAt)} by ${p.initiator}`, h('div', { class: 'row' }, pauseButton(p, reload), repairButton(p, reload), upgradeButton(p, reload), !p.held && p.status === 'paused' && btn('Try again', go(p, 'retry'), 'small'), ['active', 'paused'].includes(p.status) && btn('Cancel', go(p, 'cancel'), 'small danger'))]), 'No processes found.');
     })];
   },
   async jobs() {
@@ -447,11 +473,14 @@ const V = {
   },
   async outbox() {
     return [head('Email', 'Everything apps sent. Without a mail server (smtp.host), messages are held here. Once there is one, send the held ones from here.'),
-      await historyList('outbox', 'recipient, subject, message or error', [['held', 'Held'], ['queued', 'Queued'], ['sent', 'Sent'], ['failed', 'Failed']], (l, reload) => {
+      await historyList('outbox', 'recipient, subject, message or error', [['held', 'Held'], ['queued', 'Queued'], ['sent', 'Sent'], ['failed', 'Failed']], (l, reload, { setup }) => {
         // Held mail can be old. Nothing leaves until someone here says so
         const send = async id => { const { queued } = await api('POST', 'admin/outbox/send', id ? { id } : {}); toast(`${queued} on the way`); reload(); };
-        return [l.some(m => m.status === 'held') && btn('Send all held', () => dialog('Send all held email?', h('p', {}, 'Every held message goes out now, including old ones not listed here.'), [['Cancel', () => {}], ['Send', () => send()]])),
-          table(['To', 'Subject', 'Status', 'When', ''], l.map(m => [m.to, m.subject, [m.status, problemDetails(m.error, 'Delivery details')], ago(m.at), h('div', { class: 'row' }, btn('Read', () => dialog(m.subject || 'Message', h('p', { class: 'pre' }, m.body)), 'small'), m.status === 'held' && btn('Send', () => send(m.id), 'small'))]), 'No messages found.')];
+        return [setup && h('p', { class: 'notice' }, setup), !setup && l.some(m => m.status === 'held') && btn('Send all held', () => dialog('Send all held email?', h('p', {}, 'Every held message goes out now, including old ones not listed here.'), [['Cancel', () => {}], ['Send', () => send()]])),
+          table(['To', 'Subject', 'Status', 'When', ''], l.map(m => [m.to, m.subject, [m.status,
+            m.jobError && h('div', { class: 'down' }, m.jobError),
+            m.jobError && h('div', {}, m.retryAt ? 'Next attempt: ' + new Date(m.retryAt).toLocaleString(undefined, { timeZone: timeZone(), timeZoneName: 'short' }) : 'Retries stopped. See Background jobs.'),
+            problemDetails(m.error, 'Delivery details')], ago(m.at), h('div', { class: 'row' }, btn('Read', () => dialog(m.subject || 'Message', h('p', { class: 'pre' }, m.body)), 'small'), !setup && m.status === 'held' && btn('Send', () => send(m.id), 'small'))]), 'No messages found.')];
       })];
   },
   async files(_, reload) {

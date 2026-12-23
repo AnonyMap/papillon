@@ -157,6 +157,16 @@ export function dialog(title, body, buttons = [], cls = '') {
       d.querySelector('.dialog-messages')?.replaceChildren();
       if (await fn() !== false) close();
     }) }, label)))] : []));
+  // Only text the person edited counts. Ignore searches and fields removed by a redraw.
+  const original = new WeakMap(), edited = new WeakSet();
+  const typing = 'textarea, input:is([type=text], [type=email], [type=password], [type=url], [type=tel], [type=number], :not([type]))';
+  d.querySelectorAll(typing).forEach(x => original.set(x, x.value));
+  d.addEventListener('beforeinput', ({ target }) => {
+    if (target.matches(typing) && !original.has(target)) original.set(target, target.value);
+  });
+  d.addEventListener('input', ({ target }) => { if (target.matches(typing)) edited.add(target); });
+  d.hasDraft = () => [...d.querySelectorAll(typing)].some(x => edited.has(x) && x.value !== (original.get(x) ?? ''));
+  d.addEventListener('cancel', e => { if (d.hasDraft() && !confirm('Discard your changes?')) e.preventDefault(); });
   d.addEventListener('close', () => d.remove());
   document.body.append(d); d.showModal();
   return { close, el: d };
@@ -263,7 +273,7 @@ export function columnHead(label) {
 }
 export function table(heads, rows, empty = 'Nothing here yet.') {
   if (!rows.length) return h('p', { class: 'empty' }, empty);
-  return h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, heads.map(columnHead))), h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))));
+  return h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, heads.map(columnHead))), h('tbody', {}, rows.map(r => h('tr', {}, r.map((c, i) => h('td', { 'data-heading': typeof heads[i] === 'string' && heads[i] || null }, c)))))));
 }
 
 // Administrative lists are snapshots. Filter the entire result before
@@ -485,14 +495,16 @@ let shown = location.href;
 let guard = null;
 /** `f` returns true while there are unsaved changes. */
 export const setGuard = f => { guard = f; };
-export const canLeave = () => !guard?.() || confirm('You have changes that aren’t saved. Leave anyway?');
+const dialogDraft = () => [...document.querySelectorAll('dialog[open]')].some(d => d.hasDraft?.());
+const leavePage = dirty => !dirty || confirm('You have changes that aren’t saved. Leave anyway?');
+export const canLeave = () => leavePage(guard?.());
 export const link = (path, ...kids) => h('a', { href: path, onclick: e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); go(path); } }, kids);
 addEventListener('popstate', () => {
   // The browser has already changed the address: staying puts it back
-  if (!canLeave()) { history.pushState({}, '', shown); return; }
+  if (!leavePage(guard?.() || dialogDraft())) { history.pushState({}, '', shown); return; }
   guard = null; route();
 });
-addEventListener('beforeunload', e => { if (guard?.()) e.preventDefault(); });
+addEventListener('beforeunload', e => { if (guard?.() || dialogDraft()) e.preventDefault(); });
 
 export function mount(el, title, brand = 'Papillon') {
   const favicon = $('link[rel=icon]');

@@ -411,12 +411,13 @@ def exercise_process_races(adm, ben, b, model, started, step, param):
             select string_agg(kind,',' order by kind) from due""")=="escalation,timer"
     pid, cid = begin()
     task = sql_one(f"select id from pp_task where process={cid}")
+    before_mail = sql_one("select coalesce(max(id),0) from pp_outbox")
     def assign(n):
         return adm("POST",f"/suite/api/tasks/{task}/reassign",dict(username="ana"),node=n)
     eq("repeating an administrator handoff changes the owner once",sorted(contend(a,b,[assign]*8)),[200]+[409]*7)
     eq("the handoff names the new owner",sql_one(f"select status,owner from pp_task where id={task}"),"accepted|ana")
     # Node b has assignment email turned off.
-    mail = sql_one(f"select count(*) from pp_outbox where body like '%/suite/tasks/{task}' and recipients like '%ana@example.com%'")
+    mail = sql_one(f"select count(*) from pp_outbox where id>{before_mail} and subject like 'New task: %' and recipients like '%ana@example.com%'")
     check("the new owner gets at most one notification",mail in ("0","1"),mail)
     assert control(cid,"cancel")(a)[0]==200
     codes = contend(a,b,[control(pid,"retry")]*8)
@@ -4514,6 +4515,9 @@ def main():
         publish(m)
         setting = "/suite/api/admin/settings/process.alerts"
         assert adm("PUT",setting,{"value":"ana"})[0]==200
+        for bad in ("nobody-here", "group:missing-group"):
+            c, error = adm("PUT",setting,{"value":"ana,"+bad})
+            check("unknown alert recipient rejected",c==400 and bad in str(error),error)
         pid = start()
         endpoint = f"/suite/api/processes/{pid}/repair"
         eq("system default gets error",len(alert_list(ana)),1)
@@ -4570,9 +4574,12 @@ def main():
         assignees=[{"kind":"group","value":groups["EQ Approvers"]}, {"kind":"user","value":"ben"}]), step(2, "core.1", "End", [])]
     assert adm("PUT", S+"objects/"+mid, {"version":obj["version"], "model":obj["model"]})[0] == 200
     def group_mail(node, addresses):
+        before = int(sql_one("select coalesce(max(id),0) from pp_outbox"))
         assert Screen(adm, kind="start", model=mid).send("Start", node=node)[0] == 200
         task = next(t for t in ben("GET", "/suite/api/tasks")[1] if t["name"] == "Group mail")
-        mail = [x["to"] for x in adm("GET", "/suite/api/admin/outbox")[1] if x["subject"] == "New task: Group mail" and x["body"].endswith(f"/suite/tasks/{task['id']}")]
+        messages = [x for x in adm("GET", "/suite/api/admin/outbox")[1] if x["subject"] == "New task: Group mail" and x["id"] > before]
+        check("no relative task links without server.url",all("/suite/tasks/" not in x["body"] for x in messages))
+        mail = [x["to"] for x in messages]
         eq("one private notification per eligible person", sorted(mail), addresses)
         assert Screen(ben, kind="task", id=task["id"]).send("Done")[0] == 200
     group_mail(a, ["ben@example.com", "zed@example.com"])
@@ -4919,7 +4926,8 @@ def main():
     def install(who, data):
         return who("POST", endpoint, b'--up\r\nContent-Disposition: form-data; name="file"; filename="stars.zip"\r\n\r\n'+data+b'\r\n--up--\r\n',content_type="multipart/form-data; boundary=up")
     eq("designer cannot install a component",install(dee,stars())[0],403)
-    eq("invalid component rejected",install(adm,b"not a zip")[0],400)
+    c, error = install(adm,b"not a zip")
+    check("invalid component explains ZIP format",c==400 and "ZIP" in str(error) and "Office" not in str(error),error)
     eq("administrator installs stars",install(adm,stars())[0],200)
     def renamed(name):
         src = zipfile.ZipFile(io.BytesIO(stars())); out = io.BytesIO()
@@ -5682,6 +5690,8 @@ def main():
     o = adm("GET", S + "objects/" + incoming)[1]
     assert adm("PUT", S + "objects/" + incoming, {"version": o["version"], "roles": {"INITIATOR": {"users": ["ben"]}}})[0] == 200
     boxes = "/suite/api/admin/mailboxes"
+    c, error = adm("POST",boxes,{})
+    check("missing mailbox user names Run as",c==400 and "Run as" in str(error),error)
     eq("mailboxes are for administrators", dee("GET", boxes)[0], 403)
     cfg = dict(host="127.0.0.1", port=port(), username="testuser", password="wrong", tls=False,
                enabled=True, model=incoming, runAs="ben")
@@ -9625,6 +9635,21 @@ def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
         check("process search includes "+q, any(str(p["id"])==pid for p in found))
     eq("search cannot reveal masked login names",adm("GET",base+"logins?page=1&q=unlisted-secret")[1]["rows"],[])
     eq("mail body can find older mail",len(adm("GET",base+"outbox?page=1&q=old%20mail")[1]["rows"]),50)
+    check("overview explains missing public address","server.url" in adm("GET",base+"overview")[1]["urlWarning"])
+    check("checkup flags missing public address",any(f["check"]=="Missing server.url" for f in adm("GET",base+"health")[1]["findings"]))
+    setup = adm("GET",base+"outbox?page=1")[1]["setup"]
+    check("held mail explains configuration and restart","PAPILLON_SMTP_HOST" in setup and "restart" in setup)
+    assert sql("""with m as (insert into pp_outbox(recipients,subject,body,status,error)
+        values ('a@example.test','Retry check','test','queued','Refused: b@example.test') returning id)
+        insert into pp_job(kind,payload,run_at,error) select 'email-full',jsonb_build_object('id',id),now()+interval '1 day','SMTP offline' from m""")
+    def retry():
+        return adm("GET",base+"outbox?page=1&q=SMTP%20offline")[1]["rows"][0]
+    m = retry()
+    check("queued mail shows both errors and retry",m["jobError"]=="SMTP offline" and m["retryAt"] and m["error"]=="Refused: b@example.test",m)
+    check("overview flags delivery problems",adm("GET",base+"overview")[1]["mailFailures"]>0)
+    assert sql("update pp_job set run_at='infinity' where error='SMTP offline'")
+    eq("exhausted delivery has no next attempt",retry()["retryAt"],None)
+    assert sql("delete from pp_job where error='SMTP offline'; delete from pp_outbox where subject='Retry check'")
     eq("legacy calls still return a list",type(adm("GET",base+"outbox")[1]),list)
     assert sql(f"""delete from pp_outbox where starts_with(subject,'{marker}') or subject='{marker.replace("%_","XX")}';
         delete from pp_job where starts_with(kind,'{marker}');
@@ -10022,14 +10047,16 @@ def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
     first = task(1,[2],allowsBack=True)
     first.update(name="Group review",notify=True,assignees=[dict(kind="group",value=team["uuid"])])
     first["to"][0]["chained"] = True
+    before_mail = int(sql_one("select coalesce(max(id),0) from pp_outbox"))
     path, _ = model("Group back",[step(0,"core.0",[1]),first,task(2,[3]),step(3,"core.1",[])])
     c, x = adm("POST",path+"/start",dict(inputs={}))
     assert c == 200, x
     tid = int(sql_one(f"""select id from pp_task where process={x["id"]}"""))
-    def notices(task_id):
+    def notices():
         return sorted(m["to"] for m in adm("GET",base+"outbox?page=1&q=Group%20review")[1]["rows"]
-            if m["body"].endswith(f"/suite/tasks/{task_id}"))
-    initial = notices(tid)
+            if m["subject"] == "New task: Group review" and m["id"] > before_mail)
+    initial = notices()
+    before_mail = int(sql_one("select max(id) from pp_outbox"))
     check("the original assignment notifies both reviewers",{"ben@example.com","zed@example.com"} <= set(initial),initial)
     assert adm("POST",f"/suite/api/tasks/{tid}/accept",{})[0]==200
     c, result = Screen(adm,kind="task",id=tid).send("Done")
@@ -10038,9 +10065,9 @@ def exercise_history_and_waits(adm, ben, sql, sql_one, designer):
     assert c == 200, back
     reopened = back["task"]
     eq("reopened task is already private",sql_one(f"select status,owner,notify from pp_task where id={reopened}"),"accepted|admin|t")
-    eq("going back sends no new group mail",notices(reopened),[])
+    eq("going back sends no new group mail",notices(),[])
     assert adm("POST",f"/suite/api/tasks/{reopened}/return",{})[0]==200
-    eq("explicit return still notifies the group",notices(reopened),initial)
+    eq("explicit return still notifies the group",notices(),initial)
     assert adm("POST",base+f'processes/{x["id"]}/cancel',{})[0]==200
 
     section("PowerPoint text preview")
