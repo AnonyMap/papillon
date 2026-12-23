@@ -750,7 +750,7 @@ def layout(g, url):
     import io, zipfile
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("word/document.xml", "<p><t>Review &amp; sign</t></p>")
+        z.writestr("word/document.xml", "<document><body><p><r><t>Review &amp; sign</t></r></p></body></document>")
     ids = g.evaluate("""async bytes => {
         const {api} = await import('/suite/static/core.js');
         const files = new FormData();
@@ -762,9 +762,9 @@ def layout(g, url):
       a!documentViewerField(document: "{ids[1]}"),
       a!richTextDisplayField(value: {{a!richTextIcon("file-word-o", "Word"),
         a!richTextIcon("calendar-check", "Booked"), a!richTextIcon("paper-plane", "Sent")}})}}""")
-    expect(ui.frame_locator("iframe").locator("body")).to_contain_text("Review & sign")
+    expect(ui.locator(".word-preview")).to_contain_text("Review & sign")
     expect(ui.locator(".document-card").last).to_contain_text("Accounts.xls")
-    expect(ui.locator("iframe")).to_have_count(1)
+    expect(ui.locator("iframe")).to_have_count(0)
     with g.expect_download() as download:
         ui.get_by_role("link", name="Download document").first.click()
     assert download.value.suggested_filename == "Draft.docx"
