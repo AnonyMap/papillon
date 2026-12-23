@@ -6,7 +6,7 @@ use crate::deploy;
 use crate::host::PHost;
 use crate::http::{deny, tx, Http, Req, Resp};
 use crate::store::{self, Obj};
-use crate::studio::{card, create, level_of, need, refs_of, row_secured, unreferenced};
+use crate::studio::{card, choice, create, level_of, need, refs_of, row_secured, unreferenced};
 use crate::App;
 use anyhow::{anyhow, bail, Result};
 use papillon_package::{object, Object};
@@ -31,8 +31,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             if ext.is_empty() || ext.len() > 10 || !ext.chars().all(|c| c.is_ascii_alphanumeric()) { bail!("The file's name needs an ordinary extension, such as .pdf") }
             let name = if f("name").is_empty() { base.to_string() } else { f("name") };
             js(json!({ "uuid": tx(app, u, |h| {
-                let a = f("app"); need(h, &a, Level::Editor)?;
-                let folder = f("parent"); if folder.is_empty() { bail!("Choose a folder to save it in") } need(h, &folder, Level::Editor)?;
+                let a = f("app"); choice(h, &a, Level::Editor, "Choose an application you can edit")?;
+                let folder = f("parent"); if folder.is_empty() { bail!("Choose a folder to save it in") } choice(h, &folder, Level::Editor, "In Save In, choose a folder you can edit")?;
                 let (id, path, xml) = papillon_package::new::object(&papillon_package::new::Spec { kind: "document", name: &name, description: &f("description"), parent: &folder, expression: "", ty: "", values: &[], params: &[], url: ext, method: "" })?;
                 store::save_xml(&mut **h.c.borrow_mut(), &path, &xml, &u.username, None)?;
                 let mut c = h.c.borrow_mut();

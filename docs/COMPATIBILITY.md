@@ -22,6 +22,23 @@ Survey of those packages with every input left blank, in an environment with no 
 
 "Another reason" is mostly blank inputs that the rule can't handle and third-party plug-ins. The rest are in [TODO.md](TODO.md). The public applications belong to other people, so they aren't in this repository. Point `PAPILLON_CORPUS` at a folder of your own exports to repeat the parsing test.
 
+## Workbench saves
+
+These are Papillon server responses to **New**, tested with [small made-up objects](../tests/save_errors.py). The script prints the status and message for each request. The browser can catch mistakes before it sends them. Package imports use their own checks.
+
+| Kind | Space in name | Digit first | Same name again | 300-character name |
+|---|---|---|---|---|
+| Constant, rule, interface, decision, integration | 400 | Saves | 400 | Saves |
+| Data type | 400 | 400 | 400 | 400, limit 100 |
+| Record type | Saves | Saves | 400 | Saves with a shorter database table name |
+| Group, site, web API | Saves | Saves | 400 | Saves |
+| Portal | Saves | Saves | 400 | Saves with a shorter web address |
+| Connected system, process model, folder, document | Saves | Saves | Saves | Saves |
+
+An empty name returns 400 except on document upload, which uses the file name without its extension. If the suggested database table name exceeds 63 characters or the portal web address exceeds 60, change that field and keep the display name. Both errors return 400.
+
+A missing application, folder, connected system or record source rule returns 404 and identifies what to choose again. A missing group type or member returns 400. An edit with a number in the Name field returns 400 and leaves the version unchanged. A successful save doesn't guarantee that an expression will run. For example, an unresolved rule name or text in an Integer constant can still save.
+
 ## How packages are handled
 
 An application import keeps the UTF-8 plug-in inventory in `META-INF/plugins.txt` for a later application export. It does not install the plug-ins. The list belongs to the whole package, so applications imported together share it. A remote AI skill keeps its original wrapper and payload and appears as an AI skill in Workbench. Configure a local replacement to run it. A portal without pages needs a page, service account and publication before visitors can use it. Saving an unchanged portal, data store or custom data type preserves the imported XML. Changing its structure may regenerate it and lose unsupported settings.
