@@ -60,7 +60,7 @@ Order within a section is roughly by value.
 - [ ] Compare built-in Active Tasks visibility and columns with a live installation. Extend runtime type IDs to lists and complex values.
 - [ ] Map remote AI skills and plug-in connectors to local implementations.
 
-- [ ] Merged workbooks with charts and themes. Cell styles, widths, formulas, conditional formatting, validation and named ranges are kept
+- [ ] Merged workbooks with charts. Themes, cell styles, widths, formulas, conditional formatting, validation and named ranges are kept
 - [ ] Current values of custom fields calculated at read time for more than 100,000 records of a type. Row rules on such a field refuse larger lists
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
