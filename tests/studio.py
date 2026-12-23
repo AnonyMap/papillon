@@ -534,6 +534,8 @@ def studio(g, url, tag, shot, done, network=True):
     g.reload(); expect(address).to_have_value(path); expect(quota).to_have_value("120"); expect(caller).to_have_value("20"); done("Ctrl+S saves both Web API limits and address while typing")
 
     # Process
+    g.goto(app); button("New").click(); g.locator(".mega").get_by_role("menuitem", name="Record Type", exact=True).click()
+    expect(dlg().get_by_label("Name", exact=True)).not_to_have_value(""); press("Create"); expect(dlg().get_by_role("alert")).to_contain_text("Add a name after"); press("Cancel")
     create("Process Model", f"{tag} Flow"); expect(g.locator(".node")).to_have_count(2)
     # With nothing selected, a step lands in the middle, on the flow from start to end. It must join it, not only cover it.
     g.locator(".pane .pal button", has_text="User input task").first.click(); expect(g.locator(".node")).to_have_count(3); expect(g.locator(".flow")).to_have_count(2)
