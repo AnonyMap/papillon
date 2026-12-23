@@ -314,6 +314,11 @@ def exercise_activity_options(adm, ben, model, started, step, sql, sql_one, app)
     assert sql(f"delete from pp_process_steps where process={pid}")
     old = adm("GET",f"/suite/api/studio/process/{pid}")[1]
     eq("legacy task and log still readable",(old["steps"][0]["actor"],old["state"]["log"][-1]),("ben",[2,"completed","End"]))
+    assert sql(f"""insert into pp_process_steps(process,events) select {pid},jsonb_build_array(jsonb_build_object(
+        'node',9,'token',-g,'name','Loop','result','completed','started',g,'finished',g)) from generate_series(1,2600) g""")
+    long = adm("GET",f"/suite/api/studio/process/{pid}")[1]
+    loops = [s["finished"] for s in long["steps"] if s["node"]==9]
+    eq("a long history shows its newest steps and says so",(loops,long["stepsTrimmed"],long["steps"][-1]["actor"]),(list(range(601,2601)),True,"ben"))
 
     section("Process variable display")
     doc = adm.upload("minutes.txt", b"notes")

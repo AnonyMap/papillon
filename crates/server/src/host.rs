@@ -1323,8 +1323,10 @@ impl<'a> PHost<'a> {
         let id = if let Value::Obj(o) = g { o.id.clone() } else { g.to_text() };
         let o = self.reg.get(&id).filter(|o| o.kind == "group").ok_or_else(|| ExprError::new("That group isn't here"))?;
         let members = who.items();
+        let nested = |w: &Value| matches!(w, Value::Obj(o) if o.kind == "group");
+        if !remove && members.iter().any(nested) { crate::store::lock_groups(&mut **self.c.borrow_mut()).map_err(x)?; }
         for w in &members {
-            if matches!(w, Value::Obj(o) if o.kind == "group") {
+            if nested(w) {
                 // Nesting changes inherited access only. Sign-in groups and
                 // account changes use direct user memberships. Check the DB
                 // because the process may just have created the subgroup.

@@ -839,6 +839,7 @@ fn create_object(h: &PHost, j: &J, generated: bool) -> Result<String> {
     // link and roster share the create transaction, even if the last member fails.
     if kind == "group" && j.get("members").is_some() {
         let mut c = h.c.borrow_mut();
+        store::lock_groups(&mut **c)?;
         for m in j["members"].as_array().context("Choose a list of members")? {
             let id = m["id"].as_str().context("Choose a person or group")?;
             let group = m["group"].as_bool().context("Specify the member type")?;

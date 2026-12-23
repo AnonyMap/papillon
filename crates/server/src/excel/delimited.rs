@@ -74,8 +74,21 @@ pub(super) fn rows(text: &str, tsv: bool, columns: usize, stop: bool, start: usi
     -> Result<(usize,usize,super::Page)> {
     let (_,mut reader) = reader(text,tsv)?;
     let (mut total,mut width,mut page) = (0,columns,super::Page::new());
-    for row in reader.records() {
+    let mut gaps = blank_lines(text).into_iter().peekable();
+    // A first line with only the separator isn't a row
+    let named = usize::from(!tsv && text.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("sep=")));
+    for (i,row) in reader.records().enumerate() {
         let row = row?;
+        // The csv crate skips empty lines. In a sheet they are rows
+        if let Some((_,blank)) = gaps.next_if(|(before,_)| *before == i+named) {
+            if stop { break }
+            for _ in 0..blank {
+                total += 1;
+                if total < start || (batch >= 0 && (total-start) as i64 >= batch) { continue }
+                super::check_page(total-start+1,width)?;
+                page.insert(total,vec![]);
+            }
+        }
         ensure!(row.len() <= 16384 && total < 1_048_576, "CSV exceeds worksheet size");
         if columns == 0 { width = width.max(row.len()); }
         if stop && row.iter().take(width).all(str::is_empty) { break }
@@ -86,6 +99,24 @@ pub(super) fn rows(text: &str, tsv: bool, columns: usize, stop: bool, start: usi
             .map(|(i,s)| (i,Value::text(s),None)).collect());
     }
     Ok((total,width,page))
+}
+
+/// Empty lines between rows: the row each run comes before, and how many. Those at the end don't count.
+fn blank_lines(text: &str) -> Vec<(usize,usize)> {
+    let (mut runs,mut row,mut blank,mut quoted,mut start) = (vec![],0,0,false,true);
+    let mut bytes = text.bytes().peekable();
+    while let Some(b) = bytes.next() {
+        if !quoted && matches!(b,b'\r'|b'\n') {
+            if b == b'\r' { bytes.next_if_eq(&b'\n'); }
+            if start { blank += 1; } else { row += 1; }
+            start = true;
+            continue
+        }
+        if start && blank > 0 { runs.push((row,blank)); blank = 0; }
+        start = false;
+        if b == b'"' { quoted = !quoted; }
+    }
+    runs
 }
 
 // Try each convention against the strict numeric grammar. A single group of
@@ -163,6 +194,17 @@ mod tests {
         for s in ["a;b,c", "a;b\nx;\"unfinished", "a;b\n1;\"x\"y", "sep=|\n1|2"] {
             assert!(reader(s,false).is_err(),"{s}");
         }
+    }
+
+    #[test]
+    fn empty_lines_are_rows() {
+        let read = |s: &str,stop| { let (n,_,page) = rows(s,false,0,stop,1,-1).unwrap(); (n,page.into_iter().filter(|(_,c)| !c.is_empty()).map(|(r,_)| r).collect::<Vec<_>>()) };
+        assert_eq!(read("a\r\n\r\nb\r\n\r\n\r\n",false),(3,vec![1,3]));
+        assert_eq!(read("a\n\n\"x\n\ny\"\nb",false),(4,vec![1,3,4]));
+        assert_eq!(read("\n\na\nb",false),(4,vec![3,4]));
+        assert_eq!(read("sep=;\na;1\n\nb;2",false),(3,vec![1,3]));
+        assert_eq!(read("a\n\nb",true),(1,vec![1]));
+        assert_eq!(read("",false),(0,vec![]));
     }
 
     #[test]

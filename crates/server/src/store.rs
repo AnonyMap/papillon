@@ -232,17 +232,28 @@ pub fn save_as(c: &mut impl postgres::GenericClient, o: &Object, user: &str, exp
         crate::proc::publish_timers(c, &o.uuid, previous, &o.xml, user, log)?;
     }
     if o.kind == "group" {
+        lock_groups(c)?;
         // Only members this save adds: one an administrator removed here stays removed
         let before: J = old.as_ref().filter(|r| !r.get::<_, bool>(3)).map_or(J::Null, |r| r.get(4));
         let added = |k: &str, m: &str| !before[k].as_array().is_some_and(|l| l.iter().any(|x| x == m));
-        for (k, g) in [("users", false), ("groups", true)] { for m in o.data[k].as_array().into_iter().flatten().filter_map(|m| m.as_str()).filter(|m| added(k, m)) { c.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[&o.uuid, &m, &g])?; } }
+        let mut nested = 0;
+        for (k, g) in [("users", false), ("groups", true)] { for m in o.data[k].as_array().into_iter().flatten().filter_map(|m| m.as_str()).filter(|m| added(k, m)) { let n = c.execute("insert into pp_group_member values ($1,$2,$3) on conflict do nothing", &[&o.uuid, &m, &g])?; if g { nested += n } } }
         // Appian's parent group: this group is one of its members
-        if let Some(p) = o.parent.as_ref().filter(|p| !p.is_empty() && **p != o.uuid) { c.execute("insert into pp_group_member select uuid,$2,true from pp_object where uuid=$1 and kind='group' on conflict do nothing", &[p, &o.uuid])?; }
+        if let Some(p) = o.parent.as_ref().filter(|p| !p.is_empty() && **p != o.uuid) { nested += c.execute("insert into pp_group_member select uuid,$2,true from pp_object where uuid=$1 and kind='group' on conflict do nothing", &[p, &o.uuid])?; }
         // Groups saved earlier that name this one as their parent, as a package's groups come in any order
-        c.execute("insert into pp_group_member select $1,uuid,true from pp_object where kind='group' and parent=$1 and uuid<>$1 and not deleted on conflict do nothing", &[&o.uuid])?;
+        nested += c.execute("insert into pp_group_member select $1,uuid,true from pp_object where kind='group' and parent=$1 and uuid<>$1 and not deleted on conflict do nothing", &[&o.uuid])?;
+        if nested > 0 && c.query_opt("with recursive sub(id) as (select member from pp_group_member where grp=$1 and is_group
+            union select x.member from pp_group_member x join sub on sub.id=x.grp where x.is_group) select 1 from sub where id=$1", &[&o.uuid])?.is_some() {
+            anyhow::bail!("The group {} would contain itself through its members or parent group", o.name)
+        }
     }
     if o.kind == "application" { for m in o.data["objects"].as_array().into_iter().flatten().filter_map(|m| m["uuid"].as_str()) { c.execute("insert into pp_member values ($1,$2) on conflict do nothing", &[&o.uuid, &m])?; } }
     Ok(v)
+}
+/// Groups inside each other would give everyone in either the access of both, so one change at a time may nest them
+pub fn lock_groups(c: &mut impl postgres::GenericClient) -> Result<()> {
+    c.execute("select pg_advisory_xact_lock(7271006)", &[])?;
+    Ok(())
 }
 /// Re-reads changed XML and saves it, so stored data always matches the XML.
 pub fn save_xml(c: &mut impl postgres::GenericClient, path: &str, xml: &str, user: &str, expect: Option<i32>) -> Result<(Object, i32)> {

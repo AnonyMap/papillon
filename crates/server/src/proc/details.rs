@@ -5,6 +5,9 @@ use papillon_expr::{encrypted::masked, Ctx, Host, Value};
 use serde_json::{json, Value as J};
 use std::collections::HashMap;
 
+/// How many finished steps a viewer lists. Older ones stay in the database.
+const SHOWN: usize = 2000;
+
 pub fn details(h: &PHost, id: i64) -> Result<J> {
     let row = h.c.borrow_mut().query_opt("select name,status,state,pvs,model,initiator,held_by<>'{}',
         held_by<>array[id] and held_by<>'{}',model_version,(extract(epoch from ended_at)*1000)::bigint
@@ -16,7 +19,7 @@ pub fn details(h: &PHost, id: i64) -> Result<J> {
     if let Some(o) = state.as_object_mut() { o.remove("update"); }
     let model = super::model(h, r.get(4), r.get(8)).ok();
     let variables = masked(r.get(3));
-    let mut labels = HashMap::new();
+    let mut labels = Labels::default();
     let rows: Vec<_> = variables.as_object().into_iter().flatten().map(|(name, raw)| {
         let declared = model.as_ref().and_then(|m| m.pvs.iter().find(|p| &p.name == name)).map(|p| p.ty.as_str());
         let v = Value::from_storage(raw);
@@ -25,9 +28,21 @@ pub fn details(h: &PHost, id: i64) -> Result<J> {
     }).collect();
     let mut c = h.c.borrow_mut();
     let mut steps = Vec::new();
-    for batch in c.query("select events from pp_process_steps where process=$1 order by seq", &[&id])? {
-        if let J::Array(events) = batch.get(0) { steps.extend(events); }
+    // Newest first, and only as many as a person can use: a process that runs for years keeps every step
+    let mut before = i64::MAX;
+    while steps.len() <= SHOWN {
+        let batches = c.query("select seq, jsonb_path_query_array(events,'$[last-2000 to last]') from pp_process_steps
+            where process=$1 and seq<$2 order by seq desc limit 40", &[&id, &before])?;
+        let Some(last) = batches.last() else { break };
+        before = last.get(0);
+        for batch in batches {
+            if let J::Array(events) = batch.get(1) { steps.extend(events.into_iter().rev()); }
+        }
     }
+    let trimmed = steps.len() > SHOWN;
+    steps.truncate(SHOWN);
+    steps.reverse();
+    let oldest = if trimmed { steps.iter().filter_map(|s| s["finished"].as_i64()).min().unwrap_or(0) } else { 0 };
     let mut exits = HashMap::new();
     for (i, step) in steps.iter().enumerate() {
         if matches!(step["result"].as_str(), Some("completed" | "timed out" | "skip" | "restart" | "back" | "cancelled" | "replaced")) {
@@ -39,12 +54,12 @@ pub fn details(h: &PHost, id: i64) -> Result<J> {
     for row in c.query("select token, jsonb_build_object('node',node,'token',token,'name',name,'result',status,
         'started',(extract(epoch from created_at)*1000)::bigint,'finished',(extract(epoch from completed_at)*1000)::bigint,
         'actor',case when status in ('accepted','completed') then owner end,'handoffs',a.actions)
-        from pp_task t left join (
-            select target,jsonb_agg(jsonb_build_object('action',action,'by',username,'at',at,
+        from (select * from pp_task where process=$1 and (completed_at is null or completed_at>=to_timestamp($2::bigint/1000.0))
+            order by completed_at is not null, id desc limit 5000) t left join lateral (
+            select jsonb_agg(jsonb_build_object('action',action,'by',username,'at',at,
                 'to',case when action='task-reassign' then detail end) order by at,id) actions
-            from pp_audit where action in ('task-accept','task-reassign','task-return')
-            and target in (select id::text from pp_task where process=$1) group by target
-        ) a on a.target=t.id::text where t.process=$1 order by t.id", &[&id])? {
+            from pp_audit where action in ('task-accept','task-reassign','task-return') and target=t.id::text
+        ) a on true order by t.id", &[&id, &oldest])? {
         let token: i64 = row.get(0);
         let task: J = row.get(1);
         if let Some(&i) = exits.get(&token) {
@@ -91,7 +106,7 @@ pub fn details(h: &PHost, id: i64) -> Result<J> {
     steps.sort_by_key(|x| x["finished"].as_i64().unwrap_or(i64::MAX));
     Ok(json!({"name":r.get::<_,String>(0),"status":r.get::<_,String>(1),"held":r.get::<_,bool>(6),
         "parentPaused":r.get::<_,bool>(7),"state":state,"variables":variables,"variableRows":rows,
-        "model":r.get::<_,String>(4),"steps":steps}))
+        "model":r.get::<_,String>(4),"steps":steps,"stepsTrimmed":trimmed}))
 }
 
 fn variable_type(h: &PHost, declared: Option<&str>, v: &Value) -> String {
@@ -115,7 +130,11 @@ fn variable_type(h: &PHost, declared: Option<&str>, v: &Value) -> String {
     if ty.ends_with("?list") || ty.ends_with("[]") { format!("List of {name}") } else { name }
 }
 
-type Labels = HashMap<(String,String), Option<String>>;
+#[derive(Default)]
+struct Labels {
+    names: HashMap<(String,String), Option<String>>,
+    types: HashMap<String, Option<(crate::store::Obj, Option<String>)>>,
+}
 
 // Resolve only typed references in the masked snapshot. Bound expensive lookups
 // across the entire page, including references inside lists and maps.
@@ -126,10 +145,14 @@ fn display(h: &PHost, v: &Value, labels: &mut Labels) -> J {
             let values = J::Object(fields.iter().map(|(k,v)| (k.clone(),display(h,v,labels))).collect());
             if let Value::Typed(id,_) = v {
                 let id = id.trim_start_matches("{urn:com:appian:recordtype:datatype}");
-                if let Ok(rt) = h.readable_record(&Value::obj("recordType",id)) {
-                    let title = h.record_table(&Value::obj("recordType",id)).ok()
-                        .and_then(|t| t.cols.into_iter().find(|c| c.key))
-                        .and_then(|key| v.field(&key.name)).filter(|k| matches!(k,Value::Int(_) | Value::Text(_)))
+                // A list can hold thousands of records of one type
+                let known = labels.types.entry(id.to_owned()).or_insert_with(|| {
+                    let kind = Value::obj("recordType",id);
+                    let rt = h.readable_record(&kind).ok()?;
+                    Some((rt, h.record_table(&kind).ok().and_then(|t| t.cols.into_iter().find(|c| c.key)).map(|c| c.name)))
+                }).clone();
+                if let Some((rt, key)) = known {
+                    let title = key.and_then(|key| v.field(&key)).filter(|k| matches!(k,Value::Int(_) | Value::Text(_)))
                         .and_then(|key| label(labels, &format!("record:{}",rt.uuid), &key.to_text(), || {
                             let reader = h.reader();
                             h.step(|| crate::pick::record_title(h,&Ctx::new(&reader),&rt,key)
@@ -161,9 +184,9 @@ fn display(h: &PHost, v: &Value, labels: &mut Labels) -> J {
 
 fn label(labels: &mut Labels, kind: &str, id: &str, lookup: impl FnOnce() -> Option<String>) -> Option<String> {
     let key = (kind.to_owned(),id.to_owned());
-    if let Some(name) = labels.get(&key) { return name.clone() }
-    if labels.len() >= 200 { return None }
+    if let Some(name) = labels.names.get(&key) { return name.clone() }
+    if labels.names.len() >= 200 { return None }
     let name = lookup().filter(|n| !n.is_empty());
-    labels.insert(key,name.clone());
+    labels.names.insert(key,name.clone());
     name
 }

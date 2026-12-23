@@ -53,6 +53,10 @@ pub fn control(h: &PHost, id: i64, action: &str) -> Result<()> {
             let keys: Vec<String> = ids.iter().map(i64::to_string).collect();
             h.c.borrow_mut().execute("update pp_job set run_at=now(), attempts=0, error=null where run_at='infinity' and error like '%is paused%'
                 and kind in ('timer','delay','escalation') and payload->>'process'=any($1)", &[&keys])?;
+            // A step takes one message at a time: the first parked one goes, unless another is on its way
+            h.c.borrow_mut().execute("update pp_job j set run_at=now(), attempts=0, error=null where kind='message' and run_at='infinity' and error like '%is paused%'
+                and payload->>'process'=any($1) and not exists(select 1 from pp_job o where o.kind='message' and o.id<>j.id
+                    and o.payload->>'process'=j.payload->>'process' and o.payload->>'token'=j.payload->>'token' and (o.run_at<>'infinity' or o.id<j.id))", &[&keys])?;
             let pending = h.c.borrow_mut().query("select id,pending_children from pp_process
                 where id=any($1) and held_by='{}' and pending_children<>'[]' order by id desc", &[&ids])?;
             for row in pending {

@@ -752,5 +752,6 @@ export function processSteps(x) {
     result === 'error' ? 'Step ' + node : text, result === 'error' ? problemDetails(text, 'Step failed') : result]));
   if (!rows.length) return old();
   return h('div', {}, listTable(['Step', 'Result', 'Started', 'Finished', 'Duration', 'Who'], rows),
+    x.stepsTrimmed && h('p', { class: 'muted' }, 'This process has more steps. The latest 2,000 are shown.'),
     log.length > 0 && h('details', {}, h('summary', {}, 'Recent log (includes steps from older servers)'), old()));
 }

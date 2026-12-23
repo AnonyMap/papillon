@@ -436,7 +436,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
                 if is {
                     if reg.get(m).is_none_or(|o| o.kind != "group") || m == *g { bail!("Choose another group") }
                     // Groups inside each other would give everyone in either the access of both
-                    t.execute("select pg_advisory_xact_lock(7271006)", &[])?;
+                    store::lock_groups(&mut t)?;
                     if t.query_opt("with recursive sub(id) as (select $1::text union select x.member from pp_group_member x join sub on sub.id=x.grp where x.is_group)
                         select 1 from sub where id=$2", &[&m, g])?.is_some() {
                         let name = |id: &str| reg.get(id).map_or(id.to_string(), |o| o.name.clone());
