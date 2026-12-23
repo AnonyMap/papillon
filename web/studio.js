@@ -95,7 +95,10 @@ export async function open([a, id, obj]) {
 
 /** Lets the person choose an object. Resolves to it, or to null. */
 export async function pick(title, test, reports = false) {
-  const all = (await stay(objects())).filter(test);
+  // Inside an application, its own objects come first
+  const app = /^\/suite\/design\/app\/([^/]+)/.exec(location.pathname)?.[1];
+  const [every, mine] = await stay(Promise.all([objects(), app ? objects(app) : []])), own = new Set(mine.map(o => o.uuid));
+  const all = every.filter(test).sort((a, b) => own.has(b.uuid) - own.has(a.uuid));
   if (reports) all.unshift({ kind: 'processReport', name: 'My Tasks', uuid: 'My Tasks' });
   return new Promise(done => {
     const box = h('div', { class: 'pal switch' }), q = input('', { type: 'search', placeholder: 'Find by name', 'aria-label': 'Find by name', oninput: () => draw() });
