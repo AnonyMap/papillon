@@ -464,7 +464,7 @@ let shown = location.href;
 let guard = null;
 /** `f` returns true while there are unsaved changes. */
 export const setGuard = f => { guard = f; };
-const canLeave = () => !guard?.() || confirm('You have changes that aren’t saved. Leave anyway?');
+export const canLeave = () => !guard?.() || confirm('You have changes that aren’t saved. Leave anyway?');
 export const link = (path, ...kids) => h('a', { href: path, onclick: e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); go(path); } }, kids);
 addEventListener('popstate', () => {
   // The browser has already changed the address: staying puts it back

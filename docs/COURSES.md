@@ -27,7 +27,7 @@ For a continuous hands-on project, [build Wheel Desk with Kestrel Cycleworks](CO
 | Folders and their security | New → Rule Folder / Process Model Folder / Knowledge Center / Folder; Security… on each | Supported. Folders pass their roles down, and Deny wins |
 | Constants, including group and list constants | New → Constant, with the type and "List" | Supported |
 | Expression rules with rule inputs and test cases | New → Expression Rule; Test Cases → New Test Case; Run All Tests | Supported. Also runs [in a pipeline](OPERATIONS.md#run-test-cases-in-a-pipeline) |
-| Record type on an existing table | New → Record Type → Import from appdata | Administrators, plus designers when [records.designers-use-existing-tables](ARCHITECTURE.md#existing-database-tables) is enabled. No sync step |
+| Record type on an existing table | New → Record Type → Use an existing table | Administrators, plus designers when [records.designers-use-existing-tables](ARCHITECTURE.md#existing-database-tables) is enabled. No sync step |
 | Record type with a new table | New → Record Type, then add fields in Data Model | Supported |
 | Lookup (choice list) fields that make a related record type | Record type → Data Model → New field → Choice list (new record type) → enter one choice per line → Add | Supported |
 | Enter a record | Record type → Data Preview → Add row | Supported |

@@ -208,7 +208,7 @@ def course(browser, requests, url, guide, target, industry):
             button(d, "Choose…").click()
             d.get_by_role("button", name=re.compile("^My Tasks")).click()
         if table:
-            d.get_by_label("Import from appdata").select_option(table)
+            d.get_by_label("Use an existing table").select_option(table)
             expect(d).to_contain_text("Primary")
         with page.expect_popup() as popup:
             button(d, "Create").click()

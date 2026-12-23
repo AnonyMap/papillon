@@ -57,9 +57,9 @@ The outer group grants runtime access. The inner groups still distinguish jobs. 
 
 ### 3. Make five record types from existing tables
 
-In **Workbench (Designer) → Wheel Desk → Build → New → Record Type** keep **Data source → Database table**. Choose the table in **Import from appdata**. Wait for the column list and check that `id` says **Primary**. Create and save security. Open **Data Preview** and check the total beneath the grid. Repeat in this order, leaving **WD Cycle** open last.
+In **Workbench (Designer) → Wheel Desk → Build → New → Record Type** keep **Data source → Database table**. Choose the table in **Use an existing table**. Wait for the column list and check that `id` says **Primary**. Create and save security. Open **Data Preview** and check the total beneath the grid. Repeat in this order, leaving **WD Cycle** open last.
 
-| Name | Import from appdata | Records in all | What to look for |
+| Name | Use an existing table | Records in all | What to look for |
 |---|---|---:|---|
 | WD State | `kc_state` | 4 | Ready, On loan, In workshop, Retired |
 | WD Style | `kc_style` | 5 | Courier through Trail |

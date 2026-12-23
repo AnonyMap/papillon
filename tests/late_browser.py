@@ -76,4 +76,17 @@ def late_browser(g, url):
     held[0].fulfill(json=dict(version=99)); g.wait_for_timeout(700)
     g.locator(".dz-top a").first.click(); g.wait_for_timeout(300)
     assert len(asked) == 2 and g.url.endswith(rule["uuid"]), (asked, g.url)
-    return len(seen) + 2
+
+    # Leaving a form asks once something was entered, and not after opening it only
+    g.remove_listener("dialog", answer); asked.clear()
+    keep = lambda box: (asked.append(box.message), box.dismiss())
+    start = next(o for o in mine if o["kind"] == "processModel" and "new" in o["name"].lower())
+    g.goto(f"{url}/suite/start/{start['uuid']}"); field = g.locator(".screen input[type=text]").first; expect(field).to_be_visible(); g.on("dialog", keep)
+    g.evaluate(jump, "/suite/"); expect(g.get_by_role("heading", name="Home", exact=True)).to_be_visible(); assert not asked, asked
+    g.goto(f"{url}/suite/start/{start['uuid']}"); field.fill("Half written")
+    g.evaluate(jump, "/suite/"); assert len(asked) == 1 and "/suite/start/" in g.url, (asked, g.url)
+    expect(field).to_have_value("Half written"); g.wait_for_load_state("networkidle")
+    g.evaluate("history.back()"); g.wait_for_timeout(300); assert len(asked) == 2 and "/suite/start/" in g.url, (asked, g.url)
+    g.remove_listener("dialog", keep); g.once("dialog", lambda box: box.accept())
+    g.evaluate(jump, "/suite/"); expect(g.get_by_role("heading", name="Home", exact=True)).to_be_visible()
+    return len(seen) + 3

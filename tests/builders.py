@@ -318,7 +318,7 @@ def import_table(g, url):
         g.evaluate("""async () => { await (await import('/suite/static/studio.js')).createBox('recordType','') }""")
         d = g.locator("dialog[open]").last
         d.get_by_label("Name", exact=True).fill(tag + " Inventory")
-        d.get_by_label("Import from appdata").select_option(table)
+        d.get_by_label("Use an existing table").select_option(table)
         expect(d.get_by_role("row").filter(has_text="sku")).to_contain_text("Primary")
         expect(d.get_by_role("row").filter(has_text="ready")).to_contain_text("Boolean")
         return d

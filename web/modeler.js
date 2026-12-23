@@ -330,7 +330,9 @@ export async function modeler(st, body) {
         edge.to = id;
       } else from.to.push({ to: id, label: '', chained: false });
     }
-    if (!pos && !split) while (m.nodes.some(o => Math.abs(o.x - n.x) < 90 && Math.abs(o.y - n.y) < 50)) n.y += 90;
+    // A step never lands on top of another. One dropped by hand may stand closer
+    const [w, tall] = pos ? [50, 40] : [90, 50];
+    if (!split) while (m.nodes.some(o => Math.abs(o.x - n.x) < w && Math.abs(o.y - n.y) < tall)) n.y += 90;
     m.nodes.push(n); sel = new Set([id]); flow = null; touch(); draw(); panel(); return id;
   }
   /** The flow passing close to a point. */

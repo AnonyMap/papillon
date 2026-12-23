@@ -2131,8 +2131,14 @@ export function runScreen(el, opened, o) {
   host.addEventListener('beforeprint', beforePrint);
   host.addEventListener('afterprint', afterPrint);
   // Tells the page there is work here to lose if the session ends
-  let typed = false;
-  const touched = () => { el.dataset.touched = ''; typed = true; };
+  let typed = false, entered = false;
+  const touched = e => { el.dataset.touched = ''; typed = true; if (e.target.closest('[data-f]')) entered ||= isEntry(e.target.closest('[data-f]').dataset.f); };
+  // Searching a grid or changing tabs loses nothing. What goes into a field does
+  const isEntry = id => {
+    let found;
+    JSON.stringify(ui, (k, v) => found ? undefined : (v?.['#id'] === id && (found = v['#t']), v));
+    return /Field$|ByIndex$|^card/.test(found || '') && !/^(grid|hierarchy|chart)/.test(found);
+  };
   el.addEventListener('input', touched);
   let conflict;
   function failed(e) {
@@ -2258,6 +2264,7 @@ export function runScreen(el, opened, o) {
           return toast('The rows changed before that was sent. Check them and try again', true);
         }
         if (o.performance) body.performance = o.performance();
+        if ('value' in body && isChange(body) && isEntry(id)) entered = true;
         let r;
         try { r = await settle({ screen: opened.screen, id, ...body }); }
         finally {
@@ -2362,7 +2369,7 @@ export function runScreen(el, opened, o) {
     if (stopped) return;
     opened = next;
     conflict = null; cx.invalid.clear(); outbox.length = 0;
-    opening = true; typed = false; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.defaults.clear(); cx.presets?.clear(); cx.legends.clear(); o.chain(opened.title);
+    opening = true; typed = entered = false; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.defaults.clear(); cx.presets?.clear(); cx.legends.clear(); o.chain(opened.title);
     schedule(opened.refreshMs); if (opened.responsive) watchWidth();
     soon();
   }
@@ -2375,7 +2382,7 @@ export function runScreen(el, opened, o) {
       try {
         const { task } = await api('POST', 'tasks/' + id + '/back');
         if (stopped) return;
-        if (!o.chain) { delete el.dataset.touched; o.go.to('/suite/tasks/' + task); return; }
+        if (!o.chain) { delete el.dataset.touched; entered = false; o.go.to('/suite/tasks/' + task); return; }
         await enter(task);
       } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }
     }); };
@@ -2463,5 +2470,5 @@ export function runScreen(el, opened, o) {
     removeEventListener('papillon-cleared', stop);
     for (const close of actionPages) close();
   }
-  return { history: cx.history, refresh: () => cx.send('', { refresh: true }), redraw: draw, stop, get ui() { return ui; } };
+  return { history: cx.history, refresh: () => cx.send('', { refresh: true }), redraw: draw, stop, get unsent() { return !!opened.form && entered && !finished && !stopped && !conflict; }, get ui() { return ui; } };
 }

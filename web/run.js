@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Where people use apps: home, sites, records, tasks and start forms.
-import { quickTasks, act, visit, stay, where, listTable, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { canLeave, setGuard, quickTasks, act, visit, stay, where, listTable, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
 import { plain, runScreen, historyPages, downloads } from './render.js';
 
 let live = null;
@@ -178,11 +178,15 @@ const nav = (base, extra = {}) => ({ to: go, recordPath: (t, id) => `${base}/rec
 function listDownloads(o) {
   return o.record && downloads('/suite/api/records/' + enc(o.record.type) + '/export?screen=' + enc(o.screen));
 }
+/** Leaving a form with entries that weren't sent asks first, as in Appian. */
+function guardForm() { const form = live; setGuard(() => form?.unsent); }
 async function lone(src, active, done) {
   const box = h('div', { class: 'screen' });
   const here = visit(), o = await api('POST', 'screen', src);
   here();
   const change = async (action, username) => {
+    if (!canLeave()) return false;
+    setGuard(null);
     try { await api('POST', 'tasks/' + src.id + '/' + action, { username }); here(); }
     catch (e) {
       here();
@@ -202,6 +206,7 @@ async function lone(src, active, done) {
     o.task.return && btn(o.task.returnAll ? 'Return to everyone' : 'Return to group', () => change('return')));
   shell(active, [src.kind === 'recordList' ? h('div', { class: 'btn-row' }, actions, listDownloads(o)) : actions, box], o.title);
   live = runScreen(box, o, { go: nav('/suite/records'), done: next => { toast(done); go(next ? '/suite/tasks/' + next : '/suite/'); } });
+  guardForm();
 }
 function actionBar(list, src, after) {
   return list?.length ? h('div', { class: 'btn-row' }, list.map(a => btn(a.title, async () => {
@@ -290,5 +295,6 @@ async function site([stub, ...r]) {
   }
   const b = brand(s.style), tasks = async () => { const d = await stay(api('GET', 'home')); dialog('Tasks', [processAlerts(d), taskList(d.tasks)], [], 'mid'); };
   mount(h('div', { class: 'site-root ' + b.cls, style: b.vars }, siteFrame(s, { page, base, me: account(s.style), tasks: act(tasks) }, h('main', {}, h('div', { class: 'page-' + (me?.width || 'wide').toLowerCase() }, body)))), title === s.name ? title : title + ' · ' + s.name);
+  guardForm();
   const fav = document.querySelector('link[rel=icon]'); if (fav) fav.href = s.favicon && !/^SYSTEM_/.test(s.favicon) ? '/suite/api/documents/' + enc(s.favicon) : '/suite/static/logo.svg';
 }

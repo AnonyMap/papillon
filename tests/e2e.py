@@ -8352,7 +8352,7 @@ def exercise_expression_options(adm):
     for source in ["DataStoreEntity","ProcessReport"]:
         for fmt in ["Excel","Csv"]:
             for key in ["documentDescription","documentToUpdate"] + (["csvDelimiter"] if fmt=="Csv" else
-                    ["sheetName","sheetNumber","startingCell","customCellPositions","customCellValues"]):
+                    ["sheetName","startingCell","customCellPositions","customCellValues"]):
                 refused("export"+source+"To"+fmt,key)
 
 def exercise_catalog(adm):

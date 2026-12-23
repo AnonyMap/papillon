@@ -209,7 +209,7 @@ export async function createBox(kind, app, done, opener) {
             table(['Column', 'Type', 'Key'], fields.map(f => [f.name, f.type, f.key ? 'Primary' : ''])));
         } catch (e) { if (id === revision) fill(preview, h('p', { class: 'error' }, e.message)); }
       };
-      database.append(field('Import from appdata', pick), preview);
+      database.append(field('Use an existing table', pick), preview);
       get.importTable = () => !source.value && !!pick.value;
       get.table = () => pick.value || t.value;
       get.fields = () => { if (source.value) return; if (pick.value && !fields) throw new Error('Choose a supported table and review its fields'); return fields; };
