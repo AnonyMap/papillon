@@ -76,8 +76,14 @@ const INDEX: &str = include_str!("../../../web/index.html");
 pub fn answer(app: &'static App, r: &Req) -> Resp {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| route(app, r))).unwrap_or_else(|_| Err(anyhow!(Http(500, "Something went wrong. The server log has the details".into())))).unwrap_or_else(|e| failure(app, &r.path, e))
 }
+pub(crate) fn pressure(app: &App, p: crate::db::Pressure, path: &str, e: &anyhow::Error) -> Resp {
+    app.log.incident(p.cause, &p.detail(path, e), true);
+    let r = Resp::json(json!({"error":p.message})).code(p.status);
+    if p.status == 503 { r.with("retry-after", "2") } else { r }
+}
 fn failure(app: &App, path: &str, e: anyhow::Error) -> Resp {
     crate::store::note_failure(&e);
+    if let Some(p) = crate::db::pressure(&e) { return pressure(app, p, path, &e) }
     if let Some(Http(c, m)) = e.downcast_ref::<Http>() { if *c >= 500 { app.log.error(&format!("{path}: {m}")) } return Resp::json(json!({ "error": m })).code(*c) }
     if let Some(db) = e.downcast_ref::<postgres::Error>().and_then(|p| p.as_db_error()) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -353,24 +359,23 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
                 Ok(Resp::json(json!(v)))
             })
         }
-        ("POST", ["documents"]) => {
+        // The files and their pending screen descriptions belong to one upload.
+        ("POST", ["documents"]) => tx(app, &u, |h| {
+            let mut c = h.c.borrow_mut();
             let mut ids = vec![];
             for p in &r.parts {
                 let full = p.file.clone().unwrap_or_else(|| "file".into());
                 let full = full.rsplit(['/', '\\']).next().unwrap_or("file").to_string();
                 let (n, e) = full.rsplit_once('.').unwrap_or((&full, ""));
                 let id = uuid::Uuid::new_v4().to_string();
-                tx(app, &u, |h| {
-                    let mut c = h.c.borrow_mut();
-                    if let (Some(screen), Some(field)) = (r.q("screen"), r.q("field")) {
-                        ui::remember_upload(&mut c, &u.username, &screen, &field, &id, n)?;
-                    }
-                    crate::documents::insert(&app.cfg, &mut c, &id, n, e, None, &p.bytes, &u.username)
-                })?;
+                if let (Some(screen), Some(field)) = (r.q("screen"), r.q("field")) {
+                    ui::remember_upload(&mut c, &u.username, &screen, &field, &id, n)?;
+                }
+                crate::documents::insert(&app.cfg, &mut c, &id, n, e, None, &p.bytes, &u.username)?;
                 ids.push(json!({ "id": id, "name": full }));
             }
             Ok(Resp::json(json!(ids)))
-        }
+        }),
         ("GET" | "POST", ["documents", id, "versions"]) => tx(app, &u, |h| crate::documents::versions(h, id, r, None)),
         ("GET", ["documents", id, "versions", n]) => tx(app, &u, |h| crate::documents::versions(h, id, r, Some(n))),
         ("GET", ["record-images", n]) => tx(app, &u, |h| {

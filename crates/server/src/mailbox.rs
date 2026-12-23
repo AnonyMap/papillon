@@ -90,7 +90,11 @@ pub fn worker(app: &App) {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(app))) {
             Ok(Ok(true)) => continue,
             Ok(Ok(false)) => (),
-            Ok(Err(_)) | Err(_) => app.log.error("Mailbox worker failed. Retrying."),
+            Ok(Err(e)) => match crate::db::pressure(&e) {
+                Some(p) => app.log.incident(p.cause, &p.detail("mailbox worker", &e), true),
+                None => app.log.error("Mailbox worker failed. Retrying."),
+            },
+            Err(_) => app.log.error("Mailbox worker failed. Retrying."),
         }
         std::thread::sleep(Duration::from_secs(2));
     }

@@ -9579,6 +9579,88 @@ def exercise_row_identity(adm, dee, sql, sql_one):
     eq("nor a made-up token", [size(anon,p,authorization=h) for p, h in (("/suite/webapi/none","Bearer none"),("/suite/webapi/none","Basic bm9uZTpub25l"),("/suite/scim/v2/Users","Bearer none"))], [401]*3)
     check("someone signed in may send one", size(adm,"/suite/api/studio/test") not in (413,401))
 
+def exercise_pressure():
+    section("Uploads under pressure")
+    # Own database and web node: neither the trigger nor a stopped process affects other tests.
+    assert sql("create database pressure")
+    node = Node("pressure", "pressure", **{"db.pool":4, "upload.max-mb":1, "node.roles":"web"})
+    assert node.configure().returncode == 0
+    def start():
+        result = node.cli("start")
+        assert result.returncode == 0, result.stderr
+    def query(q): return sql_one(q, "pressure")
+    def snapshot():
+        state = query(f"""select count(*), (select state->'#descriptions' from pp_ui where id='{screen.r["screen"]}')
+                          from pp_document""")
+        assert "|" in state, state
+        return state
+    def upload(*names, size=1, scope=""):
+        body = b"".join(b'--up\r\nContent-Disposition: form-data; name="file"; filename="' +
+                        n.encode() + b'.txt"\r\n\r\n' + b'x'*size + b'\r\n' for n in names)
+        return adm("POST", "/suite/api/documents" + scope, body + b"--up--\r\n",
+                   content_type="multipart/form-data; boundary=up")
+    def recovery():
+        status, docs = upload("left", "right")
+        assert status == 200 and [d["name"] for d in docs] == ["left.txt", "right.txt"], docs
+        eq("both files can be read after recovery", [adm.raw("GET","/suite/api/documents/"+d["id"])[1] for d in docs], [b"x",b"x"])
+    locks = """from pg_locks where locktype='advisory' and objid=987654 and granted
+               and database=(select oid from pg_database where datname=current_database())"""
+    def held(n): return until(lambda: query("select count(*) " + locks) == str(n), 8)
+    try:
+        start()
+        assert node.cli("user","add","admin","--role","admin","--password-stdin",stdin="pressure test pw 4\n").returncode == 0
+        adm = Client(node, "admin", "pressure test pw 4")
+        screen = Screen(adm,kind="preview",expression='a!fileUploadField(label:"Slip")')
+        scope = "?screen=" + screen.r["screen"] + "&field=" + enc(find(screen.ui, labelled("Slip"))["#id"])
+        # Signal disk_full without consuming storage. Set a real statement timeout on the
+        # transaction's next statement. The advisory lock identifies our own blocked uploads.
+        result = psql("""create function test_pressure() returns trigger language plpgsql as $$begin
+            if new.name='full' then raise exception 'private path' using errcode='53100'; end if;
+            if new.name='timed' then perform set_config('statement_timeout','200ms',true); end if;
+            if new.name='slow' then perform pg_sleep(2); end if;
+            if new.name in ('hold','crash') then
+                perform pg_advisory_xact_lock_shared(987654);
+                perform pg_sleep(case when new.name='hold' then 25 else 3 end);
+            end if;
+            return new; end$$;
+            create trigger pressure before insert on pp_document for each row execute function test_pressure()""","pressure")
+        assert result.returncode == 0, result.stderr
+        eq("the limit includes both files but not multipart headers", upload("left","right",size=524288)[0], 200)
+        for names, size, code, reason in [(("one","full"),1,507,"disk space"), (("timed","slow"),1,500,"timed out"),
+                                           (("one","two"),524289,413,"1 MiB"), (("huge",),2200000,413,"1 MiB"),
+                                           (("tiny",)*129,1,413,"128 fields")]:
+            before = snapshot()
+            status, body = upload(*names, size=size, scope=scope)
+            check("explains "+reason, status == code and reason in body["error"] and "private path" not in str(body), (status,body))
+            eq("no partial documents or pending descriptions", snapshot(), before)
+            recovery()
+        before = snapshot()
+        with ThreadPoolExecutor(8) as pool:
+            blocked = [pool.submit(upload,"hold") for _ in range(4)]
+            try:
+                assert held(4)
+                replies = list(pool.map(lambda _: upload("waiting"), range(4)))
+                check("busy node asks for a retry", all(c == 503 and "connection" in r["error"] and "try again" in r["error"] for c,r in replies), replies)
+            finally:
+                query("select pg_cancel_backend(pid) " + locks)
+            eq("cancelled writes fail", [job.result()[0] for job in blocked], [500]*4)
+            eq("busy and cancelled requests save nothing", snapshot(), before)
+            recovery()
+            before = snapshot()
+            interrupted = pool.submit(upload,"one","crash",scope=scope)
+            assert held(1)
+            os.kill(node.pid(), signal.SIGKILL)
+            check("the connection drops mid-upload", isinstance(interrupted.exception(), OSError))
+            assert held(0)
+            start()
+            eq("a replacement node sees neither file nor description", snapshot(), before)
+            recovery()
+        log = (node.home/"logs/server.log").read_text()
+        for cause in ("No database connection available","53100","57014","exceeded the upload","Previous node left a PID"):
+            eq("one log entry for "+cause, log.count(cause), 1)
+    finally:
+        node.cli("stop")
+
 def exercise_late_answers(adm):
     section("Late answers while editing a form")
     screen = Screen(adm, kind="preview", expression="""a!localVariables(local!name:"",local!changes:0,{
@@ -10723,7 +10805,7 @@ if __name__ == "__main__":
             return sp.run([ENGINE, "exec", name, "psql", "-v", "VERBOSITY=verbose", "-h", "127.0.0.1", "-U", "papillon", "-d", database, "-c", q], capture_output=True, text=True)
         sql = lambda q: psql(q).returncode == 0
         sql_one_prod = lambda q: sp.run([ENGINE, "exec", name, "psql", "-h", "127.0.0.1", "-U", "papillon", "-d", "prod", "-tAc", q], capture_output=True, text=True).stdout.strip()
-        sql_one = lambda q: sp.run([ENGINE, "exec", name, "psql", "-h", "127.0.0.1", "-U", "papillon", "-d", "dev", "-tAc", q], env={**os.environ, "PGPASSWORD": "test"}, capture_output=True, text=True).stdout.strip()
+        sql_one = lambda q, database="dev": sp.run([ENGINE, "exec", name, "psql", "-h", "127.0.0.1", "-U", "papillon", "-d", database, "-tAc", q], env={**os.environ, "PGPASSWORD": "test"}, capture_output=True, text=True).stdout.strip()
         if not until(lambda: sql("select 1"), 60): sys.exit("The test database didn't start")
         sql("create database prod")
         # pg_dump comes from the same image, so nothing needs installing
@@ -10732,6 +10814,7 @@ if __name__ == "__main__":
             f = TMP / "bin" / t; f.write_text(f'#!/bin/sh\nexec "{ENGINE}" run --rm {"-i " if t == "psql" else ""}--network host --security-opt label=disable -e PGPASSWORD -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE -v "{TMP}:{TMP}" {IMAGE} {t} "$@"\n'); f.chmod(0o755)
         exercise_console_package()
         exercise_packages()
+        exercise_pressure()
         main()
     except AssertionError as e: check("the scenario ran to the end", False, e); import traceback; traceback.print_exc()
     finally:

@@ -422,6 +422,8 @@ async function editor(id, app) {
         dialog('Changes not saved', [h('p', {}, e.message), h('p', {}, 'Your edits are still in this tab. Copy them before reloading.')], [['Keep editing', () => {}, 'primary']]);
         return;
       }
+      // A failed connection or server error says nothing about the expression.
+      if (e.code === 0 || e.code >= 500) throw e;
       st.failed?.(e); throw e;
     } finally { saving = false; status(); }
     forgetNames();

@@ -523,7 +523,8 @@ function upload(v, cx) {
       cx.tried?.add(id);
       await cx.send(id, { value: [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)] });
     } catch (x) {
-      toast(x.code === 0 || x.code >= 500 ? 'Could not confirm the upload. Choose the file again to retry.' : x.message, true);
+      const why = x.code === 0 ? 'The connection was lost. Could not confirm the upload.' : x.message;
+      toast(x.code === 0 || x.code >= 500 ? why + ' Choose the file again to retry.' : why, true);
     } finally { cx.uploads?.delete(id); lock.enable(); e.value = ''; }
   }
   const zone = h('div', { class: 'btn-row', style: expanded ? { padding: '32px 12px', border: '1px dashed var(--muted)', justifyContent: 'center' } : null,

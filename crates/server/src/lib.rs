@@ -90,7 +90,7 @@ pub fn serve() -> Result<()> {
     let addr = format!("{}:{}", app.cfg.get("server.host"), app.cfg.get("server.port"));
     beat(app)?;
     { let n = crate::deploy::close_interrupted(&mut app.pool.get()?)?; if n > 0 { app.log.warn(&format!("{n} deployments were cut off when their server stopped")) } }
-    std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_secs(5)); if let Err(e) = beat(app) { app.log.error(&format!("heartbeat failed: {e:#}")) } });
+    std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_secs(5)); if let Err(e) = beat(app) { app.log.background_error("heartbeat failed", &e) } });
     let engine = app.cfg.role("engine");
     if engine { deep(move || mailbox::worker(app)); }
     let workers: Vec<_> = if engine { (0..2).map(|i| deep(move || work(app, i == 0))).collect() } else { vec![] };
@@ -148,7 +148,7 @@ fn beat(app: &App) -> Result<()> {
     // Draining nodes keep beating: they still run work. Only the final stop ends it.
     if STOPPED.load(Ordering::SeqCst) { return Ok(()) }
     // The alarm's cause may also stop this read. The node must keep beating regardless
-    if let Err(e) = crate::store::end_alarm_when_linked(&mut *c) { app.log.error(&format!("audit chain check failed: {e:#}")) }
+    if let Err(e) = crate::store::end_alarm_when_linked(&mut *c) { app.log.background_error("audit chain check failed", &e) }
     let expected: Vec<&str> = app.cfg.topology.nodes.iter().map(|t| t.name.as_str()).collect();
     let forget = app.cfg.effective(&mut c, "node.forget-hours")?.parse::<u64>().unwrap_or(0).clamp(1, 100_000) as i32;
     c.execute("delete from pp_node where seen_at > 'epoch' and seen_at < now() - make_interval(hours => $1) and not name = any($2)", &[&forget, &expected])?;
@@ -161,8 +161,8 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 fn work(app: &'static App, tidy: bool) {
     let mut last = std::time::Instant::now() - std::time::Duration::from_secs(3600);
     while !app.draining.load(Ordering::SeqCst) {
-        if tidy && last.elapsed().as_secs() > 600 { last = std::time::Instant::now(); if let Err(e) = app.pool.get().map_err(Into::into).and_then(|mut c| proc::cleanup(&mut c, &app.cfg)) { crate::store::note_failure(&e); app.log.error(&format!("cleanup failed: {e:#}")) } }
+        if tidy && last.elapsed().as_secs() > 600 { last = std::time::Instant::now(); if let Err(e) = app.pool.get().map_err(Into::into).and_then(|mut c| proc::cleanup(&mut c, &app.cfg)) { crate::store::note_failure(&e); app.log.background_error("cleanup failed", &e) } }
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| proc::work(app, !tidy)));
-        match r { Ok(Ok(true)) => {} Ok(Ok(false)) => std::thread::sleep(std::time::Duration::from_millis(500)), Ok(Err(e)) => { crate::store::note_failure(&e); app.log.error(&format!("job worker: {e:#}")); std::thread::sleep(std::time::Duration::from_secs(3)) } Err(_) => { app.log.error("job worker crashed and was restarted"); std::thread::sleep(std::time::Duration::from_secs(3)) } }
+        match r { Ok(Ok(true)) => {} Ok(Ok(false)) => std::thread::sleep(std::time::Duration::from_millis(500)), Ok(Err(e)) => { crate::store::note_failure(&e); app.log.background_error("job worker", &e); std::thread::sleep(std::time::Duration::from_secs(3)) } Err(_) => { app.log.error("job worker crashed and was restarted"); std::thread::sleep(std::time::Duration::from_secs(3)) } }
     }
 }

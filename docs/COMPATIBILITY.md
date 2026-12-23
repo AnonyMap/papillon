@@ -332,7 +332,13 @@ Runtime state in PostgreSQL uses AES-256-GCM with a key derived from `secret.key
 
 ## Interface media and actions
 
+In Workbench, build a form with **Builders → From a record type**. You can add **Number cards** and **Title with a button** from **Patterns** in succession. Both are part of the saved expression.
+
 When a page request loses its connection or receives a server error, **Try again** reopens the current page. A failed upload asks you to select the file again. If a screen button loses its answer, pressing it again retries the pending event with its original key. This protection covers screen events only. Selecting a file again starts a new upload.
+
+For signed-in uploads, the files in one request and their pending descriptions commit together. The upload limit applies to their combined size. If the connection breaks after commit, the browser cannot tell whether the upload finished. Check before sending it again.
+
+If all database connections are busy, wait and retry. A timed-out or cancelled query can be retried. If PostgreSQL runs out of disk space, an administrator needs to free space first. The native server logs each of these causes and oversized requests at most once per minute per node. The supplied systemd service restarts a failed node. With standalone `papillon start`, start it again after an abrupt stop. PostgreSQL rolls back open transactions when the connection closes.
 
 Dates accept left, centre and right alignment. Date and time inputs use browser controls. [Time display](https://docs.appian.com/suite/help/26.12/Time_Component.html) shows the localised clock time. A time alone keeps its wall-clock value. A datetime uses the session time zone.
 
