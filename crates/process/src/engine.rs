@@ -579,9 +579,24 @@ impl<'a> Engine<'a> {
         if !t.absolute.trim().is_empty() {
             return ctx.run(&t.absolute, env)?.datetime().ok_or_else(|| ExprError::new("A timer needs a date or date and time"))
         }
-        let mut secs = 0f64;
-        for (u, x) in &t.amounts { let v = self.eval(ctx, x, env)?.num().unwrap_or(0.0); secs += v * match u.as_str() { "seconds" => 1.0, "minutes" => 60.0, "hours" => 3600.0, "days" => 86400.0, "weeks" => 604800.0, "months" => 2_592_000.0, _ => 0.0 } }
-        Ok(self.host.now() + Duration::seconds(secs.clamp(0.0, 3e9) as i64))
+        let (mut months, mut secs) = (0f64, 0f64);
+        for (u, x) in &t.amounts {
+            let v = self.eval(ctx, x, env)?.num().unwrap_or(0.0);
+            if u == "months" { months += v; continue }
+            secs += v * match u.as_str() {
+                "seconds" => 1.0, "minutes" => 60.0, "hours" => 3600.0,
+                "days" => 86400.0, "weeks" => 604800.0, _ => 0.0,
+            };
+        }
+        let now = self.host.now();
+        // Apply whole calendar months together so Jan 31 + 2 months reaches Mar 31.
+        // Keep the 30-day convention for fractions and the existing total delay cap.
+        let whole = chrono::Months::new(months.abs().min(1200.0) as u32);
+        let shifted = if months < 0.0 { now.checked_sub_months(whole) } else { now.checked_add_months(whole) }
+            .ok_or_else(|| ExprError::new("Timer outside the date range"))?;
+        secs += (shifted - now).num_seconds() as f64 + months.fract() * 2_592_000.0;
+        now.checked_add_signed(Duration::seconds(secs.clamp(0.0, 3e9) as i64))
+            .ok_or_else(|| ExprError::new("Timer outside the date range"))
     }
     /// Follows gateway rules: the first match for XOR, every match otherwise.
     // Carry navigation along the actual route. Another marked path may reach the same task.

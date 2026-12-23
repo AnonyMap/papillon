@@ -101,11 +101,11 @@ export class ApiError extends Error { constructor(m, code, at) { super(m); this.
 export async function api(method, path, body, idle) {
   if (path === 'screen' && body) body = { ...body, pageWidth: document.documentElement.clientWidth };
   const form = body instanceof FormData, mine = sessions;
-  let r;
+  let r, t;
   try {
     r = await fetch('/suite/api/' + path, { method, headers: { ...(body && !form && { 'content-type': 'application/json' }), ...(session.csrf && { 'x-csrf': session.csrf }), ...(idle && { 'x-idle': '1' }) }, body: form ? body : body && JSON.stringify(body) });
+    t = await r.text();
   } catch { throw new ApiError('Papillon isn’t answering. Check your connection and try again.', 0); }
-  const t = await r.text();
   // The answer belongs to someone who has signed out since
   if (mine !== sessions) throw new Left('Your session ended');
   let j; try { j = JSON.parse(t); } catch { j = t; }
@@ -639,6 +639,9 @@ export async function route() {
   } catch (e) {
     // A page left before it finished loading: its error belongs to no one
     if (mine !== routing || leaving || e instanceof Left) return;
+    if (e instanceof ApiError && (e.code === 0 || e.code >= 500)) {
+      return shell('', h('div', { class: 'oops' }, loadProblem('this page', route), problemDetails(e.message), btn('Go to Home', () => go('/suite/'))), 'Problem');
+    }
     if (e.code !== 401) { console.error(e); shell('', h('div', { class: 'oops' }, h('h1', {}, 'This page can’t be shown'), h('p', {}, e.message), btn('Go to Home', () => go('/suite/'))), 'Problem'); } }
 }
 // The system's marking, such as CUI, in a bar at the top and bottom of every page. Portals are public and don't show it

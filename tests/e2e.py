@@ -1430,6 +1430,32 @@ def exercise_imported_tables(adm, deployer):
     check("the new condition precedes the original", files[p].index(b"false()") < files[p].index(b'note="keep"') < files[p].index(b"true()"))
     return decision,process
 
+def exercise_packages():
+    import package_walk
+    section("Generated package round trips, upgrades and failures")
+    # Keep both catalogs separate from the cluster scenarios and their counts.
+    for database in ("walk_source", "walk_target"):
+        assert sql("create database " + database)
+        node = Node(database.replace("_", "-"), database)
+        result = node.configure()
+        assert result.returncode == 0, result.stderr
+        result = node.cli("start")
+        assert result.returncode == 0, result.stderr
+        try:
+            result = node.cli("user", "add", "admin", "--role", "admin", "--password-stdin", stdin="walk console pw 1\n")
+            assert result.returncode == 0, result.stderr
+            key = node.cli("key", "add", "walk", "--user", "admin")
+            assert key.returncode == 0, key.stderr
+            client = Client(node, key=key.stdout.strip())
+            if database == "walk_source":
+                packages = list(package_walk.generate(client, wait_for))
+            else:
+                package_walk.verify(client, packages, wait_for, lambda q: psql(q, database).returncode == 0)
+                check("three generated apps survive upgrades, retries and failed imports", len(packages) == 3)
+        finally:
+            result = node.cli("stop")
+            assert result.returncode == 0, result.stderr
+
 def exercise_packaged_groups(adm, designer, target, sql_one):
     section("Removing a packaged subgroup")
     objects = "/suite/api/studio/objects"
@@ -9548,6 +9574,7 @@ if __name__ == "__main__":
         (TMP / "bin").mkdir()
         for t in ("pg_dump", "pg_restore", "psql"):
             f = TMP / "bin" / t; f.write_text(f'#!/bin/sh\nexec "{ENGINE}" run --rm {"-i " if t == "psql" else ""}--network host --security-opt label=disable -e PGPASSWORD -e PGHOST -e PGPORT -e PGUSER -e PGDATABASE -v "{TMP}:{TMP}" {IMAGE} {t} "$@"\n'); f.chmod(0o755)
+        exercise_packages()
         main()
     except AssertionError as e: check("the scenario ran to the end", False, e); import traceback; traceback.print_exc()
     finally:

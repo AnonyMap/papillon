@@ -15,6 +15,7 @@ from workbench_walk import workbench_walk
 from record_walk import record_walk
 from slow_browser import slow_browser
 from late_browser import late_browser
+from network_walk import network_walk
 from large_screens import large_screens
 from editor_browser import designer_edits, expression_edits
 from print_browser import print_pages
@@ -520,6 +521,8 @@ with sync_playwright() as p:
     slow_browser(slow, URL)
     slow.close()
     done("lost replies, duplicate paging, pending uploads and model drafts")
+    network_walk(b, URL, PW)
+    done("network failures, late pages and a lost save")
     late = person("admin"); late_browser(late, URL); late.context.close()
     done("answers that arrive after leaving open nothing, move no one and keep the warning about unsaved work")
     choices = adm.evaluate("""async () => {

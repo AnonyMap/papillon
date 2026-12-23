@@ -296,6 +296,8 @@ Runtime state in PostgreSQL uses AES-256-GCM with a key derived from `secret.key
 
 ## Interface media and actions
 
+When a page request loses its connection or receives a server error, **Try again** reopens the current page. A failed upload asks you to select the file again. If a screen button loses its answer, pressing it again retries the pending event with its original key. This protection covers screen events only. Selecting a file again starts a new upload.
+
 Dates accept left, centre and right alignment. Date and time inputs use browser controls. [Time display](https://docs.appian.com/suite/help/26.12/Time_Component.html) shows the localised clock time. A time alone keeps its wall-clock value. A datetime uses the session time zone.
 
 Progress bars accept THIN and THICK. Gauges support alignment, size, tooltips and icon colours. [Milestones](https://docs.appian.com/suite/help/26.12/Milestone_Component.html) can run vertically or horizontally with line, dot or chevron markers and per-step links. Tags support size, alignment, links, borders, tooltips and icons at either end. Stamps include EXTRA_TINY and tooltips.
@@ -378,6 +380,10 @@ An exported XOR gateway can have a rule with destination `-1`. The meaning of th
 ### Scheduled starts, alerts and monitoring
 
 The process XML writer lives in `crates/process/src/model.rs`. We inferred the start format from intermediate timers. A `core.0` node carries `pre-triggers/timer-trigger/schedule` with absolute and recurring flags, a local ISO `dateTimeExpr`, `timeZone` and `businessCalendar`. Papillon uses a `papillonRecurrence` child for the repeat unit, interval, ISO weekdays (Monday is 1) and month day. Only this marked format activates a start schedule. An unrecognized timer in a foreign package does not automatically launch processes.
+
+A scheduled start needs an existing local time. A missing time on a later calendar occurrence moves forward by the clock change, including 30 minutes on Lord Howe. A repeated local time uses the earlier instant. Minutes and hours measure elapsed time and can pass through both copies of an hour. Daily, weekly and monthly schedules keep the local clock. A missing month day is skipped. The business calendar filters dates in its own zone, including holidays, without changing the cadence.
+
+Relative timers, task escalations and step repeats use UTC. Whole months now advance to the same day in the destination month, clamped to its last day. For example, one month from 31 January 2024 reaches 29 February and the next one-month wait reaches 29 March. Two months in a single wait reach 31 March. Fractions still use 30 days per month. Other units add elapsed time after the month change. Existing queued deadlines stay in place.
 
 Monitor repairs accept active usernames and group, document and folder IDs as JSON strings, including lists. Papillon checks access to documents and folders and stores typed references.
 
