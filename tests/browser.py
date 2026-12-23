@@ -6,6 +6,7 @@ import csv, re, sys, time, zipfile
 import xml.etree.ElementTree as ET
 from playwright.sync_api import sync_playwright, expect
 from studio import studio
+from browser_waits import back, hold_reply, release_reply, wait_for_reply
 from terms import product_names, check_terms
 from showcases import dispatch, phones, tour, showcase
 from accessibility import audit, unused_files, keyboard_pages
@@ -683,12 +684,12 @@ with sync_playwright() as p:
       const {runScreen} = await import('/suite/static/render.js');
       const el = document.createElement('div');
       document.body.append(el);
-      window.clicks = [];
+      window.clicks = []; el.id = 'batch';
       const links = Array.from({length: 250}, (_, i) => ({'#t':'dynamicLink','#id':'l'+i,label:'Item '+i}));
       const ui = [{'#t':'linkField',links},{'#t':'buttonWidget','#id':'go',label:'Send batch',submit:true}];
       runScreen(el, {screen:'sample',ui}, {event: async e => {
         window.clicks.push(e.id);
-        if (e.submit) await new Promise(resolve => {window.releaseSubmit = resolve});
+        if (e.submit) await new Promise(resolve => {window.releaseSubmit = resolve; el.dataset.submitting = "yes"});
         return {revision:e.revision+1};
       }});
     }""")
@@ -697,9 +698,9 @@ with sync_playwright() as p:
     adm.get_by_placeholder("Find a link").fill("Item 245")
     adm.get_by_role("button",name="Item 245",exact=True).click()
     adm.get_by_role("button",name="Send batch").evaluate("b => { b.click(); b.click(); }")
-    adm.wait_for_function("!!window.releaseSubmit")
+    expect(adm.locator("#batch")).to_have_attribute("data-submitting", "yes")
     adm.evaluate("window.releaseSubmit()")
-    adm.wait_for_timeout(100)
+    expect(adm.locator("#batch.busy")).to_have_count(0)
     assert adm.evaluate("window.clicks") == ["l245","go"]
     done("paging and filtering keep original link IDs and a double submit runs once")
     # Lost answers, an ended session and Back, on pages with work that isn't saved
@@ -730,7 +731,13 @@ with sync_playwright() as p:
     done("typing and presses whose answers are lost arrive once")
     # Fully offline for a while: a press, then typing. Back online the next press sends the typing first and counts once
     kept.route("**/suite/api/event", lambda route: route.abort())
-    kept.get_by_role("button", name="Add one").click(); kept.wait_for_timeout(8500); kept.get_by_label("Words").fill("typed offline"); kept.get_by_label("Words").blur(); kept.wait_for_timeout(8500)
+    screen = kept.locator(".screen").filter(has=kept.get_by_label("Words"))
+    kept.get_by_role("button", name="Add one").click()
+    expect(screen).to_have_class(re.compile(r"\bbusy\b"))
+    expect(screen).not_to_have_class(re.compile(r"\bbusy\b"), timeout=8500)
+    kept.get_by_label("Words").fill("typed offline"); kept.get_by_label("Words").blur()
+    expect(screen).to_have_class(re.compile(r"\bbusy\b"))
+    expect(screen).not_to_have_class(re.compile(r"\bbusy\b"), timeout=8500)
     kept.unroute("**/suite/api/event"); kept.get_by_role("button", name="Add one").click()
     expect(kept.locator(".screen").get_by_text("typed offline", exact=True)).to_be_visible(); expect(kept.locator(".screen").get_by_text("3", exact=True)).to_be_visible()
     done("a press after a time without connection isn't lost")
@@ -744,30 +751,29 @@ with sync_playwright() as p:
     kept.goto(f"{URL}/suite/design/objects"); kept.wait_for_load_state("networkidle")
     limit = next(o["uuid"] for o in kept.evaluate("fetch('/suite/api/studio/objects').then(r => r.json())") if o["name"] == "EQ_APPROVAL_LIMIT")
     kept.evaluate("async p => (await import('/suite/static/core.js')).go(p)", f"/suite/design/object/{limit}")
-    kept.get_by_label("Value").fill("4321"); kept.once("dialog", lambda d: d.dismiss()); kept.evaluate("history.back()"); kept.wait_for_timeout(300)
+    kept.get_by_label("Value").fill("4321"); kept.once("dialog", lambda d: d.dismiss()); back(kept)
     expect(kept.get_by_label("Value")).to_have_value("4321"); assert kept.url.endswith(limit), kept.url
     kept.once("dialog", lambda d: d.accept()); kept.evaluate("history.back()"); kept.wait_for_url("**/design/objects"); expect(kept.get_by_role("heading", name="EQ_APPROVAL_LIMIT")).to_have_count(0); expect(kept.locator(".objects tbody tr").first).to_be_visible()
     done("Back asks before leaving unsaved design work")
     # A slow page must not replace the one opened after it
-    slow = []
-    def hold(route): slow.append(route) if not slow else route.continue_()
-    kept.route(re.compile(r"/suite/api/home(\?|$)"), hold)
-    with kept.expect_request(re.compile(r"/suite/api/home(\?|$)")): kept.evaluate("async () => { const c = await import('/suite/static/core.js'); c.go('/suite/'); }")
+    hold_reply(kept, "home")
+    kept.evaluate("async () => { const c = await import('/suite/static/core.js'); c.go('/suite/'); }")
+    wait_for_reply(kept, "home")
     kept.evaluate("async () => { const c = await import('/suite/static/core.js'); c.go('/suite/admin/users'); }"); expect(kept.get_by_role("heading", name="Users", exact=True)).to_be_visible()
-    slow[0].continue_(); kept.wait_for_timeout(500); expect(kept.get_by_role("heading", name="Users", exact=True)).to_be_visible()
+    release_reply(kept); expect(kept.get_by_role("heading", name="Users", exact=True)).to_be_visible()
     done("a page that loads late doesn't replace the one opened after it")
     # The same in Workbench, where opening an application also settles its address
     some_app = next(o["uuid"] for o in kept.evaluate("fetch('/suite/api/studio/objects').then(r => r.json())") if o["kind"] == "application")
     kept.goto(f"{URL}/suite/design"); expect(kept.get_by_role("button", name="New Application")).to_be_visible()
-    kept.evaluate("id => localStorage.removeItem('pp-app-' + id)", some_app); slow_app = []
-    def hold_app(route): slow_app.append(route) if not slow_app else route.continue_()
-    kept.route(f"**/suite/api/studio/objects/{some_app}", hold_app)
+    kept.evaluate("id => localStorage.removeItem('pp-app-' + id)", some_app)
+    hold_reply(kept, "studio/objects/" + some_app)
     jump = "async p => { (await import('/suite/static/core.js')).go(p); }"
-    kept.evaluate(jump, f"/suite/design/app/{some_app}"); kept.wait_for_timeout(500); assert len(slow_app) == 1
+    kept.evaluate(jump, f"/suite/design/app/{some_app}")
+    wait_for_reply(kept, "studio/objects/" + some_app)
+    assert kept.evaluate("window.replyCount") == 1
     kept.evaluate(jump, f"/suite/design/app/{some_app}/build"); expect(kept.locator(".objects-box")).to_be_visible()
-    slow_app[0].continue_(); kept.wait_for_timeout(700)
+    release_reply(kept)
     expect(kept.locator(".objects-box")).to_be_visible(); assert kept.url.endswith("/build"), kept.url
-    kept.unroute(f"**/suite/api/studio/objects/{some_app}")
     done("an application that opens late doesn't leave Build")
     problems[before:] = [x for x in problems[before:] if "Failed to load resource" not in x]
     kept.context.close()
@@ -884,8 +890,7 @@ with sync_playwright() as p:
     adm.keyboard.press("Escape")
     expect(mail_form.get_by_label("IMAP server")).to_have_value("mail.example.org")
     adm.once("dialog", lambda d: d.dismiss())
-    adm.evaluate("history.back()")
-    adm.wait_for_timeout(300)
+    back(adm)
     expect(mail_form.get_by_label("IMAP server")).to_have_value("mail.example.org")
     mail_form.get_by_role("button", name="Cancel").click()
     expect(adm.get_by_text("No mailboxes.")).to_be_visible()

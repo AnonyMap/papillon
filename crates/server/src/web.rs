@@ -96,43 +96,59 @@ async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<s
     if path != "/metrics" && decoded.split('/').filter(|s| !s.is_empty()).eq(["metrics"]) {
         return build(Resp::json(json!({"error": "Not found"})).code(404), https)
     }
+    let upload_bytes = (app.cfg.int("upload.max-mb") as usize) << 20;
+    let limit = if portal_upload { upload_bytes.min(crate::portal::FILE_LIMIT) } else { upload_bytes };
+    let smaller = || format!("This upload is too large. Choose smaller files (up to {} MiB in total) and try again.", limit >> 20);
+    let too_large = |message: String| {
+        app.log.incident("Request rejected because it exceeded the upload or request limit", &path, false);
+        Resp::json(json!({"error":message})).code(413)
+    };
+    let mut public_limit = false;
     let req = if portal_upload {
         // Allow small multipart headers in addition to the file. Limit the
         // stream even when there is no Content-Length.
         let max = crate::portal::FILE_LIMIT + if multi { 16 * 1024 } else { 0 };
         if headers.get("content-length").and_then(|v| v.to_str().ok()?.parse::<usize>().ok()).is_some_and(|n| n > max) {
-            return build(Resp::json(json!({"error":"Choose a file up to 10 MB"})).code(413), https)
+            return build(too_large(smaller()), https)
         }
         req.map(|b| Body::new(http_body_util::Limited::new(b, max)))
     } else if headers.get("content-length").map_or(headers.contains_key("transfer-encoding"), |v| v.to_str().ok().and_then(|v| v.parse::<usize>().ok()).is_none_or(|n| n > SIGNED_OUT_LIMIT)) {
         // Someone who hasn't signed in can't have the server keep large requests in memory
         match large_allowed(app, &method, &decoded, &headers, &ip).await {
-            None => req.map(|b| Body::new(http_body_util::Limited::new(b, SIGNED_OUT_LIMIT))),
+            None => { public_limit = true; req.map(|b| Body::new(http_body_util::Limited::new(b, SIGNED_OUT_LIMIT))) },
             Some(Ok(true)) => req,
             Some(refused) => {
-                discard(req.into_body(), app.cfg.int("upload.max-mb") as usize * (1 << 20) + (1 << 20)).await;
+                discard(req.into_body(), upload_bytes + (1 << 20)).await;
+                if let Err(e) = &refused {
+                    if let Some(p) = crate::db::pressure(e) { return build(http::pressure(app, p, &path, e), https) }
+                }
                 let (code, why) = match refused { Ok(_) => (401, "Please sign in"), Err(e) => { app.log.error(&format!("{path}: {e:#}")); (503, "The database had a problem with this request. The server log has the details") } };
                 return build(Resp::json(json!({ "error": why })).code(code), https)
             }
         }
     } else { req };
     let (mut body, mut parts) = (Bytes::new(), vec![]);
-    let read: std::result::Result<(), String> = async {
+    let read_error = |status, why: String| {
+        if status == StatusCode::PAYLOAD_TOO_LARGE {
+            return too_large(if multi && !public_limit { smaller() } else { "This request is too large. Send less data and try again.".into() })
+        }
+        Resp::json(json!({ "error": format!("Couldn't read the request: {why}") })).code(400)
+    };
+    let read: std::result::Result<(), Resp> = async {
         if multi {
-            let mut remaining = (app.cfg.int("upload.max-mb") as usize) << 20;
-            if portal_upload { remaining = remaining.min(crate::portal::FILE_LIMIT) }
-            let mut m = Multipart::from_request(req, &()).await.map_err(|e| e.to_string())?;
-            while let Some(f) = m.next_field().await.map_err(|e| e.body_text())? {
-                if parts.len() >= 128 { return Err("Multipart length limit: at most 128 fields".into()) }
+            let mut remaining = limit;
+            let mut m = Multipart::from_request(req, &()).await.map_err(|e| read_error(e.status(), e.body_text()))?;
+            while let Some(f) = m.next_field().await.map_err(|e| read_error(e.status(), e.body_text()))? {
+                if parts.len() >= 128 { return Err(too_large("Send at most 128 fields at a time.".into())) }
                 let (name, file) = (f.name().unwrap_or("").to_string(), f.file_name().map(Into::into));
-                let bytes = f.bytes().await.map_err(|e| e.body_text())?;
-                remaining = remaining.checked_sub(bytes.len()).ok_or("Multipart length limit: fields exceed upload.max-mb")?;
+                let bytes = f.bytes().await.map_err(|e| read_error(e.status(), e.body_text()))?;
+                remaining = remaining.checked_sub(bytes.len()).ok_or_else(|| too_large(smaller()))?;
                 parts.push(Part { name, file, bytes });
             }
-        } else { body = Bytes::from_request(req, &()).await.map_err(|e| e.body_text())? }
+        } else { body = Bytes::from_request(req, &()).await.map_err(|e| read_error(e.status(), e.body_text()))? }
         Ok(())
     }.await;
-    if let Err(e) = read { return build(Resp::json(json!({ "error": format!("Couldn't read the request: {e}") })).code(if e.contains("length limit") || e.contains("too large") { 413 } else { 400 }), https) }
+    if let Err(r) = read { return build(r, https) }
     let m = method.clone();
     let route = crate::timings::route(m.as_str(), &path);
     let resp = tokio::task::spawn_blocking(move || {
@@ -143,7 +159,7 @@ async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<s
     }).await.unwrap_or_else(|e| Resp::json(json!({ "error": e.to_string() })).code(500));
     app.requests.fetch_add(1, Ordering::Relaxed);
     app.request_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
-    if t.elapsed().as_secs() >= 5 { app.log.warn(&format!("slow request: {m} {path} took {:.1}s", t.elapsed().as_secs_f32())) }
+    if resp.code < 500 && t.elapsed().as_secs() >= 5 { app.log.warn(&format!("slow request: {m} {path} took {:.1}s", t.elapsed().as_secs_f32())) }
     build(resp, https)
 }
 fn build(r: Resp, https: bool) -> Response {

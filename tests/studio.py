@@ -1,6 +1,7 @@
 """Builds a small application in Designer with a real browser, as a designer. Used by browser.py."""
 import re
 from terms import defaults
+from browser_waits import hold_reply, release_reply, wait_for_reply
 from playwright.sync_api import expect
 
 
@@ -267,7 +268,7 @@ def studio(g, url, tag, shot, done, network=True):
         column = ET.fromstring(xml).find(".//{*}element[@name='code']")
         assert column.get("type") == "xsd:int" and column.findtext("{*}annotation/{*}appinfo") == "@Column(length=255)", xml
     rows.nth(1).get_by_label("Name of field 2").fill("bad name"); g.locator(".ed-head .btn.primary", has_text="Save").click(); expect(g.get_by_text(re.compile("Field names start with a letter"))).to_be_visible()
-    g.keyboard.press("Control+z"); g.wait_for_timeout(300); done("a data type is made, given fields and saved; a bad field name is explained")
+    g.keyboard.press("Control+z"); expect(rows.nth(1).get_by_label("Name of field 2")).to_have_value("code" if network else "label"); done("a data type is made, given fields and saved; a bad field name is explained")
 
     # A document in an imported application without folders: the folder is made with it
     g.goto(url + "/suite/design"); g.get_by_role("link", name="Equipment Requests").first.click(); expect(g.get_by_text("Explore Your Application")).to_be_visible(); g.get_by_role("link", name="Build").click(); button("New").click(); g.locator(".mega").get_by_role("menuitem", name="Document", exact=True).click()
@@ -427,8 +428,18 @@ def studio(g, url, tag, shot, done, network=True):
     canvas.get_by_label("Your name").fill("Ana"); canvas.get_by_label("Your name").blur(); expect(canvas.get_by_text("Your name is required")).to_have_count(0); canvas.get_by_role("button", name="Next").click(); expect(canvas.get_by_label("Your email")).to_be_visible(); shot(g, "designer-wizard-step")
     g.get_by_label("Preview", exact=True).uncheck(); box.fill(good); button("Design mode").click(); done("a wizard checks each step before the next")
     create("Interface", f"{tag}_JobForm"); g.locator(".templates").get_by_role("button", name="Builders").click(); g.locator(".templates").get_by_role("button", name=re.compile("^From a record type")).click(); dlg().get_by_role("button", name=re.compile(f"^{tag} Job")).click(); press("Build"); expect(field("dateField")).to_be_visible(); expect(canvas.get_by_text("Title", exact=True)).to_be_visible()
+    if network: hold_reply(g, "screen")
     for n in ("Number cards", "Title with a button"): button("Patterns").click(); g.locator(".tiles2 button", has_text=n).click()
-    expect(canvas.get_by_text("118")).to_be_visible(); shot(g, "designer-from-record"); save(); done("a form is built from a record type, with patterns added")
+    # The generated record name can contain 118 too. Wait for both patterns, even after reload.
+    def patterns():
+        expect(field("cardGroupLayout").get_by_text("118", exact=True)).to_be_visible()
+        expect(field("sideBySideLayout").get_by_role("button", name="New", exact=True)).to_be_visible()
+    if network:
+        wait_for_reply(g, "screen")
+        patterns()
+        release_reply(g)
+    patterns(); shot(g, "designer-from-record"); save(); patterns()
+    done("a form is built from a record type, with patterns added")
 
     # A valid interface in a stale tab isn't an expression error.
     other = g.context.new_page(); other.goto(g.url)
@@ -481,7 +492,7 @@ def studio(g, url, tag, shot, done, network=True):
                 if last: raise
                 g.keyboard.press("Escape")
     menu("Versions"); button("Compare", dlg()).click(); expect(dlg().locator(".diff .add")).to_have_text("+ ri!n * 3"); expect(dlg().locator(".diff .del")).to_have_text("- ri!n * 2"); shot(g, "designer-versions"); dlg().get_by_role("row", name=re.compile("^2 ")).get_by_role("button", name="Restore").click(); press("Restore"); expect(g.locator(".stage textarea")).to_have_value("ri!n * 2"); done("versions are compared and restored")
-    menu("Properties"); dlg().get_by_label("Name", exact=True).fill(f"{tag}_Twice"); press("Save"); expect(g.locator(".ed-head h1")).to_have_text(f"{tag}_Twice"); menu("Duplicate"); press("Duplicate"); g.wait_for_timeout(300); expect(g.locator(".ed-head h1")).to_have_text(f"{tag}_Twice_copy"); menu("Delete"); press("Delete"); expect(g.locator(".objects")).to_be_visible(); expect(g.get_by_role("link", name=f"{tag}_Twice_copy")).to_have_count(0)
+    menu("Properties"); dlg().get_by_label("Name", exact=True).fill(f"{tag}_Twice"); press("Save"); expect(g.locator(".ed-head h1")).to_have_text(f"{tag}_Twice"); menu("Duplicate"); press("Duplicate"); expect(g.locator(".ed-head h1")).to_have_text(f"{tag}_Twice_copy"); menu("Delete"); press("Delete"); expect(g.locator(".objects")).to_be_visible(); expect(g.get_by_role("link", name=f"{tag}_Twice_copy")).to_have_count(0)
     g.goto(url + "/suite/design/deleted"); g.get_by_role("row", name=re.compile(f"{tag}_Twice_copy")).get_by_role("button", name="Restore").click(); dlg().get_by_label("Add it to").select_option(label=f"App {tag}"); press("Restore"); expect(g.get_by_role("row", name=re.compile(f"{tag}_Twice_copy"))).to_have_count(0); done("objects are renamed, duplicated, deleted and brought back")
 
     # Decision
@@ -767,7 +778,7 @@ def studio(g, url, tag, shot, done, network=True):
     expect(g.locator(".dz-scroll time")).to_have_count(6)
     if network: expect(g.locator(".dz-scroll tbody tr").first).to_contain_text("ms")
     button("Health Dashboard").click()
-    gear = lambda n: (button("Application settings").click(), g.get_by_role("menuitem", name=re.compile("^" + n)).click()); gear("Application Documentation"); button("Add Link", dlg()).click(); dlg().get_by_label("Name 1").fill("Plan"); dlg().get_by_label("Link 1").fill("https://example.com/plan"); press("Save"); g.wait_for_timeout(300); g.get_by_role("link", name="Explore").click(); expect(g.get_by_role("link", name="Plan")).to_be_visible(); shot(g, "designer-explored"); gear("Security Summary"); expect(dlg()).to_contain_text(f"{tag} Job"); g.keyboard.press("Escape"); gear("Manage Test Cases"); button("Run All", dlg()).click(); expect(dlg()).to_contain_text("1 of 2 passed"); g.keyboard.press("Escape"); done("an application lists its documents, security and test results")
+    gear = lambda n: (button("Application settings").click(), g.get_by_role("menuitem", name=re.compile("^" + n)).click()); gear("Application Documentation"); button("Add Link", dlg()).click(); dlg().get_by_label("Name 1").fill("Plan"); dlg().get_by_label("Link 1").fill("https://example.com/plan"); press("Save"); expect(g.get_by_role("dialog", name="Application Documentation")).to_have_count(0); g.get_by_role("link", name="Explore").click(); expect(g.get_by_role("link", name="Plan")).to_be_visible(); shot(g, "designer-explored"); gear("Security Summary"); expect(dlg()).to_contain_text(f"{tag} Job"); g.keyboard.press("Escape"); gear("Manage Test Cases"); button("Run All", dlg()).click(); expect(dlg()).to_contain_text("1 of 2 passed"); g.keyboard.press("Escape"); done("an application lists its documents, security and test results")
     g.keyboard.press("Control+k"); dlg().get_by_label("Find an object").fill(f"{tag}_lim"); g.keyboard.press("Enter"); expect(g.locator(".ed-head h1")).to_have_text(f"{tag}_LIMIT"); done("an object is found by name")
 
     # A live source can be selected at creation and its keys open real record views.

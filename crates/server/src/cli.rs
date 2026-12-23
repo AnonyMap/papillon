@@ -388,6 +388,9 @@ fn start() -> Result<()> {
     let c = Config::load()?;
     if let Some(p) = running(&c) { println!("Already running (process {p})"); return Ok(()) }
     std::fs::create_dir_all(c.log_dir())?;
+    if pidfile(&c).exists() {
+        crate::log::Log::new(&c.log_dir(), false).warn("Previous node left a PID file but is no longer running. Starting again.");
+    }
     let out = std::fs::OpenOptions::new().create(true).append(true).open(c.log_dir().join("startup.log"))?;
     use std::os::unix::process::CommandExt;
     let mut ch = Command::new(std::env::current_exe()?).arg0("papillon").arg("serve").env("PAPILLON_HOME", &c.home).env("PAPILLON_LOG_STDOUT", "false").stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out).process_group(0).spawn()?;

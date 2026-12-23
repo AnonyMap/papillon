@@ -2,6 +2,7 @@
 import re, time
 from urllib.parse import parse_qs, urlsplit
 from terms import defaults
+from browser_waits import hold_reply, release_reply, wait_for_reply
 from playwright.sync_api import expect
 
 
@@ -803,16 +804,15 @@ def typing(g, url):
         selectedLabels: if(isnull(local!pick), {{}}, "Depot " & local!pick), suggestFunction: rule!{tag}_Suggest(text: _)),
       a!textField(label: "Depot key", readOnly: true, value: local!pick)}})""")
     # A slow reply, so typing carries on while the first part is being saved
-    g.evaluate("""() => { const real = window.realFetch = window.fetch;
-        window.fetch = async (...a) => { const r = await real(...a); await new Promise(f => setTimeout(f, 900)); return r; }; }""")
+    hold_reply(g, "event")
     name = ui.get_by_label("Name", exact=True)
     name.press_sequentially("Smi", delay=20)
-    g.wait_for_timeout(550)
+    wait_for_reply(g, "event")
     name.press_sequentially("th", delay=20)
+    release_reply(g)
     expect(ui.get_by_text("Hello Smith.")).to_be_visible(timeout=8000)
     expect(name).to_have_value("Smith")
     expect(name).to_be_focused()
-    g.evaluate("() => { window.fetch = window.realFetch; }")
     ui.get_by_label("Depot", exact=True).press_sequentially("North", delay=20)
     ui.get_by_role("button", name="North Two").click()
     expect(ui.get_by_text("Depot 72")).to_be_visible()

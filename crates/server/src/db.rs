@@ -55,6 +55,11 @@ mod native {
             .connection_timeout(std::time::Duration::from_secs(10)).build(Manager { pg, routines })
             .with_context(|| format!("Can't connect to PostgreSQL at {}:{}. Check db.host, db.port, db.user and db.password", c.get("db.host"), c.get("db.port")))
     }
+    pub fn pressure(e: &anyhow::Error) -> Option<super::Pressure> {
+        if e.chain().any(|x| x.is::<r2d2::Error>()) { return Some(super::BUSY) }
+        let pg = e.chain().find_map(|x| x.downcast_ref::<postgres::Error>())?;
+        super::pressure_code(pg.code()?.code())
+    }
     /// The status to answer with when the database caused this error: 503 if no connection was free.
     /// A lost connection, a database shutting down or a primary that became a standby is 503 too: a failover is
     /// under way and the same request will work again shortly.
@@ -69,6 +74,31 @@ mod native {
 }
 #[cfg(target_arch = "wasm32")]
 pub fn failed(e: &anyhow::Error) -> Option<u16> { e.chain().any(|x| x.is::<postgres::Error>()).then_some(500) }
+/// Keep SQL text, paths and row values out of both the response and repeated incident logs.
+#[derive(Clone, Copy)]
+pub struct Pressure { pub status: u16, pub cause: &'static str, pub message: &'static str }
+impl Pressure {
+    /// Where it happened, and why the server got no connection.
+    pub fn detail(&self, place: &str, e: &anyhow::Error) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(x) = e.chain().find_map(|x| x.downcast_ref::<r2d2::Error>()) { return format!("{place}: {x}") }
+        let _ = e;
+        place.into()
+    }
+}
+const BUSY: Pressure = Pressure { status: 503, cause: "No database connection available", message: "No database connection is available. Wait a moment and try again." };
+pub fn pressure_code(code: &str) -> Option<Pressure> {
+    Some(match code {
+        "53300" => BUSY,
+        "53100" => Pressure { status: 507, cause: "PostgreSQL disk full (53100)", message: "The database is out of disk space. Ask an administrator to free space before trying again." },
+        // PostgreSQL uses the same code when an administrator cancels the query.
+        "57014" => Pressure { status: 500, cause: "PostgreSQL statement timeout or cancellation (57014)", message: "The database query timed out or was cancelled. Try again. If it keeps happening, contact an administrator." },
+        _ => return None,
+    })
+}
+#[cfg(target_arch = "wasm32")]
+pub fn pressure(_: &anyhow::Error) -> Option<Pressure> { None }
+
 /// A browser worker has one thread, so the caller waits after all.
 #[cfg(target_arch = "wasm32")]
 pub fn background(f: impl FnOnce()) { f() }

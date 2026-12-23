@@ -7,11 +7,11 @@ use std::sync::Mutex;
 
 const MAX: u64 = 20 << 20;
 const KEEP: u32 = 5;
-pub struct Log { dir: PathBuf, stdout: bool, files: Mutex<std::collections::HashMap<&'static str, File>>, pub errors: AtomicU64 }
+pub struct Log { dir: PathBuf, stdout: bool, files: Mutex<std::collections::HashMap<&'static str, File>>, pub errors: AtomicU64, recent: Mutex<std::collections::HashMap<&'static str, std::time::Instant>> }
 fn csv(s: &str) -> String { let s = s.replace(['\r', '\n'], " "); let s = if s.starts_with(['=', '+', '-', '@']) { format!("'{s}") } else { s }; if s.contains([',', '"']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s } }
 fn now() -> String { chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string() }
 impl Log {
-    pub fn new(dir: &Path, stdout: bool) -> Self { let _ = std::fs::create_dir_all(dir); Log { dir: dir.into(), stdout, files: Default::default(), errors: AtomicU64::new(0) } }
+    pub fn new(dir: &Path, stdout: bool) -> Self { let _ = std::fs::create_dir_all(dir); Log { dir: dir.into(), stdout, files: Default::default(), errors: AtomicU64::new(0), recent: Default::default() } }
     fn write(&self, name: &'static str, head: &str, line: &str) {
         let mut m = self.files.lock().unwrap();
         let p = self.dir.join(name);
@@ -27,6 +27,22 @@ impl Log {
     pub fn info(&self, m: &str) { self.line("INFO", m) }
     pub fn warn(&self, m: &str) { self.line("WARN", m) }
     pub fn error(&self, m: &str) { self.errors.fetch_add(1, Ordering::Relaxed); self.line("ERROR", m) }
+    /// One line per cause per minute, even when every request and worker fails together.
+    /// The detail says where the first of them happened. Never pass SQL text or values.
+    pub fn incident(&self, cause: &'static str, detail: &str, error: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut recent = self.recent.lock().unwrap();
+            if recent.get(cause).is_some_and(|t| t.elapsed().as_secs() < 60) { return }
+            recent.insert(cause, std::time::Instant::now());
+        }
+        let line = if detail.is_empty() { cause.to_string() } else { format!("{cause}: {detail}") };
+        if error { self.error(&line) } else { self.warn(&line) }
+    }
+    pub fn background_error(&self, job: &str, e: &anyhow::Error) {
+        if let Some(p) = crate::db::pressure(e) { self.incident(p.cause, &p.detail(job, e), true) }
+        else { self.error(&format!("{job}: {e:#}")) }
+    }
     pub fn audit(&self, user: &str, ip: &str, action: &str, target: &str) {
         let t = now();
         // In a container the files go when the pod does, so audit records also go to standard output as one JSON object a line, for the cluster's log collector to forward

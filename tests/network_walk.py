@@ -2,6 +2,7 @@
 import random, re
 from playwright.sync_api import expect
 from builders import api, application
+from browser_waits import hold_reply, release_reply, wait_for_reply
 
 
 def fixtures(admin, designer):
@@ -113,6 +114,11 @@ def network_walk(browser, url, password):
     worker.route("**/suite/api/documents*", lambda r: r.fulfill(status=503, body="offline"), times=1)
     upload.set_input_files(slip)
     expect(worker.locator(".toast.bad").last).to_contain_text("Choose the file again")
+    worker.route("**/suite/api/documents*", lambda r: r.fulfill(status=507, json={"error":"The database is out of disk space."}), times=1)
+    upload.set_input_files(slip)
+    expect(worker.locator(".toast.bad").last).to_contain_text("out of disk space")
+    expect(worker.get_by_text("slip.txt", exact=True)).to_have_count(0)
+    expect(upload).to_be_enabled()
     upload.set_input_files(slip)
     expect(worker.get_by_text("slip.txt", exact=True)).to_be_visible()
 
@@ -121,25 +127,29 @@ def network_walk(browser, url, password):
     check(designer, "design/monitor", "studio/monitor", designer.locator(".mon"))
     check(admin, "admin/settings", "admin/settings", admin.get_by_role("button", name="Change").first)
 
+    # A database failure on Save must leave the draft editable without reporting a syntax error.
+    draft = api(designer, "POST", "studio/objects", dict(kind="interface", name=site + "_Draft"))["uuid"]
+    go(designer, "design/object/" + draft)
+    designer.locator(".templates").get_by_role("button", name=re.compile("^Simple form")).click()
+    save = designer.locator(".ed-head .btn.primary", has_text="Save")
+    designer.route("**/suite/api/studio/objects/" + draft, lambda r: r.fulfill(status=503, json={"error":"No database connection is available. Try again."}), times=1)
+    save.click()
+    expect(designer.locator(".toast.bad").last).to_contain_text("No database connection")
+    expect(designer.get_by_text(re.compile("The expression has a mistake"))).to_have_count(0)
+    expect(designer.locator(".ed-head .dirty")).to_be_visible()
+    save.click()
+    expect(designer.locator(".ed-head .saved")).to_have_text("Version 2")
+
     # Release an older successful response only after the newer navigation has painted.
     for g, path, endpoint in [(worker, "reports/" + report, "screen"), (designer, "design", "studio/objects"),
                               (admin, "admin/settings", "admin/settings")]:
-        held = []
-        def delay(route):
-            held.append((route, route.fetch()))
-        g.route("**/suite/api/" + endpoint, delay, times=1)
+        hold_reply(g, endpoint)
         go(g, path)
-        for _ in range(100):
-            if held: break
-            g.wait_for_timeout(20)
-        assert held, path
+        wait_for_reply(g, endpoint, timeout=2000)
         go(g, "")
         home = g.get_by_role("heading", name="Home", exact=True)
         expect(home).to_be_visible()
-        route, response = held.pop()
-        with g.expect_event("requestfinished", predicate=lambda r: r == route.request):
-            route.fulfill(response=response)
-        g.wait_for_timeout(rng.randint(80, 200))
+        release_reply(g)
         expect(home).to_be_visible()
         assert g.url == url + "/suite/"
     for g in pages: g.context.close()
