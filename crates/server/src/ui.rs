@@ -1364,11 +1364,12 @@ fn open_screen(h: &PHost, src: &J) -> Result<J> {
     if let Some(task) = &scr.task { src["#taskVersion"] = json!(task.version); }
     let hours: i32 = h.app.cfg.effective(&mut h.c.borrow_mut(), "cleanup.screen-hours")?.parse()?;
     h.c.borrow_mut().execute("insert into pp_ui values ($1,$2,$3,$4, now() + make_interval(hours => $5))", &[&id, &h.user.username, &src, &ctx.ui.borrow().to_json(), &hours])?;
+    let cancel = match &scr.task { Some(t) => proc::cancellable_token(h, t)?.is_some(), None => false };
     let deadline = match &scr.task {
         Some(t) => h.c.borrow_mut().query_one("select deadline from pp_task where id=$1", &[&t.id])?.get::<_, Option<chrono::DateTime<chrono::Utc>>>(0),
         None => None,
     };
-    let mut result = json!({ "screen": id, "form": scr.task.is_some() || scr.start.is_some(), "gridDownloads": grid_downloads(&src), "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"id":t.id, "processPaused":t.held, "back":t.can_go_back, "shared":t.shared, "reassign":t.can_reassign(&h.user), "pool":t.handoff() == "pool", "return":t.can_give_back(), "returnAll":t.people, "deadline":deadline})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src)? });
+    let mut result = json!({ "screen": id, "form": scr.task.is_some() || scr.start.is_some(), "gridDownloads": grid_downloads(&src), "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "zone": h.user.zone, "revision": 0, "title": scr.title, "task": scr.task.as_ref().map(|t| json!({"id":t.id, "cancel":cancel, "processPaused":t.held, "back":t.can_go_back, "shared":t.shared, "reassign":t.can_reassign(&h.user), "pool":t.handoff() == "pool", "return":t.can_give_back(), "returnAll":t.people, "deadline":deadline})), "ui": j, "record": record_meta(h, &ctx, &src, &scr.env)?, "vars": vars(h, &ctx, &src)? });
     if let Some(profile) = performance { result["performance"] = profile }
     Ok(result)
 }

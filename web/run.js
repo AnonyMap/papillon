@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Where people use apps: home, sites, records, tasks and start forms.
-import { stoppedNote, canLeave, setGuard, quickTasks, act, visit, stay, where, listTable, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { confirmBox, uid, stoppedNote, canLeave, setGuard, quickTasks, act, visit, stay, where, listTable, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
 import { plain, runScreen, historyPages, downloads } from './render.js';
 
 let live = null;
@@ -17,20 +17,48 @@ export async function open(seg) {
   if (a === 'records' && r[0]) return lone({ kind: 'recordList', type: r[0] }, 'home', 'Done');
   return home();
 }
-// Keep the last submitted search across task navigation, including chained tasks.
-let inbox = {};
 const taskSize = 50;
+function taskChoices(user) {
+  const params = new URLSearchParams(location.search), state = { user };
+  const priority = params.get('priority'), sort = params.get('sort'), page = Number(params.get('page'));
+  if (['0', '1', '2'].includes(priority)) state.priority = priority;
+  if (params.get('overdue') === 'true') state.overdue = true;
+  if (['deadline', 'priority'].includes(sort)) state.sort = sort;
+  if (Number.isInteger(page) && page > 1 && (page - 1) * taskSize <= 0xffffffff) state.offset = (page - 1) * taskSize;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('pp-list-' + (history.state?.taskList || history.state?.fromTasks)));
+    if (saved?.list === 'tasks' && saved.user === user && saved.q) state.q = saved.q;
+  } catch { /* storage disabled */ }
+  return state;
+}
+function rememberTasks({ user, q, priority, overdue, sort, offset }) {
+  const url = new URL(location.href), params = new URLSearchParams();
+  if (priority) params.set('priority', priority);
+  if (overdue) params.set('overdue', 'true');
+  if (sort && sort !== 'newest') params.set('sort', sort);
+  if (offset) params.set('page', offset / taskSize + 1);
+  for (const key of ['priority', 'overdue', 'sort', 'page', 'q']) url.searchParams.delete(key);
+  for (const [key, value] of params) url.searchParams.set(key, value);
+  const taskList = history.state?.taskList || uid() + Date.now();
+  try { sessionStorage.setItem('pp-list-' + taskList, JSON.stringify({ list: 'tasks', user, q })); } catch { /* storage disabled */ }
+  history.replaceState({ ...history.state, taskList, taskQuery: params.toString() }, '', url);
+}
 function taskPath(state) {
   const { user, ...params } = state;
   return 'home?' + new URLSearchParams({ ...params, size: taskSize });
 }
 function taskPanel(d, state) {
   const panel = h('section', { class: 'block list-table inbox' });
+  const here = visit();
   let revision = 0;
   async function show(next) {
-    const ticket = ++revision, data = await stay(api('GET', taskPath(next)));
+    const ticket = ++revision;
+    let data;
+    try { data = await api('GET', taskPath(next)); }
+    catch (e) { if (ticket !== revision) return; here(); throw e; }
+    here();
     if (ticket !== revision) return;
-    inbox = next;
+    rememberTasks(next);
     render(data, next);
   }
   function render(data, current) {
@@ -77,9 +105,10 @@ function processAlerts(d) {
     btn('Dismiss', async ev => { const row = ev.currentTarget.closest('.block'); await api('POST', 'process-alerts/' + a.id + '/dismiss', {}); row.remove(); }, 'small')));
 }
 async function home() {
-  const user = session.user.username, state = inbox.user === user ? inbox : { user };
+  const state = taskChoices(session.user.username);
   const here = visit(), d = await api('GET', taskPath(state));
   here();
+  rememberTasks(state);
   shell('home', [h('div', { class: 'head' }, h('h1', {}, 'Home')),
     processAlerts(d),
     d.quickTasks && btn('Quick tasks', async () => dialog('Quick tasks', await quickTasks() || 'No quick tasks are available to you.')),
@@ -232,8 +261,10 @@ async function lone(src, active, done) {
   const here = visit(), o = await api('POST', 'screen', src);
   here();
   const change = async (action, username) => {
-    if (!canLeave()) return false;
-    setGuard(null);
+    if (action === 'cancel') {
+      if (!await confirmBox('Cancel this task?', 'Discard this copy and any unsaved changes. The process will continue.', 'Cancel task', 'Keep task')) return false;
+      here();
+    } else if (!canLeave()) return false;
     try { await api('POST', 'tasks/' + src.id + '/' + action, { username }); here(); }
     catch (e) {
       here();
@@ -241,6 +272,7 @@ async function lone(src, active, done) {
       dialog('Task changed', [h('p', {}, e.message), h('p', {}, 'Copy any unsaved entries, then return Home and check your tasks.')]);
       return false;
     }
+    setGuard(null);
     go(action === 'accept' ? location.pathname : '/suite/', true);
   };
   const reassign = () => {
@@ -248,6 +280,7 @@ async function lone(src, active, done) {
     dialog('Reassign task', [h('label', {}, 'Username', user), o.task.pool && h('p', { class: 'muted' }, 'Choose someone this task was first given to, also through a group.')], [['Cancel', () => {}], ['Reassign', () => change('reassign', user.value), 'primary']]);
   };
   const actions = src.kind === 'recordList' ? actionBar(o.record?.actions, { recordType: src.type }, () => go(location.pathname, true)) : o.task && h('div', { class: 'head' }, h('h1', {}, o.title),
+    o.task.cancel && btn('Cancel task', () => change('cancel')),
     !o.task.processPaused && o.task.shared && btn('Accept task', () => change('accept')),
     !o.task.processPaused && o.task.reassign && btn('Reassign', reassign),
     !o.task.processPaused && o.task.return && btn(o.task.returnAll ? 'Return to everyone' : 'Return to group', () => change('return')),
