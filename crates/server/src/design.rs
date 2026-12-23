@@ -449,7 +449,7 @@ fn bulk(app: &App, u: &User, application: Option<&str>, body: J) -> Result<J> {
             Err(e) => {
                 store::note_failure(&e);
                 let message = if let Some(Http(_,reason)) = e.downcast_ref::<Http>() { reason.as_str() }
-                    else if e.chain().any(|x| x.downcast_ref::<postgres::Error>().and_then(|x| x.code()).is_some_and(|c| c.code() == "55P03")) { "Busy with a step. Try again in a moment" }
+                    else if e.chain().any(|x| x.downcast_ref::<postgres::Error>().is_some_and(crate::db::locked)) { "Busy with a step. Try again in a moment" }
                     else { app.log.error(&format!("Process {id} {action}: {e:#}")); "Operation failed. Check the server log" };
                 results[index] = json!({"id":id,"ok":false,"message":message});
             }

@@ -84,6 +84,12 @@ pub fn conflict(code: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether a statement gave up waiting for a lock
+#[cfg(not(target_arch = "wasm32"))]
+pub fn locked(e: &postgres::Error) -> bool { e.code().is_some_and(|c| c.code() == "55P03") }
+#[cfg(target_arch = "wasm32")]
+pub fn locked(e: &postgres::Error) -> bool { e.as_db_error().is_some_and(|d| d.code() == "55P03") }
+
 /// Where a running node logs what the generic messages above leave out.
 pub static CONFLICTS: std::sync::OnceLock<&'static crate::log::Log> = std::sync::OnceLock::new();
 /// The message names the constraint and the table. The values are only in its detail, which isn't logged.
