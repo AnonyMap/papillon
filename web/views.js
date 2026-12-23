@@ -424,7 +424,7 @@ export async function monitor(app, filter = {}) {
 function processActivity(box, app, data, filter) {
   const url = 'studio/monitor/processes', scope = app ? { app: app.uuid } : {};
   const states = { active: 'Active', held: 'Paused', paused: 'Stopped on an error', completed: 'Completed', cancelled: 'Cancelled' };
-  const search = input(filter.q, { type: 'search', placeholder: 'Process, ID, model or initiator', 'aria-label': 'Filter processes', maxlength: 400 });
+  const search = input(filter.q, { type: 'search', placeholder: 'Process, ID, model or initiator', 'aria-label': 'Filter processes', maxlength: 400, style: { width: 'min(320px, 100%)' } });
   const status = select([['', 'All statuses'], ...Object.entries(states)], filter.status || '', { 'aria-label': 'Process status' });
   const results = h('div', {}), summary = h('span', { role: 'status' }), picked = new Set();
   const actions = { pause: 'Pause', resume: 'Resume', retry: 'Retry failed steps', cancel: 'Cancel processes' };
@@ -497,8 +497,9 @@ function processActivity(box, app, data, filter) {
   }
   search.oninput = () => load(200);
   status.onchange = () => load();
-  fill(box, h('div', { class: 'row wrap' }, search, status, prev, next, summary),
-    h('div', { class: 'row wrap' }, all, clear, action, apply), results);
+  const gap = { marginBottom: '10px' };
+  fill(box, h('div', { class: 'row wrap', style: gap }, search, status, prev, next, summary),
+    h('div', { class: 'row wrap', style: gap }, all, clear, action, apply), results);
   if (data.processMore || filter.q || filter.status) load();
   else { rows = data.processes; draw(); }
 }

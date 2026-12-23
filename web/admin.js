@@ -35,7 +35,7 @@ const secret = (t, note, s) => dialog(t, [h('p', {}, note), h('p', { class: 'out
 // Keep only one page of rows (including email bodies) in the browser.
 // Cursors belong to the submitted filters, even while the next search is being typed.
 async function historyList(list, hint, statuses, render) {
-  const search = input('', { type: 'search', placeholder: hint, 'aria-label': 'Filter rows by ' + hint });
+  const search = input('', { type: 'search', placeholder: hint.replace(/^./, c => c.toUpperCase()), 'aria-label': 'Filter rows by ' + hint });
   const initial = list === 'processes' ? new URLSearchParams(location.search).get('status') : '';
   const status = statuses && select([['', 'All statuses'], ...statuses], initial, { 'aria-label': 'Status', onchange: act(reset) });
   const results = h('div', {}), count = h('span', { role: 'status', tabindex: -1 });

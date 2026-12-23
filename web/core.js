@@ -185,7 +185,7 @@ export function pauseButton(p, reload) {
 
 export function processStatus(p) {
   if (p.held) return p.status === 'paused' ? 'Paused · Stopped on an error' : 'Paused';
-  return p.status === 'paused' ? 'Stopped on an error' : p.status;
+  return p.status === 'paused' ? 'Stopped on an error' : p.status.replace(/^./, c => c.toUpperCase());
 }
 
 export function upgradeButton(p, reload) {
