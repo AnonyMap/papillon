@@ -1744,6 +1744,7 @@ def check_console_package(admin, designer, reviewer):
     eq("sender cannot approve",admin("POST",base+"deployments/"+held+"/approve",{})[0],403)
     put("settings/export.max-rows", {"value":"50"})
     seen = {"settings":preview["summary"]["settingsSeen"]}
+    eq("approval needs the settings that were seen",reviewer("POST",base+"deployments/"+held+"/approve",{})[0],409)
     eq("approval refuses values the reviewer didn't see",reviewer("POST",base+"deployments/"+held+"/approve",seen)[0],409)
     eq("which stay as they are",setting("export.max-rows")["value"],"50")
     seen = {"settings":reviewer("GET",studio+"deployment/"+held)[1]["summary"]["settingsSeen"]}
@@ -9847,7 +9848,11 @@ def exercise_live_fields(adm, dee, made, sql, sql_one):
     related = "'recordType!RTC Box.relationships.items.fields.stamp'"
     def ids(who, name, extra):
         expr = f"a!queryRecordType(recordType:'recordType!RTC {name}',{extra}).data.id"
-        return who("POST",studio+"test",dict(expression=expr))[1].get("value")
+        # A debug build beside other builds can need more than the 15 seconds. Refusing is right then, so ask again
+        for _ in range(4):
+            r = who("POST",studio+"test",dict(expression=expr))[1]
+            if "took longer than" not in str(r.get("error")): break
+        return r.get("value")
     def stale():
         # Publishing fields queues a backfill. Let it finish before simulating an old snapshot.
         assert until(lambda: sql_one(f"select count(*) from pp_job where kind='recalc' and payload->>'recordType'='{item['uuid']}'")=="0")

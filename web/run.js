@@ -80,7 +80,7 @@ function taskPanel(d, state) {
         h('button', { class: 'btn primary', type: 'submit' }, 'Search'), btn('Reset', () => show({ user: current.user }))),
       (offset || data.moreTasks) ? h('div', { class: 'row' },
         btn('Newer', () => page(-taskSize), 'small', { disabled: !offset }),
-        data.tasks.length ? `${offset + 1}–${offset + data.tasks.length}` : 'No more tasks',
+        h('span', {}, data.tasks.length ? `${offset + 1}–${offset + data.tasks.length}` : 'No more tasks'),
         btn('Older', () => page(taskSize), 'small', { disabled: !data.moreTasks })) : null,
       taskList(data.tasks, filtered && (offset ? 'No more tasks.' : 'No tasks match.')));
   }

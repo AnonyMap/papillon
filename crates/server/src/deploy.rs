@@ -139,12 +139,16 @@ pub fn missing(o: &Object, have: &dyn Fn(&str) -> bool) -> Vec<String> {
 pub struct Outcome { pub summary: J, pub log: String, pub failed: usize }
 
 /// Checks a package, and with `go` also imports it. Each object succeeds or fails on its own.
-pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str, go: bool, id: &str, extra: Vec<(String,String)>) -> Result<Outcome> {
+#[allow(clippy::too_many_arguments)]
+pub fn run(app: &App, c: &mut Conn, pkg: &[u8], custom: Option<&str>, user: &str, go: bool, id: &str, extra: Vec<(String,String)>, approved: Option<&str>) -> Result<Outcome> {
     let mut p = papillon_package::read(pkg)?;
     if p.files.contains_key(papillon_package::ADMIN_SETTINGS) && !crate::auth::load(c, user)?.is_some_and(|u| u.admin() && !u.must_change) {
         bail!("Only an active administrator can deploy admin console settings")
     }
     let mut console = settings::inspect(&app.cfg, c, &p)?;
+    if approved.is_some_and(|x| x != seen(&console.iter().map(settings::Change::row).collect())) {
+        bail!("The admin console settings here changed right after the approval. Send the package again")
+    }
     let tests = p.files.remove(papillon_package::RULE_TESTS).map(|bytes| read_tests(&bytes)).transpose()?.unwrap_or_default();
     let ic = match custom { Some(t) => icf::parse(t).map_err(|b| anyhow::anyhow!("The customization file has mistakes: {}", b.join("; ")))?, None => icf::Icf::default() };
     let mut unmapped = vec![];
@@ -562,14 +566,19 @@ fn preview_settings(app: &App, c: &mut Conn, p: &Package, summary: &mut J) -> Re
 /// A held deployment may sit for days. Read current values when the reviewer opens it.
 /// Approval sends `settingsSeen` back, so what is imported is what the reviewer saw.
 pub fn pending_settings(app: &App, bytes: &[u8], summary: &mut J) {
-    let shown = ImportSlot::take().and_then(|_slot| {
-        let p = papillon_package::read(bytes)?;
-        preview_settings(app, &mut app.pool.get()?, &p, summary)
-    });
-    match shown {
-        Ok(()) => if !summary["settingChanges"].is_null() { summary["settingsSeen"] = json!(seen(&summary["settingChanges"])) },
+    match look(app, bytes) {
+        Ok(Some((changes, seen))) => { summary["settingChanges"] = changes; summary["settingsSeen"] = json!(seen) }
+        Ok(None) => (),
         Err(e) => summary["settingChangesError"] = json!(format!("{e:#}")),
     }
+}
+fn look(app: &App, bytes: &[u8]) -> Result<Option<(J, String)>> {
+    let _slot = ImportSlot::take()?;
+    let p = papillon_package::read(bytes)?;
+    let mut summary = json!({});
+    preview_settings(app, &mut app.pool.get()?, &p, &mut summary)?;
+    let changes = summary["settingChanges"].take();
+    Ok((!changes.is_null()).then(|| { let hash = seen(&changes); (changes, hash) }))
 }
 fn seen(changes: &J) -> String {
     use sha2::{Digest, Sha256};
@@ -660,7 +669,7 @@ pub fn begin(app: &'static App, kind: &str, name: &str, by: &str, pkg: Vec<u8>, 
     t.execute("insert into pp_deployment(id,kind,name,status,by,artifact,node) values ($1,$2,$3,'IN_PROGRESS',$4,$5,$6)", &[&id, &kind, &name, &by, &pkg, &app.cfg.node()])?;
     store::audit(&mut t,by,"deployment",&id,kind)?;
     t.commit()?;
-    launch(app, slot, &id, kind == "import", by, name, pkg, custom, scripts);
+    launch(app, slot, &id, kind == "import", by, name, pkg, custom, scripts, None);
     Ok(id)
 }
 
@@ -679,11 +688,14 @@ pub fn hold(app: &'static App, name: &str, by: &str, pkg: Vec<u8>, custom: Optio
 /// Approves or rejects a held deployment. Whoever sent it can't review it.
 pub fn review(app: &'static App, id: &str, reviewer: &str, approve: bool, note: &str, settings: Option<&str>) -> Result<()> {
     let mut c = app.pool.get()?;
-    if let Some(settings) = settings.filter(|_| approve) {
-        let pkg: Option<Vec<u8>> = c.query_opt("select artifact from pp_deployment where id=$1 and status='PENDING_REVIEW'", &[&id])?.and_then(|r| r.get(0));
-        let mut now = json!({});
-        if let Some(pkg) = pkg { pending_settings(app, &pkg, &mut now); }
-        if now["settingsSeen"] != settings { return crate::http::deny(409, "The admin console settings changed since you opened this review. Close it and look again") }
+    let mut approved = None;
+    if approve {
+        // Its sender gets the refusal below
+        let pkg: Option<Vec<u8>> = c.query_opt("select artifact from pp_deployment where id=$1 and status='PENDING_REVIEW' and lower(by)<>lower($2)", &[&id, &reviewer])?.and_then(|r| r.get(0));
+        drop(c);
+        approved = pkg.map(|pkg| look(app, &pkg)).transpose()?.flatten().map(|x| x.1);
+        if approved.is_some() && approved.as_deref() != settings { return crate::http::deny(409, "The admin console settings changed since you opened this review. Close it and look again") }
+        c = app.pool.get()?;
     }
     let mut t = c.transaction()?;
     let Some(r) = t.query_opt("select name,by,artifact,icf,scripts from pp_deployment where id=$1 and status='PENDING_REVIEW' for update", &[&id])? else { bail!(crate::http::Http(409, "This deployment isn't waiting for review".into())) };
@@ -704,16 +716,16 @@ pub fn review(app: &'static App, id: &str, reviewer: &str, approve: bool, note: 
     store::audit(&mut t,reviewer,"deployment-approved",id,note)?;
     t.commit()?;
     // The import runs with the sender's name, as it would have without review
-    launch(app, slot, id, true, &by, &name, pkg, custom, scripts);
+    launch(app, slot, id, true, &by, &name, pkg, custom, scripts, approved);
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn launch(app: &'static App, slot: ImportSlot, id: &str, go: bool, by: &str, name: &str, pkg: Vec<u8>, custom: Option<String>, scripts: Vec<(String,String)>) {
+fn launch(app: &'static App, slot: ImportSlot, id: &str, go: bool, by: &str, name: &str, pkg: Vec<u8>, custom: Option<String>, scripts: Vec<(String,String)>, approved: Option<String>) {
     let (i, by, name) = (id.to_string(), by.to_string(), name.to_string());
     crate::db::background(move || {
         let _slot = slot;
-        let r = app.pool.get().map_err(anyhow::Error::from).and_then(|mut c| run(app, &mut c, &pkg, custom.as_deref(), &by, go, &i, scripts));
+        let r = app.pool.get().map_err(anyhow::Error::from).and_then(|mut c| run(app, &mut c, &pkg, custom.as_deref(), &by, go, &i, scripts, approved.as_deref()));
         let (st, sum, log) = match &r { Ok(o) if o.failed > 0 && go => ("COMPLETED_WITH_IMPORT_ERRORS", o.summary.clone(), o.log.clone()), Ok(o) => ("COMPLETED", o.summary.clone(), o.log.clone()), Err(e) => ("FAILED", json!({}), format!("ERROR    {e:#}")) };
         finish(&app.pool, &i, st, &sum, &log);
         app.log.deployment(&i, &name, st, &by);

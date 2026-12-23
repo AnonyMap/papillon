@@ -100,7 +100,7 @@ async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<s
     let limit = if portal_upload { upload_bytes.min(crate::portal::FILE_LIMIT) } else { upload_bytes };
     let smaller = || format!("This upload is too large. Choose smaller files (up to {} MiB in total) and try again.", limit >> 20);
     let too_large = |message: String| {
-        app.log.incident("Request rejected because it exceeded the upload or request limit", &path, false);
+        app.log.incident("Request rejected because it exceeded the upload or request limit", &crate::timings::route(method.as_str(), &path), false);
         Resp::json(json!({"error":message})).code(413)
     };
     let mut public_limit = false;
@@ -137,15 +137,15 @@ async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<s
     let read: std::result::Result<(), Resp> = async {
         if multi {
             let mut remaining = limit;
-            let mut m = Multipart::from_request(req, &()).await.map_err(|e| read_error(e.status(), e.body_text()))?;
-            while let Some(f) = m.next_field().await.map_err(|e| read_error(e.status(), e.body_text()))? {
+            let mut m = Multipart::from_request(req, &()).await.map_err(|e| read_error(status(&e, e.status()), e.body_text()))?;
+            while let Some(f) = m.next_field().await.map_err(|e| read_error(status(&e, e.status()), e.body_text()))? {
                 if parts.len() >= 128 { return Err(too_large("Send at most 128 fields at a time.".into())) }
                 let (name, file) = (f.name().unwrap_or("").to_string(), f.file_name().map(Into::into));
-                let bytes = f.bytes().await.map_err(|e| read_error(e.status(), e.body_text()))?;
+                let bytes = f.bytes().await.map_err(|e| read_error(status(&e, e.status()), e.body_text()))?;
                 remaining = remaining.checked_sub(bytes.len()).ok_or_else(|| too_large(smaller()))?;
                 parts.push(Part { name, file, bytes });
             }
-        } else { body = Bytes::from_request(req, &()).await.map_err(|e| read_error(e.status(), e.body_text()))? }
+        } else { body = Bytes::from_request(req, &()).await.map_err(|e| read_error(status(&e, e.status()), e.body_text()))? }
         Ok(())
     }.await;
     if let Err(r) = read { return build(r, https) }
@@ -161,6 +161,15 @@ async fn entry(State(app): State<&'static App>, ConnectInfo(peer): ConnectInfo<s
     app.request_ms.fetch_add(t.elapsed().as_millis() as u64, Ordering::Relaxed);
     if resp.code < 500 && t.elapsed().as_secs() >= 5 { app.log.warn(&format!("slow request: {m} {path} took {:.1}s", t.elapsed().as_secs_f32())) }
     build(resp, https)
+}
+/// Portal and public requests have a limit around the usual one, which hides the inner error's status.
+fn status(e: &(dyn std::error::Error + 'static), usual: StatusCode) -> StatusCode {
+    let mut at = Some(e);
+    while let Some(x) = at {
+        if x.is::<http_body_util::LengthLimitError>() { return StatusCode::PAYLOAD_TOO_LARGE }
+        at = x.source();
+    }
+    usual
 }
 fn build(r: Resp, https: bool) -> Response {
     let mut b = Response::builder().status(StatusCode::from_u16(r.code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR));

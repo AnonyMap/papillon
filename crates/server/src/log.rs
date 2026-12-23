@@ -33,7 +33,7 @@ impl Log {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut recent = self.recent.lock().unwrap();
-            if recent.get(cause).is_some_and(|t| t.elapsed().as_secs() < 60) { return }
+            if recent.get(cause).is_some_and(|t| t.elapsed().as_secs() < 60) { if error { self.errors.fetch_add(1, Ordering::Relaxed); } return }
             recent.insert(cause, std::time::Instant::now());
         }
         let line = if detail.is_empty() { cause.to_string() } else { format!("{cause}: {detail}") };

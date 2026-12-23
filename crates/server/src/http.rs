@@ -372,11 +372,15 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
                 let full = full.rsplit(['/', '\\']).next().unwrap_or("file").to_string();
                 let (n, e) = full.rsplit_once('.').unwrap_or((&full, ""));
                 let id = uuid::Uuid::new_v4().to_string();
-                if let (Some(screen), Some(field)) = (r.q("screen"), r.q("field")) {
-                    ui::remember_upload(&mut c, &u.username, &screen, &field, &id, n)?;
-                }
                 crate::documents::insert(&app.cfg, &mut c, &id, n, e, None, &p.bytes, &u.username)?;
                 ids.push(json!({ "id": id, "name": full }));
+            }
+            // Last, so the screen isn't locked while files travel to storage
+            if let (Some(screen), Some(field)) = (r.q("screen"), r.q("field")) {
+                for d in &ids {
+                    let name = d["name"].as_str().unwrap();
+                    ui::remember_upload(&mut c, &u.username, &screen, &field, d["id"].as_str().unwrap(), name.rsplit_once('.').map_or(name, |x| x.0))?;
+                }
             }
             Ok(Resp::json(json!(ids)))
         }),
