@@ -105,6 +105,12 @@ function timingProblems(n) {
     if (!t.amounts.length && !t.absolute.replace(/^\s*=/, '').trim()) errors.push([n.kind === 'core.7' ? 'Date or date and time' : 'Date and time to start', 'Enter the date to wait for']);
     if (n.kind !== 'core.7') for (const [, value] of t.amounts) check('Wait: how many', value);
   }
+  if (n.quickTask && (mu || n.timers.length)) errors.push(['Quick task', 'Remove scheduled starts and multiple instances before choosing Quick task']);
+  if (n.repeat) {
+    for (const [, v] of n.repeat.amounts) check('Repeat every', v);
+    if (n.repeat.end === 'count') check('Total runs', n.repeat.value, 2147483647);
+    else if (n.repeat.end && !n.repeat.value.trim()) errors.push(['Stop repeating', 'Enter a date or condition']);
+  }
   if (mu) {
     if (mu.kind === 2) {
       if (!mu.expr.replace(/^\s*=/, '').trim()) errors.push(['List expression', 'Choose a list or enter a list expression']);
@@ -223,7 +229,7 @@ export async function modeler(st, body) {
     const flows = m.nodes.flatMap(a => a.to.map((c, i) => { const b = node(c.to); if (!b) return null; const back = b.to.some(x => x.to === a.id) ? 12 : 0; let p = edge(a, mid(b)), q = edge(b, mid(a)); if (back) { const d = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, ox = -(q[1] - p[1]) / d * back, oy = (q[0] - p[0]) / d * back; p = [p[0] + ox, p[1] + oy]; q = [q[0] + ox, q[1] + oy]; } const d = `M${p}L${q}`, on = flow?.from === a.id && flow.i === i, t = flowText(a, c), choose = e => { if (e.button) return; e.stopPropagation(); sel.clear(); flow = { from: a.id, i }; draw(); panel(); };
       return h('g', { ondblclick: e => { e.stopPropagation(); flowBox(a, c); }, oncontextmenu: e => { e.preventDefault(); e.stopPropagation(); flow = { from: a.id, i }; sel.clear(); draw(); flowMenu({ x: e.clientX, y: e.clientY }); } }, h('path', { d, class: 'flow' + (on ? ' on' : ''), 'marker-end': `url(#${id})` }), h('path', { d, class: 'flow-hit', onpointerdown: choose }), t && h('text', { class: 'flow-label', x: (p[0] + q[0]) / 2, y: (p[1] + q[1]) / 2 - 6, 'text-anchor': 'middle' }, t)); }));
     const nodes = m.nodes.map(n => { const [w, g] = half(n), [x, y] = [n.x, n.y], box = !ROUND.has(n.kind) && !GATE.has(n.kind), on = sel.has(n.id), auto = box && n.kind !== TASK; const shape = ROUND.has(n.kind) ? h('circle', { cx: x, cy: y, r: w, class: 'shape' }) : GATE.has(n.kind) ? h('path', { d: `M${x - w} ${y}L${x} ${y - w}L${x + w} ${y}L${x} ${y + w}Z`, class: 'shape' }) : h('rect', { x: x - w, y: y - g, width: w * 2, height: g * 2, rx: 3, class: 'shape' }), ls = wrap(n.name), ic = box && icon(ICON(n.kind)); if (ic) for (const [k, v] of Object.entries({ x: x - 13, y: y - 13, width: 26, height: 26 })) ic.setAttribute(k, v);
-      const wait = box && n.timers.length > 0, repeat = !!n.multi;
+      const wait = box && n.timers.length > 0, repeat = !!n.multi || !!n.repeat;
       const status = [wait && 'Delayed start', repeat && 'Repeats'].filter(Boolean).join(', ');
       return h('g', { class: 'node' + (auto ? ' auto' : '') + (on ? ' on' : '') + state(n) + (bad.has(n.id) ? ' bad' : ''), data: { id: n.id }, tabindex: 0, role: 'button', 'aria-label': `${label(n.kind)}: ${n.name}` + (status ? ', ' + status : '') + (bad.has(n.id) ? ', check messages' : ''), 'aria-pressed': String(on), onpointerdown: e => grab(e, n), ondblclick: e => { e.stopPropagation(); nodeBox(n); }, oncontextmenu: e => { e.preventDefault(); e.stopPropagation(); if (!sel.has(n.id)) { sel = new Set([n.id]); flow = null; draw(); panel(); } menu({ x: e.clientX, y: e.clientY }); }, onkeydown: e => keys(e, n) }, shape, ic,
         status && h('text', { x, y: y - g - 4, style: { fontWeight: 'bold' } }, [wait && '◷', repeat && '↻'].filter(Boolean).join(' '), h('title', {}, status)),
@@ -365,6 +371,15 @@ export async function modeler(st, body) {
         see(n, 'Timer', t.absolute, tab, k === 'core.7' ? 'Date or date and time' : 'Date and time to start');
         for (const [, value] of t.amounts) see(n, 'Wait', value, tab, k === 'core.7' ? 'Amount' : 'Wait: how many');
       });
+      if (n.repeat) {
+        see(n, 'Stop repeating', n.repeat.value, tab);
+        for (const [, value] of n.repeat.amounts) see(n, 'Repeat every', value, tab);
+      }
+      for (const e of n.escalations || []) if (e.send) {
+        see(n, 'Receiving process model', e.send.processModel, 'Time limits');
+        see(n, 'Correlation', e.send.correlation, 'Time limits');
+        see(n, 'Message body', e.send.body, 'Time limits');
+      }
       if (n.multi) {
         see(n, 'Repeat', n.multi.expr, 'Start and repeat', n.multi.kind === 2 ? 'List expression' : 'How many times');
         if (!n.multi.sequential && n.multi.after === 'count') see(n, 'Move on', n.multi.count, 'Start and repeat', 'How many have to be done');
@@ -412,6 +427,7 @@ export async function modeler(st, body) {
     if (document.querySelector('dialog[open]')) return; const w = structuredClone(n), k = n.kind, pages = [], service = !ROUND.has(k) && !GATE.has(k) && ![TASK, SCRIPT, SUB].includes(k), acv = () => [...w.params.filter(p => p.custom).map(p => ['ac!' + p.name, typeName(p.type)]), ...vars()], others = w.to.map(c => [String(c.to), node(c.to)?.name || '?']);
     const joinable = k === 'core.3' || (!['core.0', 'core.2', 'core.5'].includes(k) && m.nodes.filter(a => a.to.some(c => c.to === n.id)).length > 1);
     pages.push(['General', b => fill(b, field('Name', input(w.name, { readonly: ro, oninput: e => { w.name = e.target.value; } })), h('p', { class: 'muted' }, ABOUT[k] || label(k)),
+      k === TASK && h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: !!w.quickTask, disabled: ro, onchange: e => { w.quickTask = e.target.checked; } }), 'Quick task · Let assignees start this task as needed while the process continues'),
       k === TASK && h('p', { class: 'muted sub' }, 'Set priority in Assignment. Choose whether to recalculate starting values in Data. Use Start and repeat for delays, repeated tasks and returning flows.'),
       field('Run as', select([['default', 'Default (person advancing the process)'], ['designer', 'Whoever designed this process model']], w.runAsDesigner ? 'designer' : 'default',
         { disabled: ro, onchange: e => { w.runAsDesigner = e.target.value === 'designer'; } }), 'This option uses the permissions of the person who saved this version. Task assignments stay the same.'),
@@ -491,10 +507,19 @@ export async function modeler(st, body) {
       fill(b, their, field('Process model', select([['', 'Choose…'], ...all.filter(o => o.kind === 'processModel' && o.uuid !== st.o.uuid).map(o => [o.uuid, o.name]), ...(s.model && !all.some(o => o.uuid === s.model) ? [[s.model, 'A process model that isn’t here']] : [])], s.model, { disabled: ro, onchange: act(async e => { s.model = e.target.value; if (s.model && !s.inputs.length) s.inputs = (await api('GET', 'studio/objects/' + enc(s.model))).model.pvs.filter(p => p.parameter).map(p => ({ target: p.name, expr: m.pvs.some(v => v.name === p.name) ? 'pv!' + p.name : '' })); again(); }) })), h('label', { class: 'one f' }, h('input', { type: 'checkbox', checked: s.asynchronous, disabled: ro, onchange: e => { s.asynchronous = e.target.checked; again(); } }), 'Carry on without waiting for it'),
         h('h3', {}, 'Values passed in'), grid(['Their variable', 'Value', ''], s.inputs.map((x, i) => [input(x.target, { 'aria-label': 'Their variable', list: 'their-pvs', readonly: ro, onchange: e => { x.target = e.target.value; } }), E(x, 'expr', null, null, { compact: true, label: 'Value' }), drop(s.inputs, i, again, 'value')]), 'None.'), more('Add value', () => { s.inputs.push({ target: '', expr: '' }); again(); }),
         h('h3', {}, 'Values that come back'), s.asynchronous ? h('p', { class: 'muted' }, 'Nothing comes back when this process doesn’t wait.') : [grid(['Their variable', 'Save into', ''], s.outputs.map((x, i) => [input(x.expr, { 'aria-label': 'Their variable', list: 'their-pvs', readonly: ro, onchange: e => { x.expr = e.target.value; } }), pvList(x, 'target', 'Save into', 'Choose a variable'), drop(s.outputs, i, again, 'value')]), 'None.'), more('Add value', () => { s.outputs.push({ target: '', expr: '' }); again(); })]); }]);
-    const delay = again => { const t = w.timers[0], how = !t ? '' : t.amounts.length ? 'after' : 'at', units = ['minutes', 'hours', 'days', 'weeks'], a = t?.amounts[0]; return [h('h3', {}, 'Start'),
-      field('Start this step', select([['', 'At once'], ['after', 'After a delay'], ['at', 'At a date and time']], how, { disabled: ro, onchange: e => { w.timers = e.target.value === 'after' ? [{ amounts: [['hours', '1']], to: null, absolute: '' }] : e.target.value === 'at' ? [{ amounts: [], to: null, absolute: 'today() + 1' }] : []; again(); } })),
+    const delay = again => { const t = w.timers[0], r = w.repeat, how = !t ? '' : !t.absolute && t.amounts.length ? 'after' : 'at', units = ['minutes', 'hours', 'days', 'weeks'], a = t?.amounts[0]; return [h('h3', {}, 'Start'),
+      field('Start this step', select([['', 'At once'], ['after', 'After a delay'], ['at', 'At a date and time']], how, { disabled: ro, onchange: e => { if (!e.target.value) w.repeat = null; w.timers = e.target.value === 'after' ? [{ amounts: [['hours', '1']], to: null, absolute: '' }] : e.target.value === 'at' ? [{ amounts: [], to: null, absolute: 'today() + 1' }] : []; again(); } })),
       how === 'after' && a && h('div', { class: 'row line' }, 'Wait for', input(a[1], { 'aria-label': 'Wait: how many', class: 'short', readonly: ro, oninput: e => { a[1] = e.target.value; } }), select(units.includes(a[0]) ? units : [...units, a[0]], a[0], { 'aria-label': 'Wait: unit', disabled: ro, onchange: e => { a[0] = e.target.value; } })),
-      how === 'at' && E(t, 'absolute', 'Date and time to start', 'Enter an expression such as today() + 1.', { compact: true })]; };
+      how === 'at' && E(t, 'absolute', 'Date and time to start', 'Enter an expression such as today() + 1.', { compact: true }),
+      field('Repeat on a schedule', select([['', 'No'], ['count', 'For a number of runs'], ['date', 'Until a date and time'], ['condition', 'Until a condition is true'], ['always', 'Until the process ends']], r ? r.end || 'always' : '', { disabled: ro, onchange: e => {
+        const end = e.target.value;
+        if (end && !t) w.timers = [{ amounts: [['hours', '1']], to: null, absolute: '' }];
+        if (!end) w.repeat = null;
+        else w.repeat = { amounts: r?.amounts || [['hours', '1']], end: end === 'always' ? '' : end, value: end === 'count' ? '2' : '' };
+        again();
+      } })),
+      r && r.amounts.map(a => field('Repeat every', [input(a[1], { class: 'short', readonly: ro, oninput: e => { a[1] = e.target.value; } }), select(units.includes(a[0]) ? units : [...units, a[0]], a[0], { disabled: ro, onchange: e => { a[0] = e.target.value; } })])),
+      r?.end && E(r, 'value', { count: 'Total runs', date: 'Last date and time', condition: 'Stop when true' }[r.end], r.end === 'date' ? 'Evaluated when the process reaches this step.' : 'Checked before each run, including the first.', { compact: true })]; };
     if (!ROUND.has(k) && !GATE.has(k)) pages.push(['Start and repeat', function page(b) { const mu = w.multi, again = () => page(b), kind = !mu ? '' : mu.kind === 2 ? '2' : '4'; fill(b, k !== 'papillon.receive-message' && delay(again), h('h3', {}, 'Repeat'), field('Run this step', select([['', 'Once'], ['2', 'Once for each item in a list'], ['4', 'A number of times']], kind, { disabled: ro, onchange: e => { w.multi = e.target.value ? { kind: +e.target.value, expr: '' } : null; again(); } })), kind === '2' ? [field('List', select([['', 'Choose a variable'], ...m.pvs.filter(p => /\?list$/.test(p.type)).map(p => ['pv!' + p.name, p.name]), ...(mu.expr && !m.pvs.some(p => 'pv!' + p.name === mu.expr && /\?list$/.test(p.type)) ? [mu.expr] : [])], mu.expr, { disabled: ro, onchange: e => { mu.expr = e.target.value; again(); } }), 'Inside this step, the same variable holds one item'),
         E(mu, 'expr', 'List expression', 'For example, a!groupMembers(cons!Reviewers). Assign the task to tp!instanceItem for one task per member.', { compact: true })] : kind === '4' && E(mu, 'expr', 'How many times', 'Up to 1,000'),
         mu && h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: !!mu.sequential, disabled: ro, onchange: e => { mu.sequential = e.target.checked; again(); } }), 'Run one instance at a time'),
@@ -511,10 +536,16 @@ export async function modeler(st, body) {
         h('div', { class: 'row line' }, select([['', 'None'], ['after', 'After the task starts'], ['by', 'By a date and time']], dl, { 'aria-label': 'Deadline', disabled: ro, onchange: e => { w.deadline = e.target.value === 'after' ? { amount: '1', unit: 'days', absolute: '' } : e.target.value === 'by' ? { amount: '', unit: '', absolute: 'today() + 1' } : null; again(); } }),
           dl === 'after' && [input(d.amount, { 'aria-label': 'Deadline: how many', class: 'short', readonly: ro, onchange: e => { d.amount = e.target.value; } }), select(units, d.unit || 'days', { 'aria-label': 'Deadline: unit', disabled: ro, onchange: e => { d.unit = e.target.value; } })],
           dl === 'by' && h('div', { class: 'grow' }, E(d, 'absolute', null, null, { compact: true, label: 'Deadline date and time' }))),
-        h('h3', {}, 'Escalations'), h('p', { class: 'muted sub' }, 'If the task is still open after a while, give it to someone else, email people or change its priority. The task stays open.'),
+        h('h3', {}, 'Escalations'), h('p', { class: 'muted sub' }, 'If the task is still open after a while, give it to someone else, email people, send a process message or change its priority. The task stays open.'),
         w.escalations.map((e, i) => h('div', { class: 'card esc' }, h('div', { class: 'row line' }, 'After', after(e.amounts, `Escalation ${i + 1}`), h('span', { class: 'grow' }), drop(w.escalations, i, again, 'escalation')),
           field('Give the task to', people(e.reassign, 'whom it goes to')), field('Email', people(e.email, 'whom to email')),
-          field('Message', input(e.message, { readonly: ro, placeholder: 'This task is waiting for someone to finish it.', onchange: x => { e.message = x.target.value; } })),
+          h('label', { class: 'one' }, h('input', { type: 'checkbox', checked: !!e.send, disabled: ro, onchange: x => {
+            e.send = x.target.checked ? { processModel: '', correlation: '', body: '' } : null; again();
+          } }), 'Send a process message'),
+          e.send && [E(e.send, 'processModel', 'Receiving process model', 'Enter a quoted UUID or process model constant.', { compact: true }),
+            E(e.send, 'correlation', 'Correlation', 'For example pv!orderId', { compact: true }),
+            E(e.send, 'body', 'Message body', 'Optional expression', { compact: true })],
+          field('Email message', input(e.message, { readonly: ro, placeholder: 'This task is waiting for someone to finish it.', onchange: x => { e.message = x.target.value; } })),
           field('Priority', select([['', 'Leave it'], ['raise', 'Raise it one level'], ['lower', 'Lower it one level'], ['high', 'High'], ['normal', 'Normal'], ['low', 'Low']], e.priority || '', { disabled: ro, onchange: x => { e.priority = x.target.value; } })))),
         more('Add escalation', () => { w.escalations.push({ amounts: [['days', '1']], reassign: [], email: [], message: '', priority: '' }); again(); })],
         h('h3', {}, 'Stop waiting'), h('p', { class: 'muted sub' }, 'The first time limit reached interrupts this step and follows its exception flow.'),
@@ -527,7 +558,7 @@ export async function modeler(st, body) {
       const s = w.schedule;
       const valid = (n, max) => Number.isInteger(n) && n >= 1 && n <= max;
       if (!s.at || s.repeat === 'weekly' && !s.days.length || ['minutes', 'hours', 'days'].includes(s.repeat) && !valid(s.every, 10000) || s.repeat === 'monthly' && !valid(s.day, 31)) throw new Error('Check the start date and repeat settings on the Timer tab');
-    } if (!w.name.trim()) throw new Error('Give it a name'); const issue = timingProblems(w)[0]; if (issue) throw new Error(issue[1]); if (w.exceptions.some(x => x.to == null)) throw new Error('Choose a destination for each exception flow'); if (w.escalations?.some(e => !e.reassign.length && !e.email.length && !e.priority)) throw new Error('Each escalation gives the task to someone, emails someone or changes its priority'); w.outputs = w.outputs.filter(x => x.target || x.expr.trim()); w.params.push(...mailExtras.filter(p => p.expr.trim())); Object.assign(n, w); touch(); draw(); panel(); }, 'primary']], 'big'); d.el.classList.add('node-box');
+    } if (!w.name.trim()) throw new Error('Give it a name'); const issue = timingProblems(w)[0]; if (issue) throw new Error(issue[1]); if (w.exceptions.some(x => x.to == null)) throw new Error('Choose a destination for each exception flow'); if (w.escalations?.some(e => !e.reassign.length && !e.email.length && !e.priority && !e.send)) throw new Error('Choose an action for each escalation'); if (w.escalations?.some(e => e.send && (!e.send.processModel.trim() || !e.send.correlation.trim()))) throw new Error('Enter a receiving process model and correlation'); w.outputs = w.outputs.filter(x => x.target || x.expr.trim()); w.params.push(...mailExtras.filter(p => p.expr.trim())); Object.assign(n, w); touch(); draw(); panel(); }, 'primary']], 'big'); d.el.classList.add('node-box');
     focusProblem(d, problem);
   }
   function focusProblem(d, problem) {

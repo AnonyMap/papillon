@@ -39,3 +39,33 @@ test('step timing checks literal limits without rejecting runtime expressions', 
   assert.equal(check({ timers: [{ amounts: [['hours', '0.5']], absolute: '' }] }).length, 0);
   assert.equal(check({ timers: [{ amounts: [['hours', '-1']], absolute: '' }, { amounts: [], absolute: ' ' }], multi: { kind: 2, expr: '' } }).length, 3);
 });
+
+test('recurrence validates the interval and limit separately from multi-instance tasks', () => {
+  const check = runInNewContext(editor.slice(editor.indexOf('function timingProblems'), editor.indexOf('export async function modeler')) + 'timingProblems');
+  const timers = [{ amounts: [['hours', '1']], absolute: '' }];
+  const schedule = (every, end, value) => check({ timers, repeat: { amounts: [['minutes', every]], end, value } });
+  assert.equal(schedule('5', 'count', '3').length, 0);
+  assert.equal(schedule('pv!period', 'condition', 'pv!finished').length, 0);
+  assert.equal(schedule('0', 'count', '1.5').length, 2);
+  assert.equal(schedule('1', 'date', ' ').length, 1);
+  assert.equal(check({ timers, quickTask: true }).length, 1);
+});
+
+test('turning off a schedule clears it on Apply without removing the initial delay', () => {
+  const source = editor.slice(editor.indexOf('    const delay = again'), editor.indexOf("pages.push(['Start and repeat'")).split('    if (!ROUND')[0];
+  const w = { timers: [] };
+  const delay = runInNewContext(source + '\ndelay', {
+    w, ro: false, h() {}, E() {}, input() {}, field: (label, control) => ({ label, control }),
+    select: (options, value, props) => props
+  });
+  const choose = value => delay(() => {}).find(x => x?.label === 'Repeat on a schedule').control.onchange({ target: { value } });
+  choose('count');
+  const saved = structuredClone(w);
+  assert.equal(saved.repeat.value, '2');
+  assert.equal(saved.timers.length, 1);
+  choose('');
+  assert.equal(saved.repeat.end, 'count');
+  Object.assign(saved, w);
+  assert.equal(saved.repeat, null);
+  assert.equal(saved.timers.length, 1);
+});

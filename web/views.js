@@ -1,7 +1,7 @@
 import { describe } from './plan.js';
 import { product, term } from './terms.js';
 // Designer's own pages: applications, Explore, Build, Packages, Deploy, Monitor, and application settings.
-import { timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, listTable, loadProblem, problemDetails, visit, confirmBox, upgradeButton, repairButton, session, popMenu, bytes } from './core.js';
+import { timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, listTable, loadProblem, problemDetails, visit, confirmBox, upgradeButton, quickTasks, repairButton, session, popMenu, bytes } from './core.js';
 import { KIND, MAKE, enc, objects, kindIcon, canCopy, pathOf, openObj, objLink, frame, createBox, duplicateBox, importBox, removeBox, usesBox, propertiesBox, securityBox, versionsBox, tagChooser } from './studio.js';
 import { reportPage, insightsTitle } from './insights.js';
 import { forgetNames } from './expr.js';
@@ -446,6 +446,7 @@ function processDetails(opener, x, summary, label, columns, rows) {
 async function processBox(p, opener) {
   const x = await api('GET', 'studio/process/' + p.id);
   processDetails(opener, x, [h('p', { class: 'muted' }, `Process ${p.id}, ${x.status}`),
+    x.status === 'active' && x.state.quick?.length && await quickTasks(p.id),
     x.status === 'active' && p.stuck && h('p', { class: 'down' }, p.stuck)],
     'Steps so far', ['Step', 'Result'], (x.state.log || []).map(l => [
       String(l[2]).split(':')[0], l[1] === 'error' ? problemDetails(String(l[2]), 'Step failed') : l[1]

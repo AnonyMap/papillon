@@ -829,6 +829,9 @@ impl<'a> PHost<'a> {
         let doc = crate::office::save(self, if xlsx { "xlsx" } else { "csv" }, &arg(a,"documentName").to_text(), Some(&folder), &bytes).map_err(x)?;
         Ok(one("newDocument", doc))
     }
+    pub(crate) fn task_assignee(&self, a: &Value) -> (String, String) {
+        match a { Value::Obj(o) => (o.kind.clone(), o.id.clone()), v => { let s = v.to_text(); (if self.reg.get(&s).is_some_and(|o| o.kind == "group") { "group" } else { "user" }.into(), s) } }
+    }
     /// Resolve the actual assignment, including nested groups. A person may be
     /// listed several ways. Keep other recipients' addresses out of each email.
     pub fn assignment_mail(&self, task: i64, name: &str) -> R<()> {
@@ -2431,7 +2434,7 @@ impl ProcHost for PHost<'_> {
         let id: i64 = c.query_one("insert into pp_task(process,token,node,name,inputs,deadline,notify,priority) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id", &[&self.pid.get(), &t.token, &t.node, &t.name, &Value::map(t.inputs).to_storage(), &t.deadline.map(|d| d.and_utc()), &t.notify, &(t.priority as i32)]).map_err(records::db)?.get(0);
         for a in t.assignees {
             // Plain text can name a user or a group
-            let (k, i) = match &a { Value::Obj(o) => (o.kind.clone(), o.id.clone()), v => { let s = v.to_text(); (if self.reg.get(&s).is_some_and(|o| o.kind == "group") { "group" } else { "user" }.into(), s) } };
+            let (k, i) = self.task_assignee(&a);
             c.execute("insert into pp_task_assignee values ($1,$2,$3) on conflict do nothing", &[&id, &k, &i]).map_err(records::db)?;
         }
         drop(c);
@@ -2449,7 +2452,7 @@ impl ProcHost for PHost<'_> {
             // Back in the new people's lists, for anyone to accept
             c.execute("update pp_task set status='assigned',owner=null,return_groups='{}',pool=null where id=$1", &[&id]).map_err(records::db)?;
             for a in &reassign {
-                let (k, i) = match a { Value::Obj(o) => (o.kind.clone(), o.id.clone()), v => { let s = v.to_text(); (if self.reg.get(&s).is_some_and(|o| o.kind == "group") { "group" } else { "user" }.into(), s) } };
+                let (k, i) = self.task_assignee(a);
                 c.execute("insert into pp_task_assignee values ($1,$2,$3) on conflict do nothing", &[&id, &k, &i]).map_err(records::db)?;
             }
             drop(c);

@@ -106,6 +106,90 @@ def contend(a, b, actions):
         assert code in (200,400,403,409,503) and not re.search(r"database error|db error|deadlock detected|SQLSTATE",str(body),re.I), (code,body)
     return [code for code, _ in replies]
 
+def exercise_activity_options(adm, ben, model, started, step, sql, sql_one):
+    section("Recurring activities")
+    tick = model("Scheduled activity", [("runs","Integer")], [
+        step(0,"core.0","Start",[1]), step(1,"internal.16","Tick",[2],
+            timers=[dict(amounts=[["hours","1"]])],
+            repeat=dict(amounts=[["minutes","30"]],end="count",value="2"),
+            outputs=[dict(target="runs",expr="pv!runs+1")]),step(2,"core.1","End",[])])
+    started(tick,{"runs":{"expr":"0"}})
+    pid = int(sql_one(f"select id from pp_process where model='{tick}'"))
+    jobs = f"kind='delay' and payload->>'process'='{pid}'"
+    state = f"select status,pvs->>'runs' from pp_process where id={pid}"
+    eq("wait before first run",sql_one(state),"active|0")
+    assert sql(f"insert into pp_job(kind,payload,run_at) select kind,payload,run_at from pp_job where {jobs}")
+    assert sql(f"update pp_job set run_at=now() where {jobs}")
+    check("duplicate delivery advances once",until(lambda: sql_one(state)=="active|1" and sql_one(f"select count(*) from pp_job where {jobs}")=="1"))
+    assert sql(f"update pp_job set run_at=now() where {jobs}")
+    check("last run completes",until(lambda: sql_one(state)=="completed|2"))
+
+    started(tick,{"runs":{"expr":"0"}})
+    pid = int(sql_one(f"select max(id) from pp_process where model='{tick}'"))
+    jobs = f"kind='delay' and payload->>'process'='{pid}'"
+    assert sql(f"update pp_job set run_at=now() where {jobs}")
+    check("second process schedules another run",until(lambda: sql_one(f"select pvs->>'runs' from pp_process where id={pid}")=="1"))
+    eq("cancel repeating process",adm("POST",f"/suite/api/admin/processes/{pid}/cancel")[0],200)
+    check("no remaining repeat jobs",until(lambda: sql_one(f"select count(*) from pp_job where {jobs}")=="0"))
+
+    section("Escalation messages")
+    target = model("Escalation destination", [], [
+        step(0,"core.0","Start",[1]),step(1,"papillon.receive-message","Wait",[2],
+            params=[dict(name="Correlation",type="Text",expr='"late"')],messageFilter='ac!Body="A & B"'),
+        step(2,"core.1","End",[]),
+        step(3,"core.0","On message",[2],messageStart=True,messageFilter='ac!Correlation="late"')])
+    started(target,{})
+    sender = model("Escalation sender", [], [
+        step(0,"core.0","Start",[1]),step(1,"internal.17","Review late item",[2],
+            assignees=[dict(kind="user",value="ben")],
+            escalations=[dict(amounts=[["days","1"]],priority="high",
+                send=dict(processModel=json.dumps(target),correlation='"late"',body='"A & B"'))]),
+        step(2,"core.1","End",[])])
+    started(sender,{})
+    pid = int(sql_one(f"select id from pp_process where model='{sender}'"))
+    jobs = f"kind='escalation' and payload->>'process'='{pid}'"
+    assert sql(f"insert into pp_job(kind,payload,run_at) select kind,payload,run_at from pp_job where {jobs}")
+    assert sql(f"update pp_job set run_at=now() where {jobs}")
+    check("one listener and one message start",until(lambda: sql_one(f"select count(*) from pp_process where model='{target}' and status='completed'")=="2" and sql_one(f"select count(*) from pp_job where {jobs}")=="0"))
+    eq("task stays open with changed priority",sql_one(f"select status,priority from pp_task where process={pid}"),"assigned|0")
+    eq("cancel sending process",adm("POST",f"/suite/api/admin/processes/{pid}/cancel")[0],200)
+
+    section("Quick tasks")
+    form = dict(expression='a!formLayout(buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',inputs=[])
+    quick = model("Optional updates",[("answer","Text")],[
+        step(0,"core.0","Start",[1]),step(1,"internal.17","Add update",[2],quickTask=True,
+            assignees=[dict(kind="expression",value='if(pv!answer="updated","admin","ben")')],form=form,
+            outputs=[dict(target="answer",expr='"updated"')]),
+        step(2,"internal.17","Main review",[3],assignees=[dict(kind="user",value="admin")],form=form),
+        step(3,"core.1","End",[])])
+    started(quick,{})
+    pid = int(sql_one(f"select id from pp_process where model='{quick}'"))
+    tasks = f"from pp_task where process={pid}"
+    eq("only the main task opens",sql_one(f"select name {tasks}"),"Main review")
+    get = f"/suite/api/quick-tasks?process={pid}"
+    post = f"/suite/api/processes/{pid}/quick/1"
+    eq("eligible user sees the action",ben("GET",get),(200,[dict(process=pid,node=1,name="Add update",processName="Optional updates")]))
+    eq("other people see no actions",adm("GET",get),(200,[]))
+    eq("even an administrator cannot start for another user",adm("POST",post,{})[0],404)
+    eq("cannot launch a regular task",ben("POST",post[:-1]+"2",{})[0],404)
+    c,r = ben("POST",post,{})
+    assert c==200,r
+    first = Screen(ben,kind="task",id=r["task"])
+    c,r = ben("POST",post,{})
+    assert c==200,r
+    stale = Screen(ben,kind="task",id=r["task"])
+    eq("submit quick task",first.send("Done")[0],200)
+    eq("outputs saved",sql_one(f"select pvs->>'answer' from pp_process where id={pid}"),"updated")
+    eq("no second outgoing flow",sql_one(f"select count(*) {tasks} and node=2"),"1")
+    eq("assignment rechecked after a variable changes",ben("POST",post,{})[0],404)
+    eq("new assignee sees the action",adm("GET",get),(200,[dict(process=pid,node=1,name="Add update",processName="Optional updates")]))
+    main = int(sql_one(f"select id {tasks} and node=2"))
+    eq("main task finishes",Screen(adm,kind="task",id=main).send("Done")[0],200)
+    eq("open quick work closes",sql_one(f"select status {tasks} and id={r['task']}"),"cancelled")
+    check("closed form cannot submit",stale.send("Done")[0]!=200)
+    eq("Home says whether there are quick tasks",ben("GET","/suite/api/home")[1]["quickTasks"],False)
+    eq("finished process cannot offer more work",adm("POST",post,{})[0],404)
+
 def exercise_process_races(adm, ben, b, model, started, step, param):
     section("Two engines advancing the same process")
     a = adm.node
@@ -4721,6 +4805,7 @@ def main():
     eq("and can start it again",adm("POST",f"/suite/api/admin/processes/{parent_id}/retry",{})[0],200)
     check("with a new child",pid18(child18)!=child_id and sql_one(f"select status from pp_process where id={parent_id}")=="active")
     cancel18(parent_id)
+    exercise_activity_options(adm,ben,model,started,step,sql,sql_one)
     exercise_process_races(adm,ben,b,model,started,step,P_)
     exercise_record_races(adm,b,model,step,P_)
     section("Waits that end")

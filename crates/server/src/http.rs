@@ -264,6 +264,8 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             app.log.audit(&u.username, &r.ip, "password-change", &u.username);
             ok()
         }
+        ("GET", ["quick-tasks"]) => tx(app, &u, |h| Ok(Resp::json(json!(crate::proc::quick_tasks(h, r.q("process").map(|v| v.parse()).transpose()?)?)))),
+        ("POST", ["processes", id, "quick", node]) => tx(app, &u, |h| Ok(Resp::json(json!({ "task": crate::proc::start_quick(h, id.parse()?, node.parse()?)? })))),
         ("GET", ["processes", id, "repair"]) => tx(app, &u, |h| Ok(Resp::json(crate::proc::repair_view(h,id.parse()?)?))),
         ("POST", ["processes", id, "repair"]) => tx(app, &u, |h| {
             crate::proc::repair(h, id.parse()?, &r.json()?)?;
@@ -272,7 +274,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("GET", ["home"]) => tx(app, &u, |h| {
             let sites: Vec<J> = h.reg.of("site").iter().filter(|o| h.can(o) >= Level::Viewer).map(|o| json!({ "name": ui::site_name(h, o), "url": o.data["urlStub"], "description": o.description, "accent": ui::site_color(h, o, "accentColor") })).collect();
             let reports: Vec<J> = h.reg.of("report").iter().filter(|o| h.can(o) >= Level::Viewer && o.data["task"] != true).map(|o| json!({ "name": o.name, "url": o.data["urlStub"], "description": o.description })).collect();
-            Ok(Resp::json(json!({ "sites": sites, "reports": reports, "tasks": tasks(h)?, "mentions": crate::news::alerts(h)?, "replyAlerts": crate::replies::alerts(h)?, "processAlerts": crate::proc::alerts(h)?, "branding": admin::branding(&mut h.c.borrow_mut())? })))
+            Ok(Resp::json(json!({ "sites": sites, "reports": reports, "tasks": tasks(h)?, "mentions": crate::news::alerts(h)?, "replyAlerts": crate::replies::alerts(h)?, "processAlerts": crate::proc::alerts(h)?, "quickTasks": crate::proc::has_quick_tasks(h)?, "branding": admin::branding(&mut h.c.borrow_mut())? })))
         }),
         ("POST", ["reply-alerts", id, "dismiss"]) => tx(app, &u, |h| {
             h.c.borrow_mut().execute("delete from pp_reply_alert where username=$1 and reply=$2", &[&u.username, &id.parse::<i64>()?])?;

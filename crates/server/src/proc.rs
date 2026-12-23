@@ -263,7 +263,7 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
         let after = new.nodes.iter().find(|n| n.id == step).with_context(|| format!("Step {step} ({}) is missing from version {target}", before.name))?;
         if before.kind != after.kind || before.uuid != after.uuid { bail!("Step {step} ({}) was replaced", before.name) }
         // Pending jobs reference these settings by index. They cannot safely be reinterpreted.
-        let waiting = |n: &papillon_process::model::Node| serde_json::json!([n.join, n.multi, n.escalations, n.exceptions, n.timers, n.conditions, n.message_filter, n.sub, (n.kind == "papillon.receive-message").then_some(&n.params)]);
+        let waiting = |n: &papillon_process::model::Node| serde_json::json!([n.join, n.multi, n.escalations, n.exceptions, n.timers, n.repeat, n.quick_task, n.conditions, n.message_filter, n.sub, (n.kind == "papillon.receive-message").then_some(&n.params)]);
         if waiting(before) != waiting(after) { bail!("Waiting settings changed for step {step} ({})", before.name) }
         if before.kind == "internal.17" {
             let inputs = |n: &papillon_process::model::Node| n.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect::<Vec<_>>();
@@ -276,6 +276,7 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
         Ok(())
     };
     for token in &state.tokens { check(token.node)? }
+    for step in &state.quick { check(*step)? }
     for step in state.first.keys() { check(*step)? }
     for (step, arrivals) in &state.arrived { if !arrivals.is_empty() { check(*step)? } }
     for pv in &old.pvs {
@@ -289,6 +290,62 @@ pub fn upgrade(h: &PHost, id: i64, expected: Option<i32>) -> Result<()> {
     let mut c = h.c.borrow_mut();
     c.execute("update pp_process set model_version=$2,pvs=$3,type_versions=$4 where id=$1", &[&id, &target, &Value::map(vars).to_storage(), &types])?;
     crate::store::audit(&mut **c, &h.user.username, "process-upgrade", &id.to_string(), &format!("Version {version} to {target}"))
+}
+
+/// How many copies of one quick task a person can have open in one process. Each is kept in the process's state.
+const QUICK_OPEN: usize = 50;
+fn quick_name(h: &PHost, e: &Engine, s: &State, pvs: &Fields, node: i64) -> Option<String> {
+    let (name, people) = h.step(|| e.quick_offer(s, pvs, node)).ok()?;
+    people.iter().any(|v| {
+        let (kind, id) = h.task_assignee(v);
+        (kind == "group" && h.user.groups.contains(&id)) || (kind == "user" && h.user.username.eq_ignore_ascii_case(&id))
+    }).then_some(name)
+}
+
+/// Whether any running process offers quick tasks, so Home leaves the button out where nobody uses them.
+pub fn has_quick_tasks(h: &PHost) -> Result<bool> {
+    Ok(h.c.borrow_mut().query_one("select exists(select from pp_process where status='active' and state ? 'quick')", &[])?.get(0))
+}
+/// The steps this person may start, with the process name their task list would show. Working out who may start a step
+/// takes time, so only the newest processes are looked at; an older one still lists its own.
+pub fn quick_tasks(h: &PHost, process: Option<i64>) -> Result<Vec<J>> {
+    let rows = h.c.borrow_mut().query("select id,model,model_version,state,pvs,type_versions,initiator,started_at,name
+        from pp_process where status='active' and state ? 'quick' and ($1::bigint is null or id=$1) order by id desc limit 300", &[&process])?;
+    let mut tasks = vec![];
+    for row in rows {
+        let id = row.get(0);
+        let scoped = with_types(h, &row.get(5))?;
+        scoped.pid.set(id);
+        let m = model(&scoped, row.get(1), row.get(2))?;
+        let s: State = serde_json::from_value(row.get(3))?;
+        let pvs = fields(&row.get(4));
+        let e = Engine { model: &m, host: &scoped, pid: id, initiator: row.get(6), started: row.get::<_, chrono::DateTime<chrono::Utc>>(7).naive_utc(), name: row.get(8) };
+        for &node in &s.quick {
+            if let Some(name) = quick_name(&scoped, &e, &s, &pvs, node) {
+                tasks.push(serde_json::json!({"process":id,"node":node,"name":name,"processName":e.name}));
+            }
+        }
+    }
+    Ok(tasks)
+}
+
+pub fn start_quick(h: &PHost, id: i64, node: i64) -> Result<i64> {
+    let token = std::cell::Cell::new(0);
+    let started = resume(h, id, &|e, s, pvs| {
+        // resume holds the process row lock. A listing may predate reassignment or completion.
+        if h.c.borrow_mut().query_opt("select 1 from pp_process where id=$1 and status='active'", &[&id])?.is_none()
+            || quick_name(h, e, s, pvs, node).is_none() { return Ok(false) }
+        if s.tokens.iter().filter(|t| t.node == node && t.quick_by.as_deref() == Some(h.user.username.as_str())).count() >= QUICK_OPEN {
+            return crate::http::deny(409, format!("You have {QUICK_OPEN} of these open. Finish some of them first"))
+        }
+        token.set(e.start_quick(s, node, &h.user.username)?);
+        Ok(true)
+    })?;
+    if !started { return crate::http::deny(404, "Quick task unavailable") }
+    // A failed launch rolls back without pausing the main flow.
+    let row = h.c.borrow_mut().query_opt("select id from pp_task where process=$1 and token=$2 and status='assigned'", &[&id, &token.get()])?
+        .context("Could not start the quick task")?;
+    Ok(row.get(0))
 }
 
 pub struct Task { pub can_go_back: bool, pub restored: bool, pub process_name: String, pub started: chrono::NaiveDateTime, pub priority: i32, pub instance: Option<J>, pub types: J, pub version: i32, pub shared: bool, pub can_return: bool, pub people: bool, pub id: i64, pub process: i64, pub token: i64, pub node: i64, pub name: String, pub inputs: Fields, pub model: std::sync::Arc<papillon_process::Model>, pub pvs: Fields, pub initiator: String }

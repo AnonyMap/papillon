@@ -826,7 +826,7 @@ fn first_gateway_rule_keeps_the_empty_list_settings() {
     m.nodes.push(t);
     let xml = write(&xml, &m).unwrap();
     assert!(!parse(&xml).unwrap().nodes.last().unwrap().recurring);
-    assert!(parse(&xml.replace("isRecurring=\"false\"", "isRecurring=\"true\"")).unwrap().nodes.last().unwrap().recurring);
+    assert!(parse(&xml.replace("isRecurring=\"false\"", "isRecurring=\"true\"")).unwrap().nodes.last().is_some_and(|n| n.recurring && n.repeat.is_none()), "It might never end");
 }
 #[test] fn a_step_reached_again_while_open() {
     // The first task's two paths both lead to the review, one after the other
@@ -948,4 +948,106 @@ fn a_delay_that_wakes_twice_starts_the_step_once() {
     assert_eq!(s.tokens[0].state, "task");
     assert!(!e.timer(&mut s, &mut p, waiting).unwrap());
     assert_eq!(s.tokens[0].state, "task");
+}
+
+#[test]
+fn recurring_steps_resume_once_and_observe_limits() {
+    for (end, value, runs, wakes) in [("count", "3", 3, 3), ("date", "today()-1", 0, 0), ("condition", "pv!ran>=2", 2, 3)] {
+        let (_, xml) = blank("Tick", "", "");
+        let mut m = parse(&xml).unwrap();
+        m.pvs = vec![pv("ran", "Integer")];
+        m.nodes = vec![n(0, "core.0", &[1]), n(1, "internal.16", &[2]), n(2, "core.1", &[])];
+        m.nodes[1].outputs = vec![out("ran", "pv!ran+1")];
+        m.nodes[1].timers = vec![Timer { amounts: vec![("hours".into(), "1".into())], ..Default::default() }];
+        m.nodes[1].repeat = Some(Repeat { amounts: vec![("minutes".into(), "5".into())], end: end.into(), value: value.into() });
+        let m = parse(&write(&xml, &m).unwrap()).unwrap();
+        let h = H::default();
+        let (mut s, mut p, _) = go(&m, &h, &[("ran", Value::Int(0))]);
+        let e = eng(&m, &h);
+        for i in 0..wakes {
+            s = serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap();
+            let id = h.timers.borrow()[i];
+            assert!(e.timer(&mut s, &mut p, id).unwrap());
+            e.run(&mut s, &mut p);
+            assert!(!e.timer(&mut s, &mut p, id).unwrap());
+        }
+        assert_eq!(p["ran"].int(), Some(runs));
+        assert_eq!(s.done.get(&2).copied().unwrap_or_default(), runs);
+        assert!(s.tokens.is_empty());
+    }
+}
+
+#[test]
+fn a_repeat_without_an_end_stops_with_the_process_and_older_waits_fire_once() {
+    let (_, xml) = blank("Ticks", "", "");
+    let mut m = parse(&xml).unwrap();
+    m.nodes = vec![n(0, "core.0", &[1]), n(1, "internal.16", &[2]), n(2, "core.1", &[])];
+    m.nodes[1].timers = vec![Timer { amounts: vec![("days".into(), "1".into())], ..Default::default() }];
+    m.nodes[1].repeat = Some(Repeat { amounts: vec![("days".into(), "1".into())], ..Default::default() });
+    let xml = write(&xml, &m).unwrap();
+    for legacy in [false, true] {
+        let mut m = parse(&xml).unwrap();
+        m.nodes[2].terminate = !legacy;
+        let h = H::default();
+        let (mut s, mut p, _) = go(&m, &h, &[]);
+        if legacy { s.tokens[0].occurrence = None; }
+        let e = eng(&m, &h);
+        let token = s.tokens[0].id;
+        e.timer(&mut s, &mut p, token).unwrap();
+        assert_eq!(e.run(&mut s, &mut p), Flow::Completed);
+        assert_eq!(h.timers.borrow().len(), if legacy { 1 } else { 2 });
+        assert!(!e.timer(&mut s, &mut p, *h.timers.borrow().last().unwrap()).unwrap());
+    }
+}
+
+#[test]
+fn escalation_sends_once_after_success() {
+    let mut task = n(1, "internal.17", &[]);
+    task.assignees = vec![Assignee { kind: "user".into(), value: "ana".into() }];
+    task.escalations.push(Escalation { priority: "high".into(), send: Some(SendMessage {
+        process_model: "\"destination\"".into(), correlation: "pp!id".into(), body: "\"A & B\"".into(),
+    }), ..Default::default() });
+    let m = Model { nodes: vec![n(0, "core.0", &[1]), task], ..Default::default() };
+    let h = H::default();
+    let (mut s, mut p, _) = go(&m, &h, &[]);
+    let (e, id) = (eng(&m, &h), s.tokens[0].id);
+    *h.fail.borrow_mut() = true;
+    assert!(e.escalate(&mut s, &mut p, id, 0).is_err());
+    assert_eq!(s.tokens[0].priority, None);
+    *h.fail.borrow_mut() = false;
+    assert!(e.escalate(&mut s, &mut p, id, 0).unwrap());
+    assert_eq!(s.tokens[0].priority, Some(0));
+    assert!(!e.escalate(&mut s, &mut p, id, 0).unwrap());
+    assert_eq!(*h.services.borrow(), ["papillon.send-message"]);
+}
+
+#[test]
+fn quick_tasks_use_the_lane_and_never_hold_the_process_open() {
+    let (_, xml) = blank("Notes", "", "");
+    let mut m = parse(&xml).unwrap();
+    m.nodes = vec![n(0, "core.0", &[1]), n(1, "internal.17", &[2]), n(2, "internal.17", &[3]), n(3, "core.1", &[])];
+    m.lanes.push(Lane { assign: true, assignees: vec![Assignee { kind: "group".into(), value: "team".into() }], ..Default::default() });
+    m.nodes[1].quick_task = true;
+    m.nodes[1].lane = Some(0);
+    m.nodes[2].assignees = vec![Assignee { kind: "user".into(), value: "ana".into() }];
+    let xml = write(&xml, &m).unwrap();
+    let mut m = parse(&xml).unwrap();
+    let h = H::default();
+    let (mut s, mut p, flow) = go(&m, &h, &[]);
+    assert_eq!(flow, Flow::Active);
+    assert_eq!(h.tasks.borrow().len(), 1);
+    let e = eng(&m, &h);
+    assert_eq!(e.quick_offer(&s, &p, 1).unwrap().1[0].to_text(), "team");
+    assert!(e.start_quick(&mut s, 2, "ben").is_err());
+    let main = s.tokens[0].clone();
+    for _ in 0..2 {
+        e.start_quick(&mut s, 1, "ben").unwrap();
+        assert_eq!(e.run(&mut s, &mut p), Flow::Active);
+        assert_eq!(h.tasks.borrow().last().unwrap().2, "ben");
+    }
+    e.finish(&mut s, &mut p, &main, Fields::new()).unwrap();
+    assert_eq!(e.run(&mut s, &mut p), Flow::Completed);
+    assert!(s.tokens.is_empty() && s.quick.is_empty());
+    m.nodes[1].quick_task = false;
+    assert!(!parse(&write(&xml, &m).unwrap()).unwrap().nodes[1].quick_task);
 }

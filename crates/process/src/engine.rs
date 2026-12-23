@@ -14,6 +14,10 @@ pub struct Token {
     pub id: i64,
     pub node: i64,
     pub from: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub quick_by: Option<String>,
+    /// Only newly scheduled delays carry a run number. Legacy waits fire once.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub occurrence: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub repeat_until: Option<NaiveDateTime>,
     /// Originating task token (zero for start) and consecutive marked connections.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub chain: Option<(i64,u8)>,
     /// Wall clock milliseconds. Absent on tokens created before timing was enabled.
@@ -39,6 +43,8 @@ pub struct Token {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub merged: bool,
     /// Of a repeated step, how many instances have to finish before the process moves on. 0: it moves on after each
     #[serde(default, skip_serializing_if = "Option::is_none")] pub quota: Option<i64>,
+    /// Job removal commits separately from message delivery.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub sent: Vec<usize>,
     /// Set once an escalation changed it
     #[serde(default, skip_serializing_if = "Option::is_none")] pub priority: Option<i64>,
     #[serde(default)] pub item: serde_json::Value,
@@ -47,6 +53,8 @@ pub struct Token {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct State {
+    /// Quick tasks reached by this process. Open copies are separate tokens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub quick: Vec<i64>,
     /// Opening values belong to the action, independent of editable process variables.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub update: Option<RecordUpdate>,
     /// Per predecessor arrival counts for first-of-each-round joins.
@@ -120,7 +128,7 @@ impl<'a> Engine<'a> {
         self.push(&mut s, node, -1);
         s
     }
-    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, chain: None, entered: Some(self.millis()), waiting: None, join_started: None, joined: false, alerted: false, deadline: None, delayed: false, merged: false, quota: None, priority: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null, results: None }) }
+    fn push(&self, s: &mut State, node: i64, from: i64) { s.next += 1; s.tokens.push(Token { id: s.next, node, from, quick_by: None, occurrence: None, repeat_until: None, chain: None, entered: Some(self.millis()), waiting: None, join_started: None, joined: false, alerted: false, deadline: None, delayed: false, merged: false, quota: None, sent: vec![], priority: None, state: "ready".into(), instance: None, batch: None, exception_to: None, correlation: String::new(), message: String::new(), item: serde_json::Value::Null, results: None }) }
     fn millis(&self) -> i64 { self.host.now().and_utc().timestamp_millis() }
     fn arrival(times: &mut BTreeMap<i64, VecDeque<i64>>, have: &[i64], t: &Token) {
         let round = have.iter().filter(|&&from| from == t.from).count();
@@ -182,7 +190,12 @@ impl<'a> Engine<'a> {
         for steps in 0..=MAX_STEPS {
             let Some(i) = s.tokens.iter().position(|t| t.state == "ready") else {
                 let waiting = s.arrived.iter().any(|(id,a)| !a.is_empty() && self.node(*id).is_ok_and(|n| n.join == Join::All || matches!(n.kind.as_str(), "core.2" | "core.5")));
-                return if s.tokens.is_empty() && !waiting { Flow::Completed } else if s.tokens.iter().any(|t| t.state == "error") { Flow::Failed } else { Flow::Active };
+                if !waiting && s.tokens.iter().all(|t| t.quick_by.is_some()) {
+                    s.tokens.clear();
+                    s.quick.clear();
+                    return Flow::Completed
+                }
+                return if s.tokens.iter().any(|t| t.state == "error") { Flow::Failed } else { Flow::Active };
             };
             if steps == MAX_STEPS { break }
             if !self.admit(s, i) { continue }
@@ -240,6 +253,11 @@ impl<'a> Engine<'a> {
         let n = self.node(t.node)?;
         if let Some(r) = &t.results { return self.outputs(s, pvs, t, &self.host.user(), Value::from_storage(r).fields().cloned().unwrap_or_default()) }
         let ctx = Ctx::new(self.host);
+        if n.quick_task && t.quick_by.is_none() {
+            if !s.quick.contains(&n.id) { s.quick.push(n.id); }
+            self.log(s, n.id, "available", &n.name);
+            return self.depart(s, t, n, true)
+        }
         if !n.reentry.is_empty() && !t.delayed && t.instance.is_none() {
             // Open is all but another arrival that hasn't started: also a failed one, and what is left of a repeated step
             let open = |x: &Token| x.node == n.id && x.id != t.id && (x.state != "ready" || x.instance.is_some() || x.delayed);
@@ -257,8 +275,58 @@ impl<'a> Engine<'a> {
             let env = self.env(pvs, None);
             let mut due = None;
             for tm in &n.timers { let at = self.due(&ctx, tm, &env)?; due = Some(due.map_or(at, |d: NaiveDateTime| d.min(at))); }
-            self.host.set_delay(t.id, due.unwrap_or_else(|| self.host.now()))?;
-            if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.delayed = true; x.waiting = Some(self.millis()); x.state = "timer".into() }
+            let due = due.unwrap_or_else(|| self.host.now());
+            // Resolve a relative cutoff once, so today()+1 cannot move every day.
+            let until = if let Some(r) = n.repeat.as_ref().filter(|r| r.end == "date") {
+                let end = self.eval(&ctx, &r.value, &env)?.datetime().ok_or_else(|| ExprError::new("Enter a date to stop repeating"))?;
+                if due > end || self.host.now() > end { s.tokens.retain(|x| x.id != t.id); return Ok(false) }
+                Some(end)
+            } else { None };
+            self.host.set_delay(t.id, due)?;
+            if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) {
+                x.repeat_until = until;
+                x.occurrence = n.repeat.as_ref().map(|_| 1);
+                x.delayed = true;
+                x.waiting = Some(self.millis());
+                x.state = "timer".into()
+            }
+            return Ok(false)
+        }
+        if let (Some(run), Some(r)) = (t.occurrence, &n.repeat) {
+            // Split off this execution in its own step. Retrying its effects must
+            // never enqueue the following wake-up a second time.
+            let env = self.env(pvs, Some(t));
+            let now = self.host.now();
+            let mut last = false;
+            let stop = match r.end.as_str() {
+                "condition" => self.eval(&ctx, &r.value, &env)?.truthy(),
+                "date" => t.repeat_until.is_some_and(|end| now > end),
+                "count" => {
+                    let count = self.eval(&ctx, &r.value, &env)?.num()
+                        .filter(|v| v.fract() == 0.0 && (1.0..=i32::MAX as f64).contains(v))
+                        .ok_or_else(|| ExprError::new("Enter a positive whole run count"))? as i64;
+                    last = run >= count;
+                    run > count
+                }
+                _ => false,
+            };
+            if stop { s.tokens.retain(|x| x.id != t.id); return Ok(false) }
+            if !last {
+                let due = self.due(&ctx, &Timer { amounts: r.amounts.clone(), ..Default::default() }, &env)?;
+                if due < now + Duration::seconds(1) { return Err(ExprError::new("Repeat at least one second apart")) }
+                if t.repeat_until.is_none_or(|end| due <= end) {
+                    self.host.set_delay(s.next + 1, due)?;
+                    self.push(s, n.id, t.from);
+                    let next = s.tokens.last_mut().unwrap();
+                    next.joined = true;
+                    next.delayed = true;
+                    next.waiting = next.entered;
+                    next.repeat_until = t.repeat_until;
+                    next.occurrence = Some(run + 1);
+                    next.state = "timer".into();
+                }
+            }
+            s.tokens.iter_mut().find(|x| x.id == t.id).unwrap().occurrence = None;
             return Ok(false)
         }
         if t.instance.is_none() {
@@ -302,7 +370,7 @@ impl<'a> Engine<'a> {
             "core.1" => {
                 s.tokens.retain(|x| x.id != t.id);
                 self.completed(s, n, t);
-                if n.terminate { s.tokens.clear(); return Ok(true) }
+                if n.terminate { s.quick.clear(); s.tokens.clear(); return Ok(true) }
                 return Ok(false);
             }
             "core.2" | "core.5" => {
@@ -369,11 +437,10 @@ impl<'a> Engine<'a> {
             "internal.17" => {
                 let env = self.env(pvs, Some(t));
                 let inputs = self.inputs(&ctx, n, &env)?;
-                let mut who = vec![];
-                // A lane that assigns its tasks wins, unless the step keeps its own assignees
-                let lane = n.lane.and_then(|l| self.model.lanes.get(l.max(0) as usize)).filter(|l| l.assign && !l.assignees.is_empty() && (!n.own_assignees || n.assignees.is_empty()));
-                for a in lane.map_or(&n.assignees, |l| &l.assignees) { match a.kind.as_str() { "expression" => who.extend(self.eval(&ctx, &a.value, &env)?.items()), k => who.push(Value::obj(k, &a.value)) } }
-                who.retain(|v| !v.is_empty());
+                let who = match &t.quick_by {
+                    Some(user) => vec![Value::obj("user", user)],
+                    None => self.assignees(n, &ctx, &env)?,
+                };
                 if who.is_empty() { return Err(ExprError::new("This task isn't assigned to anyone")) }
                 let name = if n.name.trim_start().starts_with('=') { self.eval(&ctx, &n.name, &env)?.to_text() } else { n.name.clone() };
                 let deadline = match &n.deadline {
@@ -421,6 +488,41 @@ impl<'a> Engine<'a> {
         Ok(on)
     }
 
+    fn assignees(&self, n: &Node, ctx: &Ctx, env: &Env) -> R<Vec<Value>> {
+        let mut who = vec![];
+        // A lane that assigns its tasks wins, unless the step keeps its own assignees
+        let lane = n.lane.and_then(|l| self.model.lanes.get(l.max(0) as usize)).filter(|l| l.assign && !l.assignees.is_empty() && (!n.own_assignees || n.assignees.is_empty()));
+        for a in lane.map_or(&n.assignees, |l| &l.assignees) { match a.kind.as_str() { "expression" => who.extend(self.eval(ctx, &a.value, env)?.items()), k => who.push(Value::obj(k, &a.value)) } }
+        who.retain(|v| !v.is_empty());
+        Ok(who)
+    }
+    /// Check the current pool under the same identity and with the same task
+    /// properties as a launch, without evaluating form inputs or creating work.
+    pub fn quick_offer(&self, s: &State, pvs: &Fields, node: i64) -> R<(String, Vec<Value>)> {
+        let n = self.node(node)?;
+        if !n.quick_task || !s.quick.contains(&node) { return Err(ExprError::new("Quick task unavailable")) }
+        let mut preview = State { next: s.next, ..Default::default() };
+        self.push(&mut preview, node, node);
+        let mut offer = (String::new(), vec![]);
+        self.as_actor(node, |e| {
+            let ctx = Ctx::new(e.host);
+            let env = e.env(pvs, preview.tokens.first());
+            offer.1 = e.assignees(n, &ctx, &env)?;
+            offer.0 = if n.name.trim_start().starts_with('=') { e.eval(&ctx, &n.name, &env)?.to_text() } else { n.name.clone() };
+            Ok(true)
+        })?;
+        Ok(offer)
+    }
+    /// Caller has checked membership under the process lock.
+    pub fn start_quick(&self, s: &mut State, node: i64, user: &str) -> R<i64> {
+        if !s.quick.contains(&node) || !self.node(node)?.quick_task { return Err(ExprError::new("Quick task unavailable")) }
+        self.push(s, node, node);
+        let t = s.tokens.last_mut().unwrap();
+        t.quick_by = Some(user.into());
+        t.joined = true;
+        t.delayed = true;
+        Ok(t.id)
+    }
     fn inputs(&self, ctx: &Ctx, n: &Node, env: &Env) -> R<Fields> {
         let mut f = Fields::new();
         for p in &n.params {
@@ -622,6 +724,10 @@ impl<'a> Engine<'a> {
     fn depart(&self, s: &mut State, t: &Token, n: &Node, skipped: bool) -> R<bool> {
         let repeated = t.instance.is_some();
         s.tokens.retain(|x| x.id != t.id);
+        if t.quick_by.is_some() {
+            if !skipped { self.completed(s, n, t); }
+            return Ok(false)
+        }
         // Repeated steps leave together, once the last one finishes, unless the step moves on earlier
         if repeated {
             let mut left = 0;
@@ -720,6 +826,7 @@ impl<'a> Engine<'a> {
     }
     fn escalation(&self, s: &mut State, pvs: &Fields, t: &Token, index: usize) -> R<bool> {
         let n = self.node(t.node)?;
+        if t.sent.contains(&index) { return Ok(false) }
         let Some(e) = n.escalations.get(index) else { return Ok(false) };
         let (ctx, env) = (Ctx::new(self.host), self.env(pvs, Some(t)));
         let people = |l: &[crate::model::Assignee]| -> R<Vec<Value>> { let mut v = vec![]; for a in l { match a.kind.as_str() { "expression" => v.extend(self.eval(&ctx, &a.value, &env)?.items()), k => v.push(Value::obj(k, &a.value)) } } v.retain(|x| !x.is_empty()); Ok(v) };
@@ -727,8 +834,17 @@ impl<'a> Engine<'a> {
         let message = if e.message.trim_start().starts_with('=') { self.eval(&ctx, &e.message, &env)?.to_text() } else { e.message.clone() };
         let now = t.priority.or(n.priority).unwrap_or(crate::model::NORMAL);
         let priority = match e.priority.as_str() { "raise" => Some((now - 1).max(0)), "lower" => Some((now + 1).min(2)), "high" => Some(0), "normal" => Some(1), "low" => Some(2), _ => None };
+        if let Some(m) = &e.send {
+            let inputs = [("ProcessModel".into(), self.eval(&ctx, &m.process_model, &env)?),
+                ("Correlation".into(), self.eval(&ctx, &m.correlation, &env)?),
+                ("Body".into(), self.eval(&ctx, &m.body, &env)?)].into_iter().collect();
+            self.host.smart_service("papillon.send-message", &inputs)?;
+        }
         self.host.escalate(t.id, reassign, email, message, priority)?;
-        if priority.is_some() { if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) { x.priority = priority } }
+        if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) {
+            if priority.is_some() { x.priority = priority }
+            if e.send.is_some() { x.sent.push(index) }
+        }
         self.log(s, n.id, "escalated", &n.name);
         Ok(true)
     }

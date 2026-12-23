@@ -418,7 +418,7 @@ Back up before replacing the binary. The first new node updates the database tab
 
 When upgrading from a build without compact screen state, drain the old web nodes before routing requests to the new ones. Old nodes cannot read the compact tables in new screens. Ask users to finish edits first. The new nodes can read the old format.
 
-Upgrade every node before you publish or import a process whose steps wait before they start, or whose repeated steps move on before everybody has finished. An older node ignores those settings, so it starts the step at once or waits for everybody.
+Upgrade every node before you publish or import a process whose steps wait before they start, or whose repeated steps move on before everybody has finished. An older node ignores those settings, so it starts the step at once or waits for everybody. The same goes for quick tasks, steps that repeat on a schedule and escalations that send a message: an older node hands out a quick task as an ordinary one, drops the remaining repeats of a process it moves forward, and leaves the message out.
 
 The first new node builds four indexes concurrently on processes, tasks and assignments. Existing nodes can keep writing during the builds. Other new nodes wait for migration to finish and log which PostgreSQL process they are waiting for. Connect directly or through a pooler in session mode, because transaction pooling breaks the migration lock. Allow time for two table scans and for older transactions to finish before the new node reports ready. Check `pg_stat_progress_create_index` for progress. If interrupted, restart the node. It checks all four indexes on every start and drops and rebuilds any incomplete one concurrently.
 

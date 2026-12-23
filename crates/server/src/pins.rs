@@ -169,9 +169,14 @@ impl Dependencies<'_> {
                 self.expr(&timer.absolute);
                 for (_,s) in &timer.amounts { self.expr(s) }
             }
+            if let Some(r) = &n.repeat {
+                self.expr(&r.value);
+                for (_,s) in &r.amounts { self.expr(s) }
+            }
             for e in &n.escalations {
                 for (_,s) in &e.amounts { self.expr(s) }
                 self.expr(&e.message);
+                if let Some(m) = &e.send { self.expr(&m.process_model); self.expr(&m.correlation); self.expr(&m.body); }
             }
         }
         let steps = m.nodes.iter().flat_map(|n| &n.assignees);
