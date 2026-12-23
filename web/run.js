@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Where people use apps: home, sites, records, tasks and start forms.
-import { confirmBox, uid, stoppedNote, canLeave, setGuard, quickTasks, act, visit, stay, where, listTable, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { restate, confirmBox, uid, stoppedNote, canLeave, setGuard, quickTasks, act, visit, stay, where, listTable, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
 import { plain, runScreen, historyPages, downloads } from './render.js';
 
 let live = null;
@@ -41,7 +41,7 @@ function rememberTasks({ user, q, priority, overdue, sort, offset }) {
   for (const [key, value] of params) url.searchParams.set(key, value);
   const taskList = history.state?.taskList || uid() + Date.now();
   try { sessionStorage.setItem('pp-list-' + taskList, JSON.stringify({ list: 'tasks', user, q })); } catch { /* storage disabled */ }
-  history.replaceState({ ...history.state, taskList, taskQuery: params.toString() }, '', url);
+  restate({ ...history.state, taskList, taskQuery: params.toString() }, url);
 }
 function taskPath(state) {
   const { user, ...params } = state;

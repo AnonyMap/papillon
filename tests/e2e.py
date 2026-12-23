@@ -9857,8 +9857,8 @@ def exercise_live_fields(adm, dee, made, sql, sql_one):
     related = "'recordType!RTC Box.relationships.items.fields.stamp'"
     def ids(who, name, extra):
         expr = f"a!queryRecordType(recordType:'recordType!RTC {name}',{extra}).data.id"
-        # A debug build beside other builds can need more than the 15 seconds. Refusing is right then, so ask again
-        for _ in range(4):
+        # Beside other builds this can take longer than the limit. Refusing is right then, so ask again
+        for _ in range(3):
             r = who("POST",studio+"test",dict(expression=expr))[1]
             if "took longer than" not in str(r.get("error")): break
         return r.get("value")

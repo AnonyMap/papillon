@@ -19,7 +19,7 @@ test('Home restores the submitted task search and page for the same account', as
   let panel, params, delay, id = 0;
   const h = (tag, props, ...kids) => ({ tag, ...props, kids });
   const reload = () => runInNewContext(source.slice(source.indexOf('const taskSize'), source.indexOf('export async function portal')) + '\nhome', {
-    history, location, URL, uid: () => ++id + '-', sessionStorage: {
+    history, restate: (state, url) => history.replaceState(state, '', url), location, URL, uid: () => ++id + '-', sessionStorage: {
       getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v)
     },
     session, URLSearchParams, h, visit: () => () => {}, act: f => f, stay: p => p,

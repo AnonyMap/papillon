@@ -90,4 +90,5 @@ test('the settings review shows only what differs, in words', () => {
   assert.doesNotMatch(seen, /Same"/);
   assert.match(seen, /export.max-rows \| \(empty\) \| 12 \| Too low/);
   assert.match(seen, /same here: Business calendar\./);
+  assert.match(text(review([{ name: 'query.max-kb', old: '1024', new: '1024', status: 'SAVE DEFAULT' }])), /1024 \| 1024 \| saves the default/);
 });

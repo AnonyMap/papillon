@@ -945,6 +945,7 @@ with sync_playwright() as p:
     adm.set_viewport_size(size)
     adm.goto(f"{URL}/suite/admin/processes/999999999999")
     expect(adm.get_by_role("heading", name="Process not found")).to_be_visible()
+    problems.remove("admin: Failed to load resource: the server responded with a status of 404 (Not Found)")  # The process that isn't there
     adm.goto(f"{URL}/suite/admin/calendar")
     adm.get_by_label("Friday").uncheck()
     adm.get_by_label("Opening time").fill("")

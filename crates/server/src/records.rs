@@ -1260,7 +1260,8 @@ fn rows(c: &mut impl GenericClient, t: &Table, cols: &[String], tail: &str, args
 const CURRENT: usize = 100_000;
 const LIVE_BATCH: usize = 256;
 const LIVE_BYTES: usize = 16 << 20;
-const LIVE_SECONDS: u64 = 15;
+// A debug build, as the tests use, works these out several times slower
+const LIVE_SECONDS: u64 = if cfg!(debug_assertions) { 60 } else { 15 };
 
 // One admission per query, including its related pages. The browser runs
 // synchronously on one thread and never has to wait for another reader.

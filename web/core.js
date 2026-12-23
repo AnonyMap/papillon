@@ -293,11 +293,13 @@ export function settingReview(changes) {
   // Profiles compare by name, everything else field by field
   const fields = x => x == null || typeof x !== 'object' ? { '': x } : Array.isArray(x.profiles)
     ? { default: x.default, ...Object.fromEntries(x.profiles.map(p => ['Profile ' + p.name, p])) } : x;
+  // A saved default, or profiles in another order, has nothing to pick out: show it whole
+  const differs = (a, b) => { const [x, y] = [fields(a), fields(b)]; return Object.keys({ ...x, ...y }).some(k => JSON.stringify(x[k]) !== JSON.stringify(y[k])); };
   const side = (x, other) => {
     const mine = fields(x), theirs = fields(other);
     if (x == null) return '–';
     return h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxWidth: '32em' } }, Object.keys({ ...mine, ...theirs })
-      .filter(k => other == null || JSON.stringify(mine[k]) !== JSON.stringify(theirs[k]))
+      .filter(k => other == null || !differs(x, other) || JSON.stringify(mine[k]) !== JSON.stringify(theirs[k]))
       .map(k => h('div', {}, (k && (SETTING[k] || k) + ': ') + (k.startsWith('Profile ') && !mine[k] ? 'none' : text(mine[k], k)))));
   };
   const title = x => SETTING[x.name] || (x.name.startsWith('calendar.') ? 'Business calendar ' + (x.new?.name || x.name.slice(9)) : x.name);
@@ -536,6 +538,8 @@ export function go(path, replace) {
   route();
 }
 let shown = location.href, shownState = history.state;
+/** Changes this entry's state and address. Staying on the page puts these back. */
+export function restate(state, url) { history.replaceState(state, '', url); shown = location.href; shownState = history.state; }
 let guard = null;
 /** `f` returns true while there are unsaved changes. */
 export const setGuard = f => { guard = f; };
@@ -740,10 +744,11 @@ async function start() {
   session.portalZone = null;
   if (location.pathname.startsWith('/suite/portal/')) return (await import('./run.js')).portal();
   await boot();
-  try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; }
+  let known = true;
+  try { Object.assign(session, await api('GET', 'me')); } catch (e) { known = e.code === 401; if (!known) toast(e.message, true); session.user = null; }
   // A session can end while no page is open. The next person shouldn't find the last one's searches
   try {
-    for (const k of Object.keys(sessionStorage)) if (k.startsWith('pp-list-') && JSON.parse(sessionStorage.getItem(k)).user !== session.user?.username) sessionStorage.removeItem(k);
+    if (known) for (const k of Object.keys(sessionStorage)) if (k.startsWith('pp-list-') && JSON.parse(sessionStorage.getItem(k)).user !== session.user?.username) sessionStorage.removeItem(k);
   } catch { /* storage disabled */ }
   await route(); }
 start();

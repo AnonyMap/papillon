@@ -1,7 +1,7 @@
 import { processVariables, entryControl, fieldValue } from './render.js';
 import { term, setTerminology } from './terms.js';
 // Admin console, for whoever runs the servers.
-import { uid, setGuard, passwordBox, processSteps, pauseButton, processStatus, quickTasks, visit, stay, Left, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, settingReview, loadProblem, problemDetails, field, input, select, dialog, ago, bytes, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
+import { restate, uid, setGuard, passwordBox, processSteps, pauseButton, processStatus, quickTasks, visit, stay, Left, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, settingReview, loadProblem, problemDetails, field, input, select, dialog, ago, bytes, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
 const enc = encodeURIComponent, PAGES = { overview: 'Overview', get health() { return term('healthcheck'); }, branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', files: 'Unused files', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 let drawing = 0;
 export async function open([p = 'overview', x]) {
@@ -93,7 +93,7 @@ async function historyList(list, hint, statuses, render) {
         else url.searchParams.delete('status');
       }
       try { sessionStorage.setItem('pp-list-' + kept, JSON.stringify({ list, user, q: query.q, pages })); } catch { /* storage disabled */ }
-      history.replaceState({ ...history.state, adminList: kept }, '', url);
+      restate({ ...history.state, adminList: kept }, url);
     }
     newer.hidden = !pages.length; older.hidden = !next;
     count.textContent = `Page ${pages.length + 1} · ${data.rows.length} shown. ${next ? 'Older results available.' : 'No older results.'}`;

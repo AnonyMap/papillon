@@ -17,7 +17,9 @@ impl Default for Theme {
 }
 
 impl Theme {
-    pub(super) fn read(files: &Parts) -> Result<(Option<&str>,Self)> {
+    /// The theme's XML, or nothing for one with pictures or links, which can't come along. Its colors and
+    /// fonts still count: the last value says the workbook's styles need them written out.
+    pub(super) fn read(files: &Parts) -> Result<(Option<&str>,Self,bool)> {
         let rels = xml(files.get("xl/_rels/workbook.xml.rels").context("Missing workbook relationships")?)?;
         let link = rels.root_element().children().find(|n| n.has_tag_name("Relationship")
             && n.attribute("Type").is_some_and(|s| s.ends_with("/theme")));
@@ -29,14 +31,14 @@ impl Theme {
         } else if let Some(bytes) = files.get("xl/theme/theme1.xml") {
             bytes
         } else {
-            return Ok((None,Self::default()))
+            return Ok((None,Self::default(),false))
         };
         let doc = xml(bytes)?;
         let root = doc.root_element();
         // Only the XML travels. Never carry a link or a processing instruction.
-        ensure!(root.has_tag_name("theme") && !doc.descendants().any(|n| n.is_pi() ||
-            n.attributes().any(|a| a.namespace().is_some_and(|ns| ns.ends_with("/relationships")))),
-            "Invalid or linked theme");
+        ensure!(root.has_tag_name("theme"), "Invalid theme");
+        let linked = doc.descendants().any(|n| n.is_pi() ||
+            n.attributes().any(|a| a.namespace().is_some_and(|ns| ns.ends_with("/relationships"))));
         let elements = root.children().find(|n| n.has_tag_name("themeElements")).context("Missing theme elements")?;
         let scheme = elements.children().find(|n| n.has_tag_name("clrScheme")).context("Missing theme colors")?;
         let mut theme = Self::default();
@@ -61,7 +63,7 @@ impl Theme {
                 }
             }
         }
-        Ok((Some(std::str::from_utf8(bytes)?),theme))
+        Ok((if linked { None } else { Some(std::str::from_utf8(bytes)?) },theme,linked))
     }
 
     pub(super) fn face(&self, font: Node) -> Option<&str> {
@@ -194,10 +196,12 @@ mod tests {
         let part = linked.get_mut("xl/theme/theme1.xml").unwrap();
         *part = String::from_utf8_lossy(part).replace("</theme>",
             r#"<blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:link="rId1"/></theme>"#).into_bytes();
-        for input in [files,linked] {
+        for (input,usable) in [(files,false),(linked,true)] {
             let bytes = merge(&[&input]);
             let out = open_workbook("xlsx",&bytes).unwrap();
-            assert_eq!(preview("xlsx",&bytes,0)["warning"],DEFAULT_THEME);
+            assert_eq!(preview("xlsx",&bytes,0).get("warning").is_none(),usable);
+            let styles = xml(&out["xl/styles.xml"]).unwrap();
+            assert_eq!(styles.descendants().any(|n| n.attribute("rgb")==Some("FFABCDEF")),usable);
             assert!(!out.contains_key("xl/theme/theme1.xml"));
             assert!(!String::from_utf8_lossy(&out["xl/_rels/workbook.xml.rels"]).contains("theme"));
         }

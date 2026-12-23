@@ -1053,10 +1053,10 @@ fn portal_rules(h: &PHost, old: Option<&Obj>, uuid: &str, p: &J) -> Result<()> {
     if h.reg.of("portal").iter().any(|x| x.uuid != uuid && x.data["urlStub"].as_str() == Some(url)) { bail!("Another portal has the address {url}. Choose another web address") }
     for pg in p["pages"].as_array().into_iter().flatten() {
         let t = pg["target"].as_str().unwrap_or("");
-        let Some(i) = h.reg.get(t).filter(|i| i.kind == "interface") else {
+        // One that exists but can't be seen gets the same answer
+        let Some(i) = h.reg.get(t).filter(|i| i.kind == "interface" && level_of(h, i) >= Level::Viewer) else {
             bail!("Choose an interface for {}", pg["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("each page"))
         };
-        if level_of(h, &i) < Level::Viewer { return deny(403, format!("You can't see {}, so you can't put it on a portal", i.name)) }
         crate::portal::parameters(pg, &i, &J::Null)?;
     }
     let was = |k: &str| old.map_or(J::Null, |o| o.data[k].clone());

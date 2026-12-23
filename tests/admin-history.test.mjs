@@ -8,12 +8,12 @@ const source = readFileSync(new URL('../web/admin.js', import.meta.url), 'utf8')
 for (const list of ['processes', 'audit']) test(list + ' restores only this account’s submitted search and page on Back', async () => {
   const session = { user: { username: 'lee' } };
   const location = new URL('https://example.test/suite/admin/' + list);
-  const history = { replaceState(state, _, url) { this.state = state; location.href = url.href; } };
+  const history = {}, restate = (state, url) => { history.state = state; location.href = url.href; };
   const kept = new Map(), sessionStorage = { getItem: k => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) };
   let request, id = 0;
   const h = (tag, props, ...kids) => ({ tag, ...props, kids, focus() {}, querySelector() {} });
   const historyList = runInNewContext(source.slice(source.indexOf('async function historyList'), source.indexOf('const V =')) + '\nhistoryList', {
-    uid: () => 'i' + ++id, sessionStorage,
+    uid: () => 'i' + ++id, sessionStorage, restate,
     session, history, location, URL, URLSearchParams, clearTimeout, h, fill() {}, act: f => f, stay: p => p,
     input: value => ({ value }), select: (_, value) => ({ value }), btn: (label, click) => ({ label, click }),
     api: async (_, path) => {

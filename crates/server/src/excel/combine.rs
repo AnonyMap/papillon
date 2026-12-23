@@ -99,16 +99,16 @@ impl Book {
         }
         ensure!(fill.is_none_or(|f| f.sheet < titles.len()), "No such template sheet");
         let start = *self.start.get_or_insert_with(std::time::Instant::now);
-        let (part,theme) = Theme::read(files).unwrap_or_else(|_| {
+        let (part,theme,linked) = Theme::read(files).unwrap_or_else(|_| {
             self.default_theme = true;
-            (None,Theme::default())
+            (None,Theme::default(),false)
         });
         self.default_theme |= source.root_element().children().any(|n| n.is_comment() && n.text()==Some(DEFAULT_THEME));
         if self.sheets.is_empty() {
             self.size += part.map_or(0,str::len);
             self.theme = part.map(str::to_owned);
         }
-        let theme = (part != self.theme.as_deref()).then_some(theme);
+        let theme = (linked || part != self.theme.as_deref()).then_some(theme);
         self.size += files.get("xl/styles.xml").map_or(0,Vec::len);
         ensure!(self.size <= 30 << 20, "Merged workbook too large");
         let base = self.styles.0[6].len();
