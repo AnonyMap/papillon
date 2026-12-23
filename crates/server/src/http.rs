@@ -367,6 +367,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("POST", ["documents"]) => tx(app, &u, |h| {
             let mut c = h.c.borrow_mut();
             let mut ids = vec![];
+            if let (Some(screen), Some(_)) = (r.q("screen"), r.q("field")) { ui::accepts_upload(&mut c, &u.username, &screen)?; }
             for p in &r.parts {
                 let full = p.file.clone().unwrap_or_else(|| "file".into());
                 let full = full.rsplit(['/', '\\']).next().unwrap_or("file").to_string();

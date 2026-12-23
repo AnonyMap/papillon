@@ -1118,6 +1118,12 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J, pending: &mut J) 
     Ok(c.field("value").cloned().unwrap_or(Value::Null))
 }
 
+/// Asked before the files are stored: a closed screen shouldn't leave them in document storage.
+pub fn accepts_upload(c: &mut crate::db::Conn, user: &str, screen: &str) -> Result<()> {
+    c.query_opt("select 1 from pp_ui where id=$1 and username=$2 and expires>now()", &[&screen, &user])?.context("This screen has expired")?;
+    Ok(())
+}
+
 /// Only the upload endpoint can issue a receipt. Attaching an existing document,
 /// even one owned by this user, does not give the form permission to rename it.
 pub fn remember_upload(c: &mut crate::db::Conn, user: &str, screen: &str, field: &str, doc: &str, name: &str) -> Result<()> {

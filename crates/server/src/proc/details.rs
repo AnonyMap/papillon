@@ -62,7 +62,7 @@ pub fn details(h: &PHost, id: i64) -> Result<J> {
             order by completed_at is not null, id desc limit 5000) t left join lateral (
             select jsonb_agg(jsonb_build_object('action',action,'by',username,'at',at,
                 'to',case when action='task-reassign' then detail end) order by at,id) actions
-            from pp_audit where action in ('task-accept','task-reassign','task-return') and target=t.id::text
+            from pp_audit where action in ('task-accept','task-reassign','task-return','task-cancel') and target=t.id::text
         ) a on true order by t.id", &[&id, &oldest])? {
         let token: i64 = row.get(0);
         let task: J = row.get(1);

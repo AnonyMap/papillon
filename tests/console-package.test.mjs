@@ -70,3 +70,24 @@ test('import requires fresh inspection after changing either file', async () => 
   await pending;
   assert.equal(submit.disabled, true);
 });
+
+test('the settings review shows only what differs, in words', () => {
+  const core = source('core'), text = x => x == null || x === false ? '' : Array.isArray(x) ? x.map(text).join('') : x.kids ? text(x.kids) : String(x);
+  const review = runInNewContext(core.slice(core.indexOf('const SETTING ='), core.indexOf('// Administrative lists are snapshots')).replace('export ', '') + '\nsettingReview', {
+    h, table: (_, rows) => h('table', {}, rows.map(r => r.map(text).join(' | ') + '\n'))
+  });
+  const profile = font => ({ default: 'Paper', profiles: [{ name: 'Paper', font }, { name: 'Same' }] });
+  const seen = text(review([
+    { name: 'branding', old: { name: 'Here', accentColor: '' }, new: { name: 'There', accentColor: '' }, status: 'CHANGED' },
+    { name: 'calendar.early', old: null, new: { name: 'Early', days: [2, 3], holidays: [] }, status: 'CHANGED' },
+    { name: 'css-profiles', old: profile('A'), new: profile('B'), status: 'CHANGED' },
+    { name: 'export.max-rows', old: '', new: '12', status: 'FAILED', error: 'Too low' },
+    { name: 'calendar', old: { days: [1] }, new: { days: [1] }, status: 'UNCHANGED' }
+  ]));
+  assert.match(seen, /Branding \| Name: Here \| Name: There \| changes/);
+  assert.match(seen, /Business calendar Early \| – \| Name: EarlyWorking days: Tue, WedHolidays: \(empty\)/);
+  assert.match(seen, /Profile Paper: \{[^}]*"A"/);
+  assert.doesNotMatch(seen, /Same"/);
+  assert.match(seen, /export.max-rows \| \(empty\) \| 12 \| Too low/);
+  assert.match(seen, /same here: Business calendar\./);
+});

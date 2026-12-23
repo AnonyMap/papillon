@@ -445,6 +445,8 @@ fn task_with(h: &PHost, id: i64, lock: bool) -> Result<Task> {
 // but only its starter, still eligible to launch it, can discard it.
 pub fn cancellable_token(h: &PHost, t: &Task) -> Result<Option<usize>> {
     if t.held || !t.model.nodes.iter().any(|n| n.id == t.node && n.quick_task) { return Ok(None) }
+    // A copy that was passed on belongs to whoever has it now
+    if h.c.borrow_mut().query_opt("select 1 from pp_task_assignee where task=$1 and kind='user' and lower(id)=lower($2)", &[&t.id, &h.user.username])?.is_none() { return Ok(None) }
     let row = h.c.borrow_mut().query_opt("select state from pp_process where id=$1 and status='active' and held_by='{}' and model_version=$2", &[&t.process, &t.version])?;
     let Some(row) = row else { return Ok(None) };
     let s: State = serde_json::from_value(row.get(0))?;

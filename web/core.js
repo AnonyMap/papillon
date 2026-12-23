@@ -283,12 +283,29 @@ export function table(heads, rows, empty = 'Nothing here yet.') {
   return h('div', { class: 'scroll' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, heads.map(columnHead))), h('tbody', {}, rows.map(r => h('tr', {}, r.map((c, i) => h('td', { 'data-heading': typeof heads[i] === 'string' && heads[i] || null }, c)))))));
 }
 
+const SETTING = { branding: 'Branding', calendar: 'Business calendar', 'css-profiles': 'CSS profiles', name: 'Name', accentColor: 'Accent colour', backgroundColor: 'Background', headerBackgroundColor: 'Header background', logoHash: 'Logo', days: 'Working days', start: 'Start', end: 'End', holidays: 'Holidays', zone: 'Time zone', default: 'Default' };
+const WEEK = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+/** The admin console settings a package brings, next to the ones here. Shows only what differs. */
 export function settingReview(changes) {
   if (!changes?.length) return null;
-  const value = x => h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxWidth: '32em' } },
-    x == null ? '–' : typeof x === 'string' ? x || '(empty)' : JSON.stringify(x, null, 2));
-  return table(['Admin console setting', 'Current', 'Incoming', 'Result'], changes.map(x =>
-    [x.name, value(x.old), value(x.new), x.error || x.warning || x.status.toLowerCase()]));
+  const text = (x, key) => x == null || x === '' || x.length === 0 ? '(empty)' : key === 'days' ? x.map(d => WEEK[d]).join(', ')
+    : key === 'logoHash' ? 'Image ' + x.slice(0, 8) : Array.isArray(x) ? x.map(v => text(v)).join(', ') : typeof x === 'object' ? JSON.stringify(x, null, 2) : String(x);
+  // Profiles compare by name, everything else field by field
+  const fields = x => x == null || typeof x !== 'object' ? { '': x } : Array.isArray(x.profiles)
+    ? { default: x.default, ...Object.fromEntries(x.profiles.map(p => ['Profile ' + p.name, p])) } : x;
+  const side = (x, other) => {
+    const mine = fields(x), theirs = fields(other);
+    if (x == null) return '–';
+    return h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxWidth: '32em' } }, Object.keys({ ...mine, ...theirs })
+      .filter(k => other == null || JSON.stringify(mine[k]) !== JSON.stringify(theirs[k]))
+      .map(k => h('div', {}, (k && (SETTING[k] || k) + ': ') + (k.startsWith('Profile ') && !mine[k] ? 'none' : text(mine[k], k)))));
+  };
+  const title = x => SETTING[x.name] || (x.name.startsWith('calendar.') ? 'Business calendar ' + (x.new?.name || x.name.slice(9)) : x.name);
+  const same = changes.filter(x => x.status === 'UNCHANGED'), rest = changes.filter(x => x.status !== 'UNCHANGED');
+  return h('div', { class: 'setting-review' }, h('div', { class: 'list-table' },
+    rest.length > 0 && table(['Admin console setting', 'Current', 'Incoming', 'Result'], rest.map(x =>
+      [title(x), side(x.old, x.new), side(x.new, x.old), x.error || x.warning || (x.status === 'SAVE DEFAULT' ? 'saves the default' : 'changes')])),
+    same.length > 0 && h('p', { class: 'muted' }, 'Admin console settings that are the same here: ' + same.map(title).join(', ') + '.')));
 }
 
 // Administrative lists are snapshots. Filter the entire result before
@@ -518,7 +535,7 @@ export function go(path, replace) {
   history[replace ? 'replaceState' : 'pushState'](state, '', path);
   route();
 }
-let shown = location.href;
+let shown = location.href, shownState = history.state;
 let guard = null;
 /** `f` returns true while there are unsaved changes. */
 export const setGuard = f => { guard = f; };
@@ -528,7 +545,7 @@ export const canLeave = () => leavePage(guard?.());
 export const link = (path, ...kids) => h('a', { href: path, onclick: e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); go(path); } }, kids);
 addEventListener('popstate', () => {
   // The browser has already changed the address: staying puts it back
-  if (!leavePage(guard?.() || dialogDraft())) { history.pushState({}, '', shown); return; }
+  if (!leavePage(guard?.() || dialogDraft())) { history.pushState(shownState, '', shown); return; }
   guard = null; route();
 });
 addEventListener('beforeunload', e => { if (guard?.() || dialogDraft()) e.preventDefault(); });
@@ -673,7 +690,7 @@ addEventListener('unhandledrejection', e => { if (e.reason instanceof Left) e.pr
 export async function route() {
   // A dialog belongs to the page that opened it. It stays when that page only refreshes, for example behind an import's result
   if (location.href !== shown) { places++; document.querySelectorAll('dialog[open]').forEach(d => d.close()); }
-  guard = null; shown = location.href;
+  guard = null; shown = location.href; shownState = history.state;
   const mine = ++routing;
   if (!session.user && sessionStorage.getItem('papillonSignedOut')) history.replaceState({}, '', '/suite/signed-out');
   sessionStorage.removeItem('papillonSignedOut');
@@ -723,7 +740,12 @@ async function start() {
   session.portalZone = null;
   if (location.pathname.startsWith('/suite/portal/')) return (await import('./run.js')).portal();
   await boot();
-  try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; } await route(); }
+  try { Object.assign(session, await api('GET', 'me')); } catch (e) { if (e.code !== 401) toast(e.message, true); session.user = null; }
+  // A session can end while no page is open. The next person shouldn't find the last one's searches
+  try {
+    for (const k of Object.keys(sessionStorage)) if (k.startsWith('pp-list-') && JSON.parse(sessionStorage.getItem(k)).user !== session.user?.username) sessionStorage.removeItem(k);
+  } catch { /* storage disabled */ }
+  await route(); }
 start();
 
 // The two monitoring surfaces use the same snapshot and stale-write check.
@@ -789,7 +811,7 @@ export function processSteps(x) {
       Math.floor(ms / 3600000) + ' h ' + Math.floor(ms / 60000) % 60 + ' min ' + Math.floor(ms / 1000) % 60 + ' s';
     const run = s.instance ? 'Copy ' + s.instance.join(' of ') + (s.batch ? ' · batch ' + s.batch : '') : s.round ? 'Round ' + s.round : '';
     const handoffs = (s.handoffs || []).map(a => h('div', { class: 'muted' }, when(a.at), ' · ', a.by,
-      a.action === 'task-return' ? ' returned it' : a.action === 'task-accept' ? ' accepted it' : ' passed it to ' + a.to));
+      a.action === 'task-return' ? ' returned it' : a.action === 'task-accept' ? ' accepted it' : a.action === 'task-cancel' ? ' cancelled it' : ' passed it to ' + a.to));
     return [[s.name || 'Step ' + s.node, run && h('div', { class: 'muted' }, run)],
       [s.detail ? problemDetails(s.detail, s.result === 'error' ? 'Step failed' : s.result, s === stopped) : waiting(s),
         s.due && s.result !== 'timer' && h('div', { class: 'muted' }, 'Due ' + when(s.due))],
