@@ -706,7 +706,7 @@ def studio(g, url, tag, shot, done, network=True):
         expect(g.locator(".stage .kv code")).to_have_text(f"cons!{tag}_{suffix}")
         expect(value).to_have_value("15"); expect(g.locator(".ed-head .dirty")).to_be_visible()
     save(); expect(value).to_have_value("15"); done("renaming updates the constant reference without losing edits")
-    create("Site", f"{tag} Site"); button("Add Page").click(); dlg().get_by_label("Type").select_option("recordType"); dlg().get_by_label("Title").fill("Jobs"); expect(dlg().get_by_label("Web Address Identifier")).to_have_value("jobs"); dlg().get_by_label("Content").select_option(label=f"{tag} Job"); button("Change", dlg()).click(); dlg().get_by_role("button", name="star").click(); dlg().get_by_label("Width").select_option("FULL"); press("Add")
+    create("Site", f"{tag} Site"); button("Add Page").click(); dlg().get_by_label("Type").select_option("recordType"); dlg().get_by_label("Title").fill("Jobs"); expect(dlg().get_by_label("Web Address Identifier")).to_have_value("jobs"); expect(dlg().get_by_label("Content")).to_have_value(""); dlg().get_by_label("Content").select_option(label=f"{tag} Job"); button("Change", dlg()).click(); dlg().get_by_role("button", name="star").click(); dlg().get_by_label("Width").select_option("FULL"); press("Add")
     g.locator(".card-row .grow", has_text="Jobs").click()
     dlg().get_by_label("Type").select_option("interface")
     expect(dlg().get_by_label("Content").locator("option:checked")).not_to_have_text("Missing object")
