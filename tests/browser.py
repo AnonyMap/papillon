@@ -33,7 +33,12 @@ with sync_playwright() as p:
     def person(name, **size):
         g = b.new_context(viewport={"width": 1400, "height": 900, **size}).new_page(); g.set_default_timeout(10000)
         g.on("pageerror", lambda e: problems.append(f"{name}: {e}"))
-        g.on("console", lambda m: problems.append(f"{name}: {m.text}") if m.type == "error" and "401" not in m.text else None)
+        def noticed(m):
+            if m.type != "error" or "401" in m.text: return
+            problems.append(f"{name}: {m.text}")
+            # Which request it was. Some of these are expected and taken out again below
+            print(f"  note  {name}: {m.text} {(m.location or {}).get('url', '')}", flush=True)
+        g.on("console", noticed)
         g.goto(URL + "/suite/"); g.get_by_label("Username").fill(name); g.get_by_label("Password").fill(PW); g.get_by_role("button", name="Sign in").click()
         expect(g.get_by_role("heading", name="Home")).to_be_visible(); return g
     def shot(g, n):

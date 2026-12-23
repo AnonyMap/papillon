@@ -18,7 +18,7 @@ mod repair;
 mod schedule;
 pub use alerts::alerts;
 pub use pause::control;
-pub use repair::{can_repair, repair, repair_view};
+pub use repair::{can_repair, repair, repair_view, still_stopped};
 pub use schedule::publish_timers;
 
 /// Both callers are in a transaction. A sparse substring match can read

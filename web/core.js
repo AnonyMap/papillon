@@ -787,8 +787,8 @@ export function repairButton(p, reload) {
       const variables = Object.fromEntries([...edits].map(([k, raw]) => {
         try { return [k, JSON.parse(raw)]; } catch { throw new Error('Enter valid JSON for ' + k); }
       }));
-      await api('POST', url, { revision: x.revision, variables, action: action.value, token: selected?.joinNode == null ? selected?.id : null, joinNode: selected?.joinNode, path: action.value === 'skip' && path.value ? +path.value : null });
-      const again = ['resume', 'restart'].includes(action.value) && (await api('GET', url).catch(() => null))?.tokens.find(t => t.state === 'error' && t.name === selected?.name);
+      const done = await api('POST', url, { revision: x.revision, variables, action: action.value, token: selected?.joinNode == null ? selected?.id : null, joinNode: selected?.joinNode, path: action.value === 'skip' && path.value ? +path.value : null });
+      const again = ['resume', 'restart'].includes(action.value) && done.stopped?.find(t => t.name === selected?.name);
       if (again) toast(`Tried again, but “${again.name}” stopped again: ${again.error}`, true); else toast('Process updated');
       here(); reload();
     }, 'primary']]);

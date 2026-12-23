@@ -25,6 +25,16 @@ fn repair_row(h: &PHost, id: i64) -> Result<postgres::Row> {
     Ok(r)
 }
 
+/// The steps that are stopped on an error right after a repair, with their reasons.
+pub fn still_stopped(h: &PHost, id: i64) -> Result<J> {
+    // It may have run to its end
+    let Ok(r) = repair_row(h, id) else { return Ok(serde_json::json!([])) };
+    let m = model(h, r.get(0), r.get(1))?;
+    let s: State = serde_json::from_value(r.get(2))?;
+    Ok(s.tokens.iter().filter(|t| t.state == "error").map(|t| serde_json::json!({"error":t.message,
+        "name":m.nodes.iter().find(|n| n.id == t.node).map(|n| &n.name)})).collect())
+}
+
 pub fn repair_view(h: &PHost, id: i64) -> Result<J> {
     use serde_json::json;
     let r = repair_row(h, id)?;

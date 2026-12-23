@@ -279,7 +279,7 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
         ("GET", ["processes", id, "repair"]) => tx(app, &u, |h| Ok(Resp::json(crate::proc::repair_view(h,id.parse()?)?))),
         ("POST", ["processes", id, "repair"]) => tx(app, &u, |h| {
             crate::proc::repair(h, id.parse()?, &r.json()?)?;
-            ok()
+            Ok(Resp::json(json!({"ok":true, "stopped":crate::proc::still_stopped(h, id.parse()?)?})))
         }),
         ("GET", ["home"]) => tx(app, &u, |h| {
             let sites: Vec<J> = h.reg.of("site").iter().filter(|o| h.can(o) >= Level::Viewer).map(|o| json!({ "name": ui::site_name(h, o), "url": o.data["urlStub"], "description": o.description, "accent": ui::site_color(h, o, "accentColor") })).collect();
