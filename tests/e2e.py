@@ -244,7 +244,7 @@ def exercise_form_changes(adm, ben, app, model, started, step, sql, sql_one):
     forged = {"#recordActionParent":parent.r["screen"],"#recordActionsDone":[sent["screen"]]}
     eq("a client cannot seed completion state",Screen(adm,kind="preview",expression=expr,**forged).status,400)
 
-def exercise_activity_options(adm, ben, model, started, step, sql, sql_one):
+def exercise_activity_options(adm, ben, model, started, step, sql, sql_one, app):
     section("Recurring activities")
     tick = model("Scheduled activity", [("runs","Integer")], [
         step(0,"core.0","Start",[1]), step(1,"internal.16","Tick",[2],
@@ -261,6 +261,10 @@ def exercise_activity_options(adm, ben, model, started, step, sql, sql_one):
     check("duplicate delivery advances once",until(lambda: sql_one(state)=="active|1" and sql_one(f"select count(*) from pp_job where {jobs}")=="1"))
     assert sql(f"update pp_job set run_at=now() where {jobs}")
     check("last run completes",until(lambda: sql_one(state)=="completed|2"))
+    history = adm("GET", f"/suite/api/studio/process/{pid}")[1]["steps"]
+    eq("timer runs have distinct rounds", [s["round"] for s in history if s["name"]=="Tick"], [1,2])
+    eq("both viewers agree", adm("GET", f"/suite/api/admin/processes/{pid}")[1]["steps"], history)
+    check("all finished steps have times", all(s["finished"] >= s["started"] for s in history))
 
     started(tick,{"runs":{"expr":"0"}})
     pid = int(sql_one(f"select max(id) from pp_process where model='{tick}'"))
@@ -291,6 +295,49 @@ def exercise_activity_options(adm, ben, model, started, step, sql, sql_one):
     check("one listener and one message start",until(lambda: sql_one(f"select count(*) from pp_process where model='{target}' and status='completed'")=="2" and sql_one(f"select count(*) from pp_job where {jobs}")=="0"))
     eq("task stays open with changed priority",sql_one(f"select status,priority from pp_task where process={pid}"),"assigned|0")
     eq("cancel sending process",adm("POST",f"/suite/api/admin/processes/{pid}/cancel")[0],200)
+
+    section("Process step history")
+    review = model("Step history", [], [
+        step(0,"core.0","Start",[1]),step(1,"internal.17","Review: now",[2],runAsDesigner=True,
+            assignees=[dict(kind="user",value="admin")],
+            form=dict(expression='a!formLayout(buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Finish",submit:true)))',inputs=[])),
+        step(2,"core.1","End",[])])
+    running = started(review,{})
+    pid = int(sql_one(f"select id from pp_process where model='{review}'"))
+    task = int(sql_one(f"select id from pp_task where process={pid}"))
+    eq("open step has no end", running["steps"][-1]["finished"], None)
+    eq("pass review to Ben",adm("POST",f"/suite/api/tasks/{task}/reassign",dict(username="ben"))[0],200)
+    check("assignment alone does not reveal process data",ben("GET",f"/suite/api/studio/process/{pid}")[0] in (403,404))
+    eq("Ben finishes review",Screen(ben,kind="task",id=task).send("Finish")[0],200)
+    done = adm("GET",f"/suite/api/studio/process/{pid}")[1]["steps"][1]
+    eq("history uses submitter and handoff actor",(done["actor"],done["handoffs"][0]["by"],done["handoffs"][0]["to"]),("ben","admin","ben"))
+    assert sql(f"delete from pp_process_steps where process={pid}")
+    old = adm("GET",f"/suite/api/studio/process/{pid}")[1]
+    eq("legacy task and log still readable",(old["steps"][0]["actor"],old["state"]["log"][-1]),("ben",[2,"completed","End"]))
+
+    section("Process variable display")
+    doc = adm.upload("minutes.txt", b"notes")
+    values = model("Variable display", [("who","User"),("file","Document"),("at","DateTime"),("amounts","Decimal?list")],
+        [step(0,"core.0","Start",[1]),step(1,"core.1","End",[])])
+    shown = started(values,dict(who=dict(expr='touser("ben")'),file=dict(expr=f'todocument("{doc}")'),
+        at=dict(expr="datetime(2025,1,2,3,4,5)"),amounts=dict(expr="{1,2,3,4,5,6}")))
+    pid = sql_one(f"select id from pp_process where model='{values}'")
+    rows = {v["name"]:v for v in shown["variableRows"]}
+    eq("shows a document name while keeping its ID", (rows["file"]["value"]["label"],shown["variables"]["file"]["id"]), ("minutes",doc))
+    eq("uses the directory",rows["who"]["value"]["label"],sql_one("select coalesce(nullif(trim(first_name||' '||last_name),''),username) from pp_user where username='ben'"))
+    eq("date retains zone marker",rows["at"]["value"]["$dt"][-1],"Z")
+    eq("list type and length",(rows["amounts"]["type"],len(rows["amounts"]["value"])),("List of Decimal",6))
+    eq("same table in Admin",adm("GET",f"/suite/api/admin/processes/{pid}")[1]["variableRows"],shown["variableRows"])
+
+    # An older snapshot with nested typed data, including a sealed field.
+    rt = adm("POST","/suite/api/studio/objects",dict(kind="recordType",name="Step item",app=app,
+        table="step_items",fields=[dict(name="id",type="Integer",key=True),dict(name="label",type="Text")]))[1]["uuid"]
+    assert sql("insert into appdata.step_items(id,label) values(1,'Box')")
+    extra = {"item":{"$type":rt,"$v":{"id":1,"pin":{"$encryptedText":"fake-seal"}}}}
+    assert sql(f"update pp_process set pvs=pvs || '{json.dumps(extra)}'::jsonb where id={pid}")
+    shown = adm("GET",f"/suite/api/studio/process/{pid}")[1]
+    eq("title from the readable record",next(v["value"]["$title"] for v in shown["variableRows"] if v["name"]=="item"),"Box")
+    check("neither view exposes nested ciphertext","fake-seal" not in json.dumps(shown))
 
     section("Quick tasks")
     form = dict(expression='a!formLayout(buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',inputs=[])
@@ -749,6 +796,39 @@ def exercise_insights(adm, viewer, user, ai, sql, sql_one):
     eq("a big report counts every run and says its details are limited",(big_["startedCount"],len(big_["runs"]),big_["detailsLimited"]),(5001,5000,True))
     assert sql("delete from pp_process where id between -45001 and -40001")
     eq("empty range",report()[1]["runs"],[])
+
+
+def exercise_windows_csv(adm, plugin_step, sql, sql_one):
+    section("Windows CSV files")
+    assert sql("create table appdata.csv_costs(id integer primary key, label text, cost numeric)")
+    def load(doc, **extra):
+        return plugin_step("ImportCSVToDatabase",dict(Document=f'todocument("{doc}")',TableName='"csv_costs"',**extra))
+    def view(doc):
+        return adm("GET",f"/suite/api/documents/{doc}?preview=sheet")[1]
+    def read(expr):
+        return adm("POST","/suite/api/studio/test",dict(expression=expr))
+    def costs():
+        return sql_one("select id,label,cost::float8 from appdata.csv_costs order by id")
+    ambiguous = adm.upload("grouping.csv",b"id;label;cost\n1;First;5\n2;Second;1,234\n")
+    bad = load(ambiguous)
+    check("ambiguous amount stops the batch at the right cell",bad["status"]=="paused" and "Row 3, column 3" in str(bad) and "decimal" in str(bad),bad["status"])
+    eq("no partial rows",costs(),"")
+    legacy = adm.upload("old.csv","id;label;cost\r\n3;Café €;12,50\r\n".encode("cp1252"))
+    eq("raw preview never declares legacy bytes to be UTF-8",adm.raw("GET",f"/suite/api/documents/{legacy}?preview=1")[0],400)
+    eq("CSV downloads preserve bytes",adm.raw("GET",f"/suite/api/documents/{legacy}")[1],"id;label;cost\r\n3;Café €;12,50\r\n".encode("cp1252"))
+    check("legacy preview gives save instructions","CSV UTF-8" in view(legacy).get("note",""))
+    for call in ["readtextfromfile","readexcelsheet"]:
+        c,r = read(f'{call}(todocument("{legacy}"))')
+        check(call+" explains how to save",c==400 and "CSV UTF-8" in str(r),r)
+    check("no guessed encoding on import","CSV UTF-8" in str(load(legacy)))
+    eq("explicit Windows code page",load(legacy,Encoding='"Windows-1252"')["status"],"completed")
+    doc = adm.upload("costs.csv",'sep=;\r\nid;label;cost\r\n4;"Café; ""A, B""";-1.234,50\r\n'.encode("utf-8-sig"))
+    row = ["4",'Café; "A, B"',"-1.234,50"]
+    eq("preview preserves the quoted text and the comma",view(doc).get("rows"),[["id","label","cost"],row])
+    eq("sheet reads text",read(f'readexcelsheet(todocument("{doc}"),0,1).result[1].values')[1].get("value"),row)
+    eq("paged sheet reads text",read(f'readexcelsheetpaging(todocument("{doc}"),0,a!pagingInfo(2,1)).data[1].values')[1].get("value"),row)
+    eq("decimal commas on import",load(doc)["status"],"completed")
+    eq("stored values",costs(),'3|Café €|12.5\n4|Café; "A, B"|-1234.5')
 
 
 def exercise_excel_formats(client):
@@ -4201,6 +4281,7 @@ def main():
         eq("another user cannot refresh an open task",dee("POST","/suite/api/event",dict(screen=task.r["screen"],refresh=True))[0]>=400,True)
         eq("assigned user edits the task",task.send("Edit",replacement,node=b)[0],200)
         eq("edited value differs",find(task.ui,labelled("Original"))["value"],"changed")
+        eq("variable table masks encrypted values",next(v["value"] for v in adm("GET",S+f"process/{pid}")[1]["variableRows"] if v["name"]=="pin"),mask)
         eq("monitor masks encrypted values",adm("GET",S+f"process/{pid}")[1]["variables"]["pin"],mask)
         check("process and task hold ciphertext",sql_one(f"select p.pvs->'pin' ? '$encryptedText' and t.inputs->'entry' ? '$encryptedText' from pp_task t join pp_process p on p.id=t.process where t.id={tid}")=="t")
         no_clear("with a waiting task and an unsent edit")
@@ -5260,7 +5341,7 @@ def main():
     eq("and can start it again",adm("POST",f"/suite/api/admin/processes/{parent_id}/retry",{})[0],200)
     check("with a new child",pid18(child18)!=child_id and sql_one(f"select status from pp_process where id={parent_id}")=="active")
     cancel18(parent_id)
-    exercise_activity_options(adm,ben,model,started,step,sql,sql_one)
+    exercise_activity_options(adm,ben,model,started,step,sql,sql_one,app)
     exercise_form_changes(adm,ben,app,model,started,step,sql,sql_one)
     exercise_process_races(adm,ben,b,model,started,step,P_)
     exercise_record_races(adm,b,model,step,P_)
@@ -5901,6 +5982,7 @@ def main():
     assert dee("PUT", actor_path, {"version":obj["version"], "model":graph})[0] == 200
     check("run as survives publication", adm("GET", actor_path)[1]["model"]["nodes"][1]["runAsDesigner"])
     actor_pid = adm("POST", actor_path+"/start", {"inputs":{}})[1]["id"]
+    eq("step history shows who ran each script", [e["actor"] for e in adm("GET",S+"process/"+str(actor_pid))[1]["steps"] if e["node"] in (1,2)], ["dee","admin"])
     eq("designer affects one step and leaves the initiator alone", adm("GET", S+"process/"+str(actor_pid))[1]["variables"]["actors"], "dee/admin/admin")
     c, r = dee("POST", S+"objects", {"kind":"processModel", "name":"SBX Heard", "app":sand["uuid"]}); assert c == 200, r
     heard_id = r["uuid"]; o = adm("GET", S+"objects/"+heard_id)[1]
@@ -6231,6 +6313,7 @@ def main():
     for what, row in [("a word in a number column",b"2,N/A,yes,2026-01-31\n"),("an unknown word in a yes/no column",b"2,1,perhaps,2026-01-31\n"),("a date that doesn't exist",b"2,1,no,2026-02-31\n")]:
         eq(what+" stops the import",strict(row),"paused")
     eq("and nothing was imported from those files",sql_one("select count(*) from appdata.strict_rows"),"1")
+    exercise_windows_csv(adm, plugin_step, sql, sql_one)
     exercise_mapped_excel(adm, plugin_step, sql, sql_one)
     exercise_excel_styles(adm, plugin_step, sql, sql_one)
     section("Group steps")

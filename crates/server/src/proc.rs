@@ -11,6 +11,8 @@ use papillon_process::{Engine, Flow, RecordUpdate, Started, State};
 use serde_json::Value as J;
 
 mod alerts;
+mod details;
+pub use details::details;
 pub(crate) mod pause;
 mod repair;
 mod schedule;
@@ -108,6 +110,9 @@ fn persist(h: &PHost, e: &Engine, s: &mut State, pvs: &Fields, f: Flow) -> Resul
     }
     if f == Flow::Failed { for t in s.tokens.iter().filter(|t| t.state == "error") { h.app.log.error(&format!("process {id} paused at step {}: {}", t.node, t.message)) } }
     let mut c = h.c.borrow_mut();
+    if !s.events.is_empty() {
+        c.execute("insert into pp_process_steps(process,events) values($1,$2)", &[&id, &serde_json::to_value(&s.events)?])?;
+    }
     // A finished process no longer needs its data types pinned, so their history can be cleaned up
     c.execute("update pp_process set state=$2, pvs=$3, status=$4, ended_at=case when $4='completed' then now() end, type_versions=case when $4='completed' then null else type_versions end where id=$1", &[&id, &serde_json::to_value(&*s)?, &Value::map(pvs.clone()).to_storage(), &word(f)])?;
     // Tasks whose step is gone (terminated or timed out) close with it
@@ -484,7 +489,11 @@ pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
         c.execute("insert into pp_task_assignee values ($1,'user',$2)", &[&id, &owner])?;
     }
     drop(c);
-    if action != "accept" { h.assignment_mail(id, &t.name)?; }
+    if action != "accept" {
+        h.assignment_mail(id, &t.name)?;
+        crate::store::audit(&mut **h.c.borrow_mut(), &h.user.username, &format!("task-{action}"), &id.to_string(),
+            if action == "reassign" { username.trim() } else { "" })?;
+    }
     Ok(())
 }
 pub fn complete(h: &PHost, t: &Task, ac: Fields) -> Result<()> {

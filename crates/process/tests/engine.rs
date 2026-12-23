@@ -169,10 +169,15 @@ fn at_step_limit(last: Node) -> Flow {
     assert_eq!(flow, Flow::Failed);
     assert_eq!(s.visits.len(),500);
     assert_eq!(s.done[&1],9999);
+    assert_eq!(s.events[9999].round,9999);
+    assert_eq!(s.events[10000].result,"error");
+    assert_eq!(s.log.len(),500);
+    assert!(serde_json::to_vec(&s).unwrap().len() < 50000);
 }
 #[test] fn terminate_ends_other_branches() {
     let mut e = n(2, "core.1", &[]); e.terminate = true; let mut t = n(1, "internal.17", &[2]); t.assignees = vec![Assignee { kind: "user".into(), value: "b".into() }];
     let m = Model { nodes: vec![n(0, "core.0", &[1, 2]), t, e], ..Default::default() }; let (s, _, f) = go(&m, &H::default(), &[]); assert_eq!(f, Flow::Completed); assert!(s.tokens.is_empty());
+    assert!(s.events.iter().any(|x| x.node == 1 && x.result == "cancelled"));
 }
 
 /// Everything the modeler can set must survive being written and read again.
@@ -1114,4 +1119,37 @@ fn inherited_priority_survives_edits_without_changing_legacy_tasks() {
     assert_eq!(parse(&write(&edited, &m).unwrap()).unwrap().nodes[2].priority, None);
     m.priority = Some(3);
     assert!(write(&edited, &m).is_err());
+}
+
+#[test]
+fn history_records_every_copy_without_changing_routing_or_saved_log() {
+    let mut x = n(1, "service", &[2]);
+    x.multi = Some(Multi { kind: 4, expr: "3".into(), ..Default::default() });
+    let m = Model { nodes:vec![n(0,"core.0",&[1]),x,n(2,"core.1",&[])], ..Default::default() };
+    let (s,_,flow) = go(&m,&H::default(),&[]);
+    assert_eq!(flow, Flow::Completed);
+    let copies: Vec<_> = s.events.iter().filter(|e| e.node == 1).collect();
+    assert_eq!(copies.iter().map(|e| e.instance.unwrap()).collect::<Vec<_>>(), [(1,3),(2,3),(3,3)]);
+    assert!(copies.iter().all(|e| e.actor == "system" && e.finished >= e.started.unwrap()));
+    assert_eq!(s.done[&1], 1);
+    let old = serde_json::to_value(&s).unwrap();
+    assert!(old.get("events").is_none());
+    assert_eq!(old["log"][1], serde_json::json!([1,"completed","n1"]));
+    assert!(serde_json::from_value::<State>(old).unwrap().events.is_empty());
+}
+
+#[test]
+fn history_preserves_failure_and_retry_of_the_same_round() {
+    let m = Model { nodes:vec![n(0,"core.0",&[1]),n(1,"service",&[])], ..Default::default() };
+    let h = H::default();
+    h.fail.replace(true);
+    let (mut s,mut p,flow) = go(&m,&h,&[]);
+    assert_eq!(flow, Flow::Failed);
+    h.fail.replace(false);
+    let e = eng(&m,&h);
+    e.retry(&mut s);
+    assert_eq!(e.run(&mut s,&mut p), Flow::Completed);
+    assert_eq!(s.events[1].detail, "offline");
+    assert_eq!(s.events[2].result, "completed");
+    assert_eq!((s.events[1].round,s.events[2].round), (1,1));
 }

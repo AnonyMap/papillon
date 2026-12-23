@@ -727,3 +727,28 @@ export function repairButton(p, reload) {
     }, 'primary']]);
   }, 'small');
 }
+
+// A snapshot, like the surrounding process page. Older servers send only the three-column log.
+export function processSteps(x) {
+  const format = new Intl.DateTimeFormat(undefined, { timeZone: timeZone(), dateStyle: 'short', timeStyle: 'medium' });
+  const when = t => t != null && Number.isFinite(+new Date(t)) ? format.format(new Date(t)) : '–';
+  const now = Date.now();
+  const rows = (x.steps || []).map(s => {
+    const ms = s.started == null || (s.finished == null && s.result === 'error') ? null : Math.max(0, (s.finished ?? now) - s.started);
+    const elapsed = ms == null ? '–' : ms < 1000 ? ms + ' ms' : ms < 60000 ? (ms / 1000).toFixed(2) + ' s' :
+      Math.floor(ms / 3600000) + ' h ' + Math.floor(ms / 60000) % 60 + ' min ' + Math.floor(ms / 1000) % 60 + ' s';
+    const run = s.instance ? 'Copy ' + s.instance.join(' of ') + (s.batch ? ' · batch ' + s.batch : '') : s.round ? 'Round ' + s.round : '';
+    const handoffs = (s.handoffs || []).map(a => h('div', { class: 'muted' }, when(a.at), ' · ', a.by,
+      a.action === 'task-return' ? ' returned it' : a.action === 'task-accept' ? ' accepted it' : ' passed it to ' + a.to));
+    return [[s.name || 'Step ' + s.node, run && h('div', { class: 'muted' }, run)],
+      [s.detail ? problemDetails(s.detail, s.result === 'error' ? 'Step failed' : s.result) : s.result,
+        s.due && h('div', { class: 'muted' }, 'Due ' + when(s.due))],
+      when(s.started), when(s.finished), elapsed, [s.actor || '–', ...handoffs]];
+  });
+  const log = x.state.log || [];
+  const old = () => listTable(['Step', 'Result'], log.map(([node, result, text]) => [
+    result === 'error' ? 'Step ' + node : text, result === 'error' ? problemDetails(text, 'Step failed') : result]));
+  if (!rows.length) return old();
+  return h('div', {}, listTable(['Step', 'Result', 'Started', 'Finished', 'Duration', 'Who'], rows),
+    log.length > 0 && h('details', {}, h('summary', {}, 'Recent log (includes steps from older servers)'), old()));
+}
