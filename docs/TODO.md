@@ -17,7 +17,7 @@ Order within a section is roughly by value.
 - [ ] Extend import checks to custom type namespaces beyond the standard Appian prefix and fixed links in email templates. Review shared-table candidates against keys, column types and security before offering a mapping. See [imported forms and processes](COMPATIBILITY.md#imported-forms-and-processes).
 - [ ] Compare single-output decisions, removed interface inputs and user picker visibility with a live environment. Measure dynamic action label costs on large grids. Robot execution still requires a substitute.
 - [ ] Check that structural edits of imported decisions, gateways, data types, data stores and portals still import into Appian. Papillon keeps the original parts on reimport into itself.
-- [ ] Check chart colors (RAINFOREST), ring width and percentage rounding against a live environment. Event history lists the latest 5,000 events from up to 20 sources and has no subscriptions. Replies outlive a comment that is changed, or a record deleted outside Papillon.
+- [ ] Check chart colors (RAINFOREST), ring width and percentage rounding against a live environment. Event history lists the latest 5,000 events from up to 20 sources and has no subscriptions. Replies outlive a record deleted outside Papillon.
 - [ ] Entity queries stop at `query.max-kb` (1 MiB by default, as in Appian). Measure imported applications with many users at once, and how close their largest reports come to the limit.
 
 
@@ -49,7 +49,7 @@ Order within a section is roughly by value.
 - [ ] Field-level security for record types backed by an expression rule, and in packages exported to Appian
 - [ ] SAML single logout and IdP-started sign-in
 - [ ] Signed release artifacts (cosign or Sigstore) and SLSA provenance
-- [ ] Marking on portals, per-record markings in exports, and the system marking in CSV exports and generated Word files (Excel downloads, merged workbooks and generated PDF files print it)
+- [ ] Marking on portals, per-record markings in exports, and the system marking in CSV exports (Excel downloads, merged workbooks and generated Word and PDF files print it)
 - [ ] SBOM scopes (runtime, build, dev) and the full dependency graph; licences for every crate in an offline build
 
 ## Data
@@ -60,11 +60,11 @@ Order within a section is roughly by value.
 - [ ] Compare built-in Active Tasks visibility and columns with a live installation. Extend runtime type IDs to lists and complex values.
 - [ ] Map remote AI skills and plug-in connectors to local implementations.
 
-- [ ] Excel imports with custom formats, plus merges preserving styles and formulas
-- [ ] Current values of custom fields calculated at read time for more than 10,000 records of a type. Row rules on such a field refuse larger lists
+- [ ] Merged workbooks with charts, conditional formatting, themes and named ranges. Cell styles, widths and ordinary formulas are kept
+- [ ] Current values of custom fields calculated at read time for more than 100,000 records of a type. Row rules on such a field refuse larger lists
 - [ ] Record sources using a service, batch synchronization or another system. Live expression rules can supply read-only pages
 - [ ] Other databases as data sources (MySQL, Oracle, SQL Server)
-- [ ] Stored procedures with multidimensional arrays, composite types, or functions that return cursors beside ordinary columns. See the [PostgreSQL subset](COMPATIBILITY.md#stored-procedures)
+- [ ] Compare stored procedure overloads and types with real packages. See the [PostgreSQL subset](COMPATIBILITY.md#stored-procedures)
 
 ## Expressions
 
@@ -90,7 +90,7 @@ Order within a section is roughly by value.
 
 - [ ] Verify the native record header color setting against an Appian export.
 
-- [ ] The last documented icon names, full Office layout and spreadsheet previews, and video providers beyond direct HTTPS files, YouTube and Vimeo
+- [ ] The last documented icon names, page layout in Office previews (Word, PowerPoint and spreadsheets show their text and tables), and video providers beyond direct HTTPS files, YouTube and Vimeo
 
 - [ ] Verify translation set XML and stored references against a populated Appian export
 - [ ] Offline use and native mobile apps
