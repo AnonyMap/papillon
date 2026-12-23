@@ -9367,6 +9367,8 @@ def exercise_palette(adm, designer, sql, sql_one):
     def read_cell(cell):
         return adm("POST","/suite/api/studio/test",dict(expression=f'readexcelcellbyname(todocument("{filled}"),"{cell}")'))[1].get("value")
     eq("entity fills template cells with original styles", [read_cell("A2"),read_cell("B2")], ["00001","lamp"])
+    with zipfile.ZipFile(io.BytesIO(adm.raw("GET","/suite/api/documents/"+filled)[1])) as archive:
+        check("entity export keeps template theme", b'typeface="First"' in archive.read("xl/theme/theme1.xml"))
     count = create("constant", "PAL_COUNT", type="Integer", value=["41"])
     step = model("count up", "a!incrementConstant", Constant=json.dumps(count))
     start(step, "paused")
@@ -9961,13 +9963,18 @@ def exercise_live_fields(adm, dee, made, sql, sql_one):
     eq("a count of the same record type doesn't depend on the filter", (reports("pagingInfo:a!pagingInfo(1,1)"),reports(one+")")), ([2],[2]))
     eq("nor when sorted by it", reports(one+f",a!sortInfo('{S}fields.reports',false))"), [2])
 
-def styled_book(adm, fmt="00000", formula="Sales!A2+1", validation="Prices"):
+def styled_book(adm, fmt="00000", formula="Sales!A2+1", validation="Prices", accent="123456", face="First"):
     book = io.BytesIO()
     with zipfile.ZipFile(book,"w",zipfile.ZIP_DEFLATED) as z:
         z.writestr("xl/workbook.xml", '<workbook xmlns:r="urn:r"><sheets><sheet name="Sales" r:id="a"/></sheets><definedNames><definedName name="Prices">Sales!$A$2</definedName><definedName name="Lost">Absent!A1</definedName></definedNames></workbook>')
-        z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="a" Target="worksheets/sheet1.xml"/></Relationships>')
+        z.writestr("xl/_rels/workbook.xml.rels", '<Relationships><Relationship Id="a" Target="worksheets/sheet1.xml"/><Relationship Id="t" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>')
+        colors = "".join(f'<a:{slot}><a:srgbClr val="{accent if slot == "accent1" else "777777"}"/></a:{slot}>' for slot in
+            "dk1 lt1 dk2 lt2 accent1 accent2 accent3 accent4 accent5 accent6 hlink folHlink".split())
+        z.writestr("xl/theme/theme1.xml", f"""<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements>
+            <a:clrScheme name="Colors">{colors}</a:clrScheme><a:fontScheme name="Faces"><a:majorFont><a:latin typeface="Heading"/></a:majorFont>
+            <a:minorFont><a:latin typeface="{face}"/></a:minorFont></a:fontScheme><a:fmtScheme name="Test"/></a:themeElements></a:theme>""")
         z.writestr("xl/styles.xml", f"""<styleSheet><numFmts><numFmt numFmtId="164" formatCode="{fmt}"/>
-            <numFmt numFmtId="165" formatCode="dd-mmm-yyyy"/></numFmts><fonts><font><b/></font></fonts>
+            <numFmt numFmtId="165" formatCode="dd-mmm-yyyy"/></numFmts><fonts><font><b/><color theme="4" tint="-0.5"/><scheme val="minor"/></font></fonts>
             <cellXfs><xf/><xf fontId="0" numFmtId="164"><alignment horizontal="right"/></xf><xf numFmtId="165"/></cellXfs><dxfs count="1"><dxf><font><b/></font></dxf></dxfs></styleSheet>""")
         z.writestr("xl/worksheets/sheet1.xml", """<worksheet><cols><col min="1" max="2" width="23" customWidth="1"/></cols>
             <sheetData><row><c t="inlineStr"><is><t>{{title}}</t></is></c></row>
@@ -9981,7 +9988,7 @@ def exercise_excel_styles(adm, plugin_step, sql, sql_one):
     import xml.etree.ElementTree as ET
     section("Style indices, formulas and Excel templates")
     template = styled_book(adm)
-    params = dict(Template=template,Data='a!map(title:"=5+2")',Documents="{"+styled_book(adm,"0.00")+"}",Name='"Styled"')
+    params = dict(Template=template,Data='a!map(title:"=5+2")',Documents="{"+styled_book(adm,"0.00",accent="0080FF",face="Second")+"}",Name='"Styled"')
     run = plugin_step("MergeExcelDocuments",params)
     assert run["status"]=="completed",run
     doc = sql_one("select id from pp_document where name='Styled'")
@@ -9991,6 +9998,7 @@ def exercise_excel_styles(adm, plugin_step, sql, sql_one):
         names = [(n.get("name"),n.text) for n in parse("workbook").findall(".//{*}definedName")]
         eq("only local ranges survive and follow the sheets",names,[("Prices","Sales!$A$2"),("Prices_2","'Sales (2)'!$A$2")])
         styles = parse("styles")
+        eq("template theme travels with workbook",parse("theme/theme1").find(".//{*}minorFont/{*}latin").get("typeface"),"First")
         eq("differential formats",len(styles.find("{*}dxfs")),2)
         for i,fmt,formula in [(1,"00000","Sales!A2+1"),(2,"0.00","'Sales (2)'!A2+1")]:
             sheet = parse(f"worksheets/sheet{i}")
@@ -10006,10 +10014,23 @@ def exercise_excel_styles(adm, plugin_step, sql, sql_one):
             eq("local formula follows renamed sheet",sheet.findtext(".//{*}f"),formula)
             cell = sheet.find(".//{*}c[@r='A2']")
             xf = styles.find("{*}cellXfs")[int(cell.get("s"))]
-            check("bold cell",styles.find("{*}fonts")[int(xf.get("fontId"))].find("{*}b") is not None)
+            font = styles.find("{*}fonts")[int(xf.get("fontId"))]
+            check("bold cell",font.find("{*}b") is not None)
+            if i == 1:
+                eq("template font keeps its scheme",font.find("{*}scheme").get("val"),"minor")
+                eq("template color stays live",font.find("{*}color").attrib,dict(theme="4",tint="-0.5"))
+            else:
+                eq("later theme tint becomes RGB",font.find("{*}color").attrib,dict(rgb="FF004080"))
+                eq("later font uses its own face",font.find("{*}name").get("val"),"Second")
+                check("first scheme cannot override later face",font.find("{*}scheme") is None)
             eq("alignment",xf.find("{*}alignment").get("horizontal"),"right")
             eq("style resolves to its own code",styles.find(".//{*}numFmt[@numFmtId='"+xf.get("numFmtId")+"']").get("formatCode"),fmt)
         eq("template inputs stay text",parse("worksheets/sheet1").findtext(".//{*}t"),"=5+2")
+    fallback = plugin_step("MergeExcelDocuments",dict(Template=styled_book(adm,accent="broken"),Name='"Fallback"'))
+    eq("bad theme still merges",fallback["status"],"completed")
+    doc = sql_one("select id from pp_document where name='Fallback'")
+    warning = adm("GET",f"/suite/api/documents/{doc}?preview=sheet")[1]["warning"]
+    check("theme and omission notices both survive","default Office theme" in warning and "omitted" in warning)
     bad = plugin_step("MergeExcelDocuments",dict(Template=styled_book(adm,formula="[Other.xlsx]Sales!A2"),Name='"Rejected"'))
     eq("external reference refused",bad["status"],"paused")
     bad = plugin_step("MergeExcelDocuments",dict(Template=styled_book(adm,validation="Absent!A1+_xlfn.IMAGE(A1)"),Name='"Rejected validation"'))

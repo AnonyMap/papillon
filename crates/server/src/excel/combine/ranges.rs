@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 #[derive(Default)]
 pub(super) struct Ranges {
+    pub theme: Option<Theme>,
     pub sheet: Option<usize>,
     pub dxfs: std::ops::Range<usize>,
     pub omitted: Cell<bool>,
@@ -167,7 +168,9 @@ impl Source<'_> {
         let name = node.tag_name().name();
         if name == "extLst" { return Ok(()) }
         write!(out,"<{name}")?;
-        for a in node.attributes().filter(|a| a.namespace().is_none()) {
+        let rgb = self.ranges.theme.as_ref().and_then(|t| t.rgb(node));
+        if let Some(rgb) = rgb { write!(out,r#" rgb="FF{rgb:06X}""#)?; }
+        for a in node.attributes().filter(|a| a.namespace().is_none() && rgb.is_none()) {
             let value = match a.name() {
                 "dxfId" => {
                     let id = a.value().parse::<usize>()?;
