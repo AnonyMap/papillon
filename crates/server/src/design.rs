@@ -80,6 +80,22 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             js(members(h, a)?.iter().filter_map(|i| h.reg.get(i)).filter(|o| level_of(h, o) >= Level::Viewer && o.data["roles"].as_object().is_some_and(|r| !r.is_empty())).map(|o| { let mut j = card(&o); j["roles"] = o.data["roles"].clone(); if let Some(r) = j["roles"].as_object_mut() { r.remove("public"); } j }).collect())
         }),
         ("POST", ["insights"]) => insights::route(app, u, r.json()?),
+        ("GET", ["monitor", "processes"]) => {
+            let a = r.q("app");
+            let term = r.q("q").unwrap_or_default();
+            let status = r.q("status").unwrap_or_default();
+            if term.len() > 400 || !matches!(status.as_str(), "" | "active" | "held" | "paused" | "completed" | "cancelled") {
+                return deny(400, "Invalid process filter");
+            }
+            tx(app, u, |h| {
+                if let Some(a) = &a { need(h, a, Level::Viewer)?; }
+                let objs = scope(h, a.as_deref())?;
+                let models: Vec<_> = objs.iter().filter(|o| o.kind == "processModel").collect();
+                let (rows, more) = activity(h, &models, term.trim(), &status, 1000)?;
+                js(json!({"processes":rows, "more":more}))
+            })
+        }
+        ("POST", ["monitor", "processes"]) => js(bulk(app, u, r.q("app").as_deref(), r.json()?)?),
         ("GET", ["monitor"]) => {
             let a = r.q("app");
             let Ok(page) = r.q("archivePage").unwrap_or_else(|| "0".into()).parse::<u32>() else { return deny(400, "Invalid archive page") };
@@ -340,9 +356,100 @@ fn scope(h: &PHost, app: Option<&str>) -> Result<Vec<Obj>> {
 /// How often each process model ran, and how it went.
 fn metrics(h: &PHost, objs: &[Obj]) -> Result<HashMap<String, J>> {
     let ids: Vec<&str> = objs.iter().filter(|o| o.kind == "processModel").map(|o| o.uuid.as_str()).collect();
-    Ok(h.c.borrow_mut().query("select model, count(*) filter (where status='active'), count(*) filter (where status='paused'), count(*) filter (where status='completed'), count(*) filter (where status='cancelled'), max(started_at), avg(extract(epoch from ended_at-started_at)) filter (where status='completed')::float8 from pp_process where model=any($1) group by 1", &[&ids])?.iter()
-        .map(|r| (r.get(0), json!({ "active": r.get::<_, i64>(1), "paused": r.get::<_, i64>(2), "completed": r.get::<_, i64>(3), "cancelled": r.get::<_, i64>(4), "last": r.get::<_, Time>(5), "seconds": r.get::<_, Option<f64>>(6) }))).collect())
+    Ok(h.c.borrow_mut().query("select model, count(*) filter (where status='active' and held_by='{}'), count(*) filter (where status='paused'), count(*) filter (where status='completed'), count(*) filter (where status='cancelled'), max(started_at), avg(extract(epoch from ended_at-started_at)) filter (where status='completed')::float8, count(*) filter (where held_by<>'{}') from pp_process where model=any($1) group by 1", &[&ids])?.iter()
+        .map(|r| (r.get(0), json!({ "active": r.get::<_, i64>(1), "paused": r.get::<_, i64>(2), "completed": r.get::<_, i64>(3), "cancelled": r.get::<_, i64>(4), "last": r.get::<_, Time>(5), "seconds": r.get::<_, Option<f64>>(6), "held": r.get::<_,i64>(7) }))).collect())
 }
+fn activity(h: &PHost, pms: &[&Obj], term: &str, status: &str, limit: i64) -> Result<(Vec<J>, bool)> {
+    let ids: Vec<&str> = pms.iter().map(|o| o.uuid.as_str()).collect();
+    let name: HashMap<&str, &str> = pms.iter().map(|o| (o.uuid.as_str(), o.name.as_str())).collect();
+    let managed: Vec<_> = ids.iter().copied().filter(|id| crate::proc::can_repair(h,id)).collect();
+    let lower = term.to_lowercase();
+    let matching: Vec<_> = pms.iter().filter(|o| !term.is_empty() && o.name.to_lowercase().contains(&lower)).map(|o| o.uuid.as_str()).collect();
+    let mut rows = h.c.borrow_mut().query("select id,model,name,status,initiator,started_at,ended_at,
+        (select count(*) from pp_task t where t.process=p.id and t.status in ('assigned','accepted')),model_version,
+        case when status='active' and state->'arrived' <> '{}'::jsonb then
+            jsonb_build_array(state->'arrived',jsonb_path_query_array(state,'$.tokens[*].node')) end,held_by<>'{}',held_by<>array[id] and held_by<>'{}'
+        from pp_process p where model=any($1)
+        and ($2='' or $2='held' and held_by<>'{}' or status=$2 and ($2<>'active' or held_by='{}'))
+        and ($3='' or id::text=$3 or model=any($4) or strpos(lower(initiator),lower($3))>0
+            or (model=any($5) or lower(initiator)=lower($6)) and strpos(lower(name),lower($3))>0)
+        order by (status='paused') desc, started_at desc,id desc limit $7",
+        &[&ids,&status,&term,&matching,&managed,&h.user.username,&(limit+1)])?;
+    let more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let mut versions = HashMap::new();
+    let runs: Vec<J> = rows.iter().map(|r| {
+        let by: String = r.get(4);
+        // Names can hold process data, so they follow the same rule as the process itself
+        let model: String = r.get(1);
+        let repair = crate::proc::can_repair(h,&model);
+        let mine = repair || by.eq_ignore_ascii_case(&h.user.username);
+        let stuck = if mine { r.get::<_,Option<J>>(9).and_then(|state| {
+            let (arrived,live): (BTreeMap<i64,Vec<i64>>,Vec<i64>) = serde_json::from_value(state).ok()?;
+            let version = r.get::<_,i32>(8);
+            let graph = versions.entry((model.clone(),version)).or_insert_with(|| crate::proc::model(h,&model,version).ok());
+            graph.as_ref()?.stuck_join(&arrived,&live)
+        }) } else { None };
+        json!({ "held":r.get::<_,bool>(10), "parentPaused":r.get::<_,bool>(11), "stuck":stuck, "id": r.get::<_, i64>(0), "model": model, "modelName": name.get(model.as_str()), "name": if mine { json!(r.get::<_, String>(2)) } else { J::Null }, "status": r.get::<_, String>(3), "by": by, "startedAt": r.get::<_, Time>(5), "endedAt": r.get::<_, Option<Time>>(6), "tasks": r.get::<_, i64>(7), "open": mine, "repair": repair, "version": r.get::<_, i32>(8), "latest": h.reg.get(&model).map(|o| o.version) })
+    }).collect();
+    Ok((runs, more))
+}
+
+// The selection is a snapshot. Never include a new match after confirmation.
+// Each operation rereads permissions and state in its own transaction.
+fn bulk(app: &App, u: &User, application: Option<&str>, body: J) -> Result<J> {
+    let action = body["action"].as_str().unwrap_or("");
+    if !matches!(action, "pause" | "resume" | "retry" | "cancel") {
+        return deny(400, "Choose a process action");
+    }
+    let ids: Vec<i64> = serde_json::from_value(body["ids"].clone()).map_err(|_| anyhow!(Http(400,"Choose processes by ID".into())))?;
+    let mut seen = HashSet::new();
+    if ids.is_empty() || ids.len() > 1000 || ids.iter().any(|&id| id <= 0 || !seen.insert(id)) {
+        return deny(400, "Choose 1 to 1,000 different processes");
+    }
+    // A process gets its ID before it starts its children. Resume or cancel
+    // parents first, even when the newest child was selected first.
+    let mut order: Vec<_> = ids.iter().copied().enumerate().collect();
+    if matches!(action, "resume" | "cancel") { order.sort_by_key(|&(_, id)| id); }
+    let mut results = vec![J::Null; ids.len()];
+    let mut done = 0;
+    for (index, id) in order {
+        let result = tx(app, u, |h| {
+            // A retry can itself change group membership before the next item.
+            let Some(user) = crate::auth::load(&mut h.c.borrow_mut(), &u.username)?.filter(User::designer) else {
+                return deny(403, "This account no longer has access to Monitor");
+            };
+            let current = h.scoped(h.reg.clone(), user);
+            let h = &current;
+            if let Some(a) = application {
+                need(h, a, Level::Viewer)?;
+                if !h.c.borrow_mut().query_opt("select p.model from pp_process p join pp_member m on m.uuid=p.model
+                    where p.id=$1 and m.app=$2", &[&id,&a])?.is_some_and(|r| crate::proc::can_repair(h,r.get(0))) {
+                    return deny(403, "Process unavailable in this application");
+                }
+            }
+            crate::proc::control(h, id, action)?;
+            if action == "retry" && h.c.borrow_mut().query_one("select status='paused' from pp_process where id=$1", &[&id])?.get::<_,bool>(0) {
+                return Ok("Retried, still stopped on an error")
+            }
+            Ok(match action { "pause" => "Paused", "resume" => "Resumed", "cancel" => "Cancelled", _ => "Retried" })
+        });
+        match result {
+            Ok(message) => {
+                done += 1;
+                results[index] = json!({"id":id,"ok":true,"message":message});
+            }
+            Err(e) => {
+                store::note_failure(&e);
+                let message = if let Some(Http(_,reason)) = e.downcast_ref::<Http>() { reason.as_str() }
+                    else { app.log.error(&format!("Process {id} {action}: {e:#}")); "Operation failed. Check the server log" };
+                results[index] = json!({"id":id,"ok":false,"message":message});
+            }
+        }
+    }
+    Ok(json!({"done":done,"refused":results.len()-done,"results":results}))
+}
+
 fn monitor(h: &PHost, app: Option<&str>, page: u32, search: &str, archive_only: bool) -> Result<J> {
     let objs = scope(h, app)?;
     let pms: Vec<&Obj> = objs.iter().filter(|o| o.kind == "processModel").collect();
@@ -363,26 +470,7 @@ fn monitor(h: &PHost, app: Option<&str>, page: u32, search: &str, archive_only: 
     archives.truncate(300);
     if archive_only { return Ok(json!({"archives": archives, "archiveMore": more})) }
     let m = metrics(h, &objs)?;
-    let rows = h.c.borrow_mut().query("select id,model,name,status,initiator,started_at,ended_at,
-        (select count(*) from pp_task t where t.process=p.id and t.status in ('assigned','accepted')),model_version,
-        case when status='active' and state->'arrived' <> '{}'::jsonb then
-            jsonb_build_array(state->'arrived',jsonb_path_query_array(state,'$.tokens[*].node')) end
-        from pp_process p where model=any($1) order by (status='paused') desc, started_at desc limit 300", &[&ids])?;
-    let mut versions = HashMap::new();
-    let runs: Vec<J> = rows.iter().map(|r| {
-        let by: String = r.get(4);
-        // Names can hold process data, so they follow the same rule as the process itself
-        let model: String = r.get(1);
-        let repair = crate::proc::can_repair(h,&model);
-        let mine = repair || by.eq_ignore_ascii_case(&h.user.username);
-        let stuck = if mine { r.get::<_,Option<J>>(9).and_then(|state| {
-            let (arrived,live): (BTreeMap<i64,Vec<i64>>,Vec<i64>) = serde_json::from_value(state).ok()?;
-            let version = r.get::<_,i32>(8);
-            let graph = versions.entry((model.clone(),version)).or_insert_with(|| crate::proc::model(h,&model,version).ok());
-            graph.as_ref()?.stuck_join(&arrived,&live)
-        }) } else { None };
-        json!({ "stuck":stuck, "id": r.get::<_, i64>(0), "model": model, "modelName": name.get(model.as_str()), "name": if mine { json!(r.get::<_, String>(2)) } else { J::Null }, "status": r.get::<_, String>(3), "by": by, "startedAt": r.get::<_, Time>(5), "endedAt": r.get::<_, Option<Time>>(6), "tasks": r.get::<_, i64>(7), "open": mine, "repair": repair, "version": r.get::<_, i32>(8), "latest": h.reg.get(&model).map(|o| o.version) })
-    }).collect();
+    let (runs, process_more) = activity(h, &pms, "", "", 300)?;
     let models: Vec<J> = pms.iter().map(|o| { let mut j = card(o); j["runs"] = m.get(&o.uuid).cloned().unwrap_or(json!({ "active": 0, "paused": 0, "completed": 0, "cancelled": 0 })); j }).collect();
     let mut recs = vec![];
     for o in objs.iter().filter(|o| o.kind == "recordType") {
@@ -391,7 +479,7 @@ fn monitor(h: &PHost, app: Option<&str>, page: u32, search: &str, archive_only: 
         let (n, size) = match &t { Some(t) => h.c.borrow_mut().query_opt("select coalesce(s.n_live_tup,0), pg_total_relation_size(c.oid) from pg_class c join pg_namespace n on n.oid=c.relnamespace and n.nspname='appdata' left join pg_stat_all_tables s on s.relid=c.oid where c.relname=$1", &[t])?.map_or((None, None), |r| (Some(r.get::<_, i64>(0)), Some(r.get::<_, i64>(1)))), None => (None, None) };
         let mut j = card(o); j["table"] = json!(t); j["rows"] = json!(n); j["bytes"] = json!(size); recs.push(j);
     }
-    Ok(json!({ "archives": archives, "archiveMore": more, "processes": runs, "models": models, "records": recs, "timings": crate::timings::report(&objs) }))
+    Ok(json!({ "archives": archives, "archiveMore": more, "processes": runs, "processMore":process_more, "models": models, "records": recs, "timings": crate::timings::report(&objs) }))
 }
 /// Design guidance: what would break, what is risky, and what is untidy.
 pub(crate) fn health(h: &PHost, app: Option<&str>, one: Option<&str>) -> Result<J> {

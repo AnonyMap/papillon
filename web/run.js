@@ -27,7 +27,7 @@ function taskList(tasks) {
   };
   return listTable(['Task', 'From', 'Waiting since', ...(due ? ['Due'] : [])], tasks.map(x => [
     [link('/suite/tasks/' + x.id, x.name), x.priority === 1 ? null : h('span', { class: 'badge' + (x.priority === 0 ? ' warn' : ''), style: { marginLeft: '8px' } }, x.priority === 0 ? 'High priority' : 'Low priority')],
-    x.process, ago(x.at), ...(due ? [deadline(x.deadline)] : [])
+    x.processPaused ? x.process + ' · Process paused' : x.process, ago(x.at), ...(due ? [deadline(x.deadline)] : [])
   ]), 'Nothing is waiting for you.');
 }
 function processAlerts(d) {
@@ -201,9 +201,9 @@ async function lone(src, active, done) {
     dialog('Reassign task', [h('label', {}, 'Username', user), o.task.pool && h('p', { class: 'muted' }, 'Choose someone this task was first given to, also through a group.')], [['Cancel', () => {}], ['Reassign', () => change('reassign', user.value), 'primary']]);
   };
   const actions = src.kind === 'recordList' ? actionBar(o.record?.actions, { recordType: src.type }, () => go(location.pathname, true)) : o.task && h('div', { class: 'head' }, h('h1', {}, o.title),
-    o.task.shared && btn('Accept task', () => change('accept')),
-    o.task.reassign && btn('Reassign', reassign),
-    o.task.return && btn(o.task.returnAll ? 'Return to everyone' : 'Return to group', () => change('return')));
+    !o.task.processPaused && o.task.shared && btn('Accept task', () => change('accept')),
+    !o.task.processPaused && o.task.reassign && btn('Reassign', reassign),
+    !o.task.processPaused && o.task.return && btn(o.task.returnAll ? 'Return to everyone' : 'Return to group', () => change('return')));
   shell(active, [src.kind === 'recordList' ? h('div', { class: 'btn-row' }, actions, listDownloads(o)) : actions, box], o.title);
   live = runScreen(box, o, { go: nav('/suite/records'), done: next => { toast(done); go(next ? '/suite/tasks/' + next : '/suite/'); } });
   guardForm();
@@ -217,7 +217,15 @@ function actionBar(list, src, after) {
 }
 async function record([type, id, view], base) {
   const b = base || '/suite/records', key = type !== 'papillon-user' && /^\d+$/.test(id) ? +id : id, box = h('div', { class: 'screen' });
-  const left = visit(), o = await api('POST', 'screen', { kind: 'record', type, id: key, view });
+  const left = visit();
+  let o;
+  try { o = await api('POST', 'screen', { kind: 'record', type, id: key, view }); }
+  catch (e) {
+    left();
+    if (!base || ![400, 403, 404].includes(e.code)) throw e;
+    const title = 'Record unavailable';
+    return { title, body: [h('h1', {}, title), h('p', {}, 'This record may have been removed or you may not have permission to see it.'), link(base, 'Back to the page')] };
+  }
   left();
   const vs = o.record.views, here = `${base ? base + '/record' : b}/${enc(type)}/${enc(id)}`;
   const history = h('section', {}), update = record => {

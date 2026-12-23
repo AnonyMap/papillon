@@ -187,15 +187,15 @@ fn history(c: &mut crate::db::Conn, r: &Req, list: &str) -> Result<Resp> {
                     "id": x.get::<_, i64>(0), "username": x.get::<_, String>(1), "ip": x.get::<_, String>(2),
                     "ok": x.get::<_, bool>(3), "at": x.get::<_, Time>(4)
                 })).collect(),
-            "processes" => c.query("select p.id,p.name,p.status,p.initiator,p.started_at,p.ended_at,p.state->'tokens',o.name,p.model_version,o.version
+            "processes" => c.query("select p.id,p.name,p.status,p.initiator,p.started_at,p.ended_at,p.state->'tokens',o.name,p.model_version,o.version,p.held_by<>'{}',p.held_by<>array[p.id] and p.held_by<>'{}'
                 from pp_process p left join pp_object o on o.uuid=p.model and not o.deleted
-                where ($1::bigint is null or p.id<$1) and ($2='' or p.status=$2)
+                where ($1::bigint is null or p.id<$1) and ($2='' or p.status=$2 and ($2<>'active' or p.held_by='{}') or $2='held' and p.held_by<>'{}')
                 and ($3='' or strpos(lower(p.name || ' ' || p.initiator || ' ' || p.id),lower($3))>0
                     or p.model in (select uuid from pp_object where not deleted and strpos(lower(name),lower($3))>0))
                 order by p.id desc limit $4", args)?.iter().map(|x| {
                     let mut tokens = papillon_expr::encrypted::masked(x.get::<_, Option<J>>(6).unwrap_or_default());
                     for t in tokens.as_array_mut().into_iter().flatten().filter_map(J::as_object_mut) { t.remove("results"); }
-                    json!({ "id": x.get::<_, i64>(0), "name": x.get::<_, String>(1), "status": x.get::<_, String>(2),
+                    json!({ "id": x.get::<_, i64>(0), "name": x.get::<_, String>(1), "held": x.get::<_,bool>(10), "parentPaused": x.get::<_,bool>(11), "status": x.get::<_, String>(2),
                         "initiator": x.get::<_, String>(3), "startedAt": x.get::<_, Time>(4), "endedAt": x.get::<_, Option<Time>>(5),
                         "model": x.get::<_, Option<String>>(7), "tokens": tokens, "version": x.get::<_, i32>(8), "latest": x.get::<_, Option<i32>>(9) })
                 }).collect(),
@@ -312,7 +312,7 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
             js(json!({
                 "nodes": nodes, "users": n(&mut c, "select count(*) from pp_user where active")?, "objects": n(&mut c, "select count(*) from pp_object where not deleted")?,
                 "active": n(&mut c, "select count(*) from pp_process where status='active'")?, "paused": n(&mut c, "select count(*) from pp_process where status='paused'")?,
-                "late": n(&mut c, "select count(*) from pp_job where run_at < now() - interval '1 minute'")?, "failedJobs": n(&mut c, "select count(*) from pp_job where run_at='infinity'")?,
+                "late": n(&mut c, "select count(*) from pp_job_queue where not held and run_at < now() - interval '1 minute'")?, "failedJobs": n(&mut c, "select count(*) from pp_job where run_at='infinity'")?,
                 "held": n(&mut c, "select count(*) from pp_outbox where status='held'")?, "dbBytes": n(&mut c, "select pg_database_size(current_database())")?,
                 "postgres": c.query_one("show server_version", &[])?.get::<_, String>(0), "version": env!("CARGO_PKG_VERSION"), "smtp": !app.cfg.get("smtp.host").is_empty(),
             }))
@@ -529,8 +529,8 @@ pub fn route(app: &'static App, r: &Req, u: &User, seg: &[&str]) -> Result<Resp>
         ("GET", ["keys"]) => js(json!(c.query("select id,name,username,created_at,last_used,expires from pp_api_key order by created_at desc", &[])?.iter().map(|x| json!({ "id": x.get::<_, String>(0), "name": x.get::<_, String>(1), "username": x.get::<_, String>(2), "createdAt": x.get::<_, Time>(3), "lastUsed": x.get::<_, Option<Time>>(4), "expires": x.get::<_, Option<Time>>(5) })).collect::<Vec<_>>())),
         ("POST", ["keys"]) => { let j = r.json()?; let days = serde_json::from_value(j["days"].clone()).context("Enter a whole number of days")?; let k = add_key(&mut c, j["name"].as_str().unwrap_or(""), j["username"].as_str().unwrap_or(""), days, &u.username)?; note("api-key-create", j["name"].as_str().unwrap_or("")); js(json!({ "key": k })) }
         ("DELETE", ["keys", id]) => { revoke_key(&mut c,id,&u.username)?; note("api-key-delete", id); ok() }
-        ("GET", ["processes", id]) => { let x = c.query_opt("select name,status,state,pvs,model from pp_process where id=$1", &[&id.parse::<i64>()?])?.context("No such process")?; js(json!({ "name": x.get::<_, String>(0), "status": x.get::<_, String>(1), "state": papillon_expr::encrypted::masked(x.get(2)), "variables": papillon_expr::encrypted::masked(x.get(3)), "model": x.get::<_, String>(4) })) }
-        ("POST", ["processes", id, act]) => { drop(c); let id: i64 = id.parse()?; tx(app, u, |h| match *act { "upgrade" => proc::upgrade(h, id, r.q("version").map(|v| v.parse()).transpose()?), "retry" => proc::retry(h, id), "cancel" => proc::cancel(h, id), _ => deny(404, "Not found") })?; note(&format!("process-{act}"), &id.to_string()); ok() }
+        ("GET", ["processes", id]) => { let x = c.query_opt("select name,status,state,pvs,model,held_by<>'{}',held_by<>array[id] and held_by<>'{}' from pp_process where id=$1", &[&id.parse::<i64>()?])?.context("No such process")?; js(json!({ "name": x.get::<_, String>(0), "status": x.get::<_, String>(1), "state": papillon_expr::encrypted::masked(x.get(2)), "variables": papillon_expr::encrypted::masked(x.get(3)), "model": x.get::<_, String>(4), "held": x.get::<_,bool>(5), "parentPaused": x.get::<_,bool>(6) })) }
+        ("POST", ["processes", id, act]) => { drop(c); let id: i64 = id.parse()?; tx(app, u, |h| match *act { "pause" | "resume" => proc::control(h,id,act), "upgrade" => proc::upgrade(h, id, r.q("version").map(|v| v.parse()).transpose()?), "retry" => proc::retry(h, id), "cancel" => proc::cancel(h, id), _ => deny(404, "Not found") })?; note(&format!("process-{act}"), &id.to_string()); ok() }
         ("POST", ["jobs", "retry"]) => {
             let mut t = c.transaction()?;
             // A step takes one message. Of several parked for the same one, the first is enough

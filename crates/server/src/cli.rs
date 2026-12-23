@@ -415,7 +415,7 @@ fn status() -> Result<()> {
     let mut seen = vec![];
     for r in d.query("select name,address,roles,version,extract(epoch from now()-seen_at)::bigint from pp_node order by name", &[])? { let n: String = r.get(0); let s: i64 = r.get(4); println!("{:<24}{:<28}{:<12}{:<10}{}", n, r.get::<_, String>(1), r.get::<_, String>(2), r.get::<_, String>(3), if s <= 30 { "up".into() } else if s > 1_000_000_000 { "stopped".into() } else { format!("DOWN, last seen {s}s ago") }); seen.push(n) }
     for n in c.topology.nodes.iter().filter(|n| !seen.contains(&n.name)) { println!("{:<24}{:<28}{:<12}{:<10}never started", n.name, format!("{}:{}", n.host, n.port), n.roles, "") }
-    let x = d.query_one("select (select count(*) from pp_process where status='active'),(select count(*) from pp_process where status='paused'),(select count(*) from pp_job where run_at<now()-interval '1 minute'),(select count(*) from pp_job where run_at='infinity')", &[])?;
+    let x = d.query_one("select (select count(*) from pp_process where status='active'),(select count(*) from pp_process where status='paused'),(select count(*) from pp_job_queue where not held and run_at<now()-interval '1 minute'),(select count(*) from pp_job where run_at='infinity')", &[])?;
     println!("\nProcesses: {} active, {} paused by errors\nBackground jobs: {} late, {} given up", x.get::<_, i64>(0), x.get::<_, i64>(1), x.get::<_, i64>(2), x.get::<_, i64>(3));
     Ok(())
 }

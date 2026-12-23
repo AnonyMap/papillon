@@ -420,3 +420,28 @@ alter table pp_task add column if not exists previous bigint;
 alter table pp_task add column if not exists restored boolean not null default false;
 -- Whom a task was first given to, kept from its first handoff on: user:name and group:id
 alter table pp_task add column if not exists pool text[];
+
+-- One entry per explicit pause, including inherited pauses. Keep the engine
+-- status and subscriptions intact while work is suspended.
+alter table pp_process add column if not exists held_by bigint[] not null default '{}';
+alter table pp_process add column if not exists pending_children jsonb not null default '[]';
+create index if not exists pp_held on pp_process(id) where held_by <> '{}';
+
+-- Keep the original run time and message uniqueness while waiting. A job
+-- deliberately held back is not evidence that an engine is falling behind.
+create or replace view pp_job_queue as
+select j.*, exists(select from pp_process p where p.held_by<>'{}' and p.id::text=j.payload->>'process'
+    and j.kind in ('timer','delay','message','escalation')) as held from pp_job j;
+
+-- Old binaries also claim jobs. They must finish draining before the first
+-- pause, and cannot join a cluster with outstanding pauses.
+alter table pp_node add column if not exists pause_beat timestamptz;
+create or replace function pp_check_pause_support() returns trigger language plpgsql as $$
+begin
+  if new.pause_beat is distinct from new.seen_at and exists(select from pp_process where held_by <> '{}') then
+    raise exception 'Upgrade this node before joining a cluster with paused processes';
+  end if;
+  return new;
+end $$;
+drop trigger if exists pp_pause_support on pp_node;
+create trigger pp_pause_support before insert on pp_node for each row execute function pp_check_pause_support();

@@ -39,6 +39,16 @@ def print_pages(g, url):
             expect(g.get_by_text("Other view")).to_be_visible()
         else:
             expect(g.locator(".grid-fixed tbody tr")).to_have_count(42)
+        if path == "records/paper":
+            size = g.viewport_size
+            g.set_viewport_size(dict(width=320,height=680))
+            head = g.locator(".grid-head").first
+            assert head.evaluate("""e => {
+                const search = e.querySelector('input[type=search]').getBoundingClientRect();
+                const refresh = e.querySelector('[aria-label=Refresh]').getBoundingClientRect();
+                return refresh.top < search.bottom && search.top < refresh.bottom && e.scrollWidth <= e.clientWidth;
+            }""")
+            g.set_viewport_size(size)
         g.emulate_media(media="print")
         expect(g.locator("nav:visible,button:visible,.btn:visible,[role=tablist]:visible")).to_have_count(0)
         if not record:

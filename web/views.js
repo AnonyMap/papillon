@@ -1,7 +1,7 @@
 import { describe } from './plan.js';
 import { product, term } from './terms.js';
 // Designer's own pages: applications, Explore, Build, Packages, Deploy, Monitor, and application settings.
-import { quickTasks, timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, listTable, loadProblem, problemDetails, visit, onPage, stay, confirmBox, upgradeButton, repairButton, session, popMenu, bytes } from './core.js';
+import { pauseButton, processStatus, quickTasks, timeZone, fill, h, api, link, icon, go, dialog, field, input, select, btn, toast, act, ago, table, listTable, loadProblem, problemDetails, visit, onPage, stay, confirmBox, upgradeButton, repairButton, session, popMenu, bytes } from './core.js';
 import { KIND, MAKE, enc, objects, kindIcon, canCopy, pathOf, openObj, objLink, frame, createBox, duplicateBox, importBox, removeBox, usesBox, propertiesBox, securityBox, versionsBox, tagChooser } from './studio.js';
 import { reportPage, insightsTitle } from './insights.js';
 import { forgetNames } from './expr.js';
@@ -342,7 +342,7 @@ export function insights(app) {
   return reportPage(box, app);
 }
 
-export async function monitor(app) {
+export async function monitor(app, filter = {}) {
   const here = visit(), scope = app ? '?app=' + enc(app.uuid) : '';
   let m, d;
   try { [m, d] = await Promise.all([api('GET', 'studio/health' + scope), api('GET', 'studio/monitor' + scope)]); }
@@ -355,7 +355,6 @@ export async function monitor(app) {
   const id = app?.uuid, box = h('div', {}), bar = h('div', {}), stored = sessionStorage.getItem('pp-monitor') || 'health'; let level = '', group = '';
   const secs = s => s == null ? '–' : s < 1 ? `${Math.round(s * 1000)} ms` : s < 90 ? `${s.toFixed(1)} s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`;
   const sum = k => d.models.reduce((n, x) => n + (x.runs[k] || 0), 0), warn = m.findings.filter(f => f.level === 'warning'), stat = (t, rows, go1) => h('section', { class: 'mon-card' }, h('h2', {}, go1 ? h('button', { type: 'button', class: 'linkish strong', onclick: go1 }, t) : t), h('dl', {}, rows.map(([k, v, c]) => [h('dt', {}, k), h('dd', { class: c || '' }, v)])));
-  const ST = { active: ['', 'Active'], paused: ['down', 'Stopped on an error'], completed: ['up', 'Completed'], cancelled: ['muted', 'Cancelled'] };
   const PAGES = {
     timings: () => {
       const { hours, routes, rules } = d.timings, max = Math.max(1, ...hours.map(x => x.mean));
@@ -371,7 +370,7 @@ export async function monitor(app) {
     },
     health: (limit = 300) => {
       const groups = [...new Set(m.findings.map(f => f.group))], l = m.findings.filter(f => (!level || f.level === level) && (!group || f.group === group));
-      fill(box, h('div', { class: 'mon' }, stat('Process Activity', [['Active', sum('active')], ['Stopped on an error', sum('paused'), sum('paused') ? 'down' : ''], ['Completed', sum('completed')]], () => show('activity')), stat('Process Models', [['Process models', d.models.length], ['Never started', d.models.filter(x => !x.runs.last).length]], () => show('models')), stat('Record Types', [['Record types', d.records.length], ['Without a table', d.records.filter(r => r.rows == null).length]], () => show('records')), stat('Security', [['Warnings', m.findings.filter(f => f.group === 'Security' && f.level === 'warning').length, m.findings.some(f => f.group === 'Security' && f.level === 'warning') ? 'down' : 'up'], ['Recommendations', m.findings.filter(f => f.group === 'Security' && f.level !== 'warning').length]], () => { group = 'Security'; level = ''; draw(); }), stat('Rule Tests', [['Expression rules', m.rules], ['With test cases', m.rulesWithTests]], id && (() => testCasesBox(id))), stat('Unreferenced Objects', [['Objects', m.objects], ['Unreferenced', m.unreferenced.length]], () => { group = 'Unreferenced'; level = ''; draw(); })),
+      fill(box, h('div', { class: 'mon' }, stat('Process Activity', [['Active', sum('active')], ['Paused', sum('held')], ['Stopped on an error', sum('paused'), sum('paused') ? 'down' : ''], ['Completed', sum('completed')]], () => show('activity')), stat('Process Models', [['Process models', d.models.length], ['Never started', d.models.filter(x => !x.runs.last).length]], () => show('models')), stat('Record Types', [['Record types', d.records.length], ['Without a table', d.records.filter(r => r.rows == null).length]], () => show('records')), stat('Security', [['Warnings', m.findings.filter(f => f.group === 'Security' && f.level === 'warning').length, m.findings.some(f => f.group === 'Security' && f.level === 'warning') ? 'down' : 'up'], ['Recommendations', m.findings.filter(f => f.group === 'Security' && f.level !== 'warning').length]], () => { group = 'Security'; level = ''; draw(); }), stat('Rule Tests', [['Expression rules', m.rules], ['With test cases', m.rulesWithTests]], id && (() => testCasesBox(id))), stat('Unreferenced Objects', [['Objects', m.objects], ['Unreferenced', m.unreferenced.length]], () => { group = 'Unreferenced'; level = ''; draw(); })),
         h('section', { class: 'block guidance' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Design Guidance'), select([['', 'Warnings and recommendations'], ['warning', 'Warnings'], ['recommendation', 'Recommendations']], level, { class: 'slim', 'aria-label': 'Severity', onchange: e => { level = e.target.value; draw(); box.querySelector('[aria-label=Severity]').focus(); } }), select([['', 'Every subject'], ...groups], group, { class: 'slim', 'aria-label': 'Subject', onchange: e => { group = e.target.value; draw(); box.querySelector('[aria-label=Subject]').focus(); } })), h('p', { class: 'muted sub' }, `${many(warn.length, 'warning')} and ${many(m.findings.length - warn.length, 'recommendation')}. Warnings point at something that won’t work or isn’t safe.`), table(['Object', 'Type', 'Severity', 'Subject', 'Guidance'], l.slice(0, limit).map(f => [h('span', { class: 'nm' }, kindIcon(f.kind), objLink(f, id)), label(f.kind), h('span', { class: 'sev ' + f.level }, icon(f.level === 'warning' ? 'warning' : 'info'), f.level === 'warning' ? 'Warning' : 'Recommendation'), f.group, f.text]), m.findings.length ? 'No guidance matches.' : 'Nothing to report.'),
           l.length > limit && btn('Show more guidance', () => {
             PAGES.health(limit + 300);
@@ -415,13 +414,95 @@ export async function monitor(app) {
       else load(0, '').catch(e => toast(e.message, true));
       d.archives = null;
     },
-    activity: () => fill(box, listTable(['Process', 'Process Model', 'Status', 'Tasks', 'Started', 'Ended', ''], d.processes.map(p => [p.name ?? h('span', { class: 'muted' }, `Process ${p.id}`), objLink({ uuid: p.model, kind: 'processModel', name: p.modelName }, id), p.stuck ? problemDetails(p.stuck, 'Stuck') : h('span', { class: ST[p.status]?.[0] }, ST[p.status]?.[1] || p.status), p.tasks || '–', `${when(p.startedAt)} by ${p.by}`, when(p.endedAt), h('div', { class: 'row tight' }, p.open && btn('View Details', e => processBox(p, e.currentTarget), 'small'), p.repair && repairButton(p, () => go(location.pathname, true)), admin() && upgradeButton(p, () => go(location.pathname, true)), admin() && p.status === 'paused' && btn('Try Again', async () => { await stay(api('POST', `admin/processes/${p.id}/retry`)); go(location.pathname, true); }, 'small'), admin() && ['active', 'paused'].includes(p.status) && btn('Cancel', async () => { if (!await confirmBox('Cancel this process?', 'Its tasks close too. This can’t be undone.', 'Cancel process')) return; await stay(api('POST', `admin/processes/${p.id}/cancel`)); go(location.pathname, true); }, 'small'))]), 'No process has run yet.')),
-    models: () => fill(box, listTable(['Process Model', 'Active', 'Stopped', 'Completed', 'Cancelled', 'Average Time', 'Last Started'], d.models.map(x => [h('span', { class: 'nm' }, kindIcon('processModel'), objLink(x, id)), x.runs.active, h('span', { class: x.runs.paused ? 'down' : '' }, x.runs.paused), x.runs.completed, x.runs.cancelled, secs(x.runs.seconds), x.runs.last ? when(x.runs.last) : 'Never']), 'There are no process models.')),
+    activity: () => processActivity(box, app, d, filter),
+    models: () => fill(box, listTable(['Process Model', 'Active', 'Paused', 'Stopped', 'Completed', 'Cancelled', 'Average Time', 'Last Started'], d.models.map(x => [h('span', { class: 'nm' }, kindIcon('processModel'), objLink(x, id)), x.runs.active, x.runs.held || 0, h('span', { class: x.runs.paused ? 'down' : '' }, x.runs.paused), x.runs.completed, x.runs.cancelled, secs(x.runs.seconds), x.runs.last ? when(x.runs.last) : 'Never']), 'There are no process models.')),
     records: () => fill(box, h('p', { class: 'muted sub' }, 'Row counts are PostgreSQL’s own estimates. Papillon reads tables directly, so there is nothing to sync.'), listTable(['Record Type', 'Table', 'Rows', 'Size'], d.records.map(r => [h('span', { class: 'nm' }, kindIcon('recordType'), objLink(r, id)), h('code', {}, r.table || '–'), r.rows == null ? h('span', { class: 'down' }, 'No table') : r.rows.toLocaleString(), bytes(r.bytes)]), 'There are no record types.')),
   }, show = k => { if (k === 'insights') return go('/suite/design/' + (id ? 'app/' + enc(id) + '/' : '') + 'insights'); if (!PAGES[k]) k = 'health'; const focused = bar.contains(document.activeElement) || box.contains(document.activeElement); sessionStorage.setItem('pp-monitor', k); fill(bar, tabBar([['health', 'gauge', 'Health Dashboard'], ['activity', 'list', 'Process Activity'], ['insights', 'gauge', insightsTitle()], ['archives', 'drawer', 'Archived Processes'], ['models', 'flow', 'Process Model Metrics'], ['records', 'drawer', 'Record Types'], ['timings', 'gauge', 'Response Times']], k, show)); PAGES[k]();
     if (focused) bar.querySelector('[aria-pressed=true]')?.focus(); }, draw = () => PAGES.health();
   frame({ ...shared(app), on: 'monitor', full: true, body: h('div', { class: 'dz-build' }, bar, h('div', { class: 'dz-scroll' }, box)) }); show(stored);
 }
+function processActivity(box, app, data, filter) {
+  const url = 'studio/monitor/processes', scope = app ? { app: app.uuid } : {};
+  const states = { active: 'Active', held: 'Paused', paused: 'Stopped on an error', completed: 'Completed', cancelled: 'Cancelled' };
+  const search = input(filter.q, { type: 'search', placeholder: 'Process, ID, model or initiator', 'aria-label': 'Filter processes', maxlength: 400 });
+  const status = select([['', 'All statuses'], ...Object.entries(states)], filter.status || '', { 'aria-label': 'Process status' });
+  const results = h('div', {}), summary = h('span', { role: 'status' }), picked = new Set();
+  const actions = { pause: 'Pause', resume: 'Resume', retry: 'Retry failed steps', cancel: 'Cancel processes' };
+  const action = select(Object.entries(actions), 'pause', { 'aria-label': 'Bulk action' });
+  const apply = btn('Apply', async () => {
+    const ids = [...picked], verb = action.value;
+    const warning = { cancel: 'Their tasks and synchronous subprocesses will close. This cannot be undone.',
+      retry: 'Previously attempted steps can repeat external actions.', pause: 'Synchronous subprocesses will pause too.',
+      resume: 'Waiting messages, timers and escalations can run immediately.' };
+    const prompt = { cancel: 'Cancel', retry: 'Retry failed steps in', pause: 'Pause', resume: 'Resume' };
+    if (!await confirmBox(prompt[verb] + ' ' + ids.length + (ids.length === 1 ? ' process?' : ' processes?'),
+      warning[verb] + ' Each process is checked separately.', actions[verb])) return;
+    const r = await stay(api('POST', url + '?' + new URLSearchParams(scope), { ids, action: verb }));
+    dialog(actions[verb], [h('p', {}, r.done + ' done, ' + r.refused + ' refused.'),
+      listTable(['Process ID', 'Result', 'Details'], r.results.map(x => [x.id, x.ok ? 'Done' : 'Refused', x.message]))], [['Close', () => {}]], 'big');
+    if (results.isConnected) await monitor(app, filter);
+  }, 'small primary');
+  let rows = [], page = 0, more = false, seq = 0, timer;
+  const all = btn('Select all matches', () => { for (const p of rows) picked.add(p.id); draw(); }, 'small');
+  const clear = btn('Clear selection', () => { picked.clear(); draw(); }, 'small');
+  const prev = btn('Previous', () => { page--; draw(); }, 'small'), next = btn('Next', () => { page++; draw(); }, 'small');
+  function counts() {
+    apply.disabled = clear.disabled = !picked.size;
+    all.disabled = picked.size === rows.length;
+    all.textContent = more ? 'Select first 1,000 matches' : 'Select all matches';
+    prev.disabled = !page;
+    next.disabled = (page + 1) * 50 >= rows.length;
+    summary.textContent = (rows.length ? (page * 50 + 1) + '–' + Math.min(rows.length, (page + 1) * 50) + ' of ' + rows.length : '0 results')
+      + (more ? '+ (narrow the filter to see more)' : '') + ' · ' + picked.size + ' selected';
+  }
+  const reload = () => monitor(app, filter);
+  function draw() {
+    counts();
+    fill(results, table(['Select', 'Process', 'Process Model', 'Status', 'Tasks', 'Started', 'Ended', ''], rows.slice(page * 50, (page + 1) * 50).map(p => [
+      h('input', { type: 'checkbox', checked: picked.has(p.id), 'aria-label': 'Select process ' + p.id, onchange: e => {
+        if (e.target.checked) picked.add(p.id); else picked.delete(p.id);
+        counts();
+      } }),
+      h('div', {}, p.name, h('span', { class: 'muted' }, ' #' + p.id)),
+      objLink({ uuid: p.model, kind: 'processModel', name: p.modelName }, app?.uuid),
+      p.held ? processStatus(p) : p.stuck ? problemDetails(p.stuck, 'Stuck') :
+        h('span', { class: { paused: 'down', completed: 'up', cancelled: 'muted' }[p.status] }, states[p.status] || p.status),
+      p.tasks || '–', when(p.startedAt) + ' by ' + p.by, when(p.endedAt),
+      h('div', { class: 'row tight' }, p.open && btn('View Details', e => processBox(p, e.currentTarget), 'small'),
+        p.repair && pauseButton(p, reload), p.repair && repairButton(p, reload), admin() && upgradeButton(p, reload),
+        admin() && !p.held && p.status === 'paused' && btn('Try Again', async () => { await stay(api('POST', 'admin/processes/' + p.id + '/retry')); reload(); }, 'small'),
+        admin() && ['active', 'paused'].includes(p.status) && btn('Cancel', async () => {
+          if (!await confirmBox('Cancel this process?', 'Its tasks close too. This can’t be undone.', 'Cancel process')) return;
+          await stay(api('POST', 'admin/processes/' + p.id + '/cancel')); reload();
+        }, 'small'))
+    ]), 'No processes match.'));
+  }
+  function load(delay = 0) {
+    clearTimeout(timer);
+    const key = ++seq;
+    filter.q = search.value;
+    filter.status = status.value;
+    page = 0; picked.clear(); rows = []; more = false;
+    counts();
+    fill(results, 'Loading processes…');
+    timer = setTimeout(async () => {
+      try {
+        const d = await api('GET', url + '?' + new URLSearchParams({ ...scope, ...filter }));
+        if (key !== seq) return;
+        rows = d.processes; more = d.more; draw();
+      } catch {
+        if (key === seq) fill(results, loadProblem('processes', () => load()));
+      }
+    }, delay);
+  }
+  search.oninput = () => load(200);
+  status.onchange = () => load();
+  fill(box, h('div', { class: 'row wrap' }, search, status, prev, next, summary),
+    h('div', { class: 'row wrap' }, all, clear, action, apply), results);
+  if (data.processMore || filter.q || filter.status) load();
+  else { rows = data.processes; draw(); }
+}
+
 function processDetails(opener, x, summary, label, columns, rows) {
   const history = table(columns, rows);
   const region = (el, name) => {
@@ -448,7 +529,8 @@ function processDetails(opener, x, summary, label, columns, rows) {
 
 async function processBox(p, opener) {
   const x = await stay(api('GET', 'studio/process/' + p.id));
-  processDetails(opener, x, [h('p', { class: 'muted' }, `Process ${p.id}, ${x.status}`),
+  processDetails(opener, x, [h('p', { class: 'muted' }, `Process ${p.id}, ${processStatus(x)}`),
+    p.repair && pauseButton({ ...x, id: p.id }, () => { go(location.pathname, true); }),
     x.status === 'active' && x.state.quick?.length && await quickTasks(p.id),
     x.status === 'active' && p.stuck && h('p', { class: 'down' }, p.stuck)],
     'Steps so far', ['Step', 'Result'], (x.state.log || []).map(l => [
