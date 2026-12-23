@@ -86,11 +86,14 @@ pub fn export_page(out: &mut String, page: &J, first: bool, xlsx: bool) -> anyho
     for row in rows { export_row(out, (0..cols.len()).map(|i| &row["v"][i.to_string()]), xlsx)?; }
     Ok(rows.len() as i64)
 }
-pub fn export_entity(h: &crate::host::PHost, t: &Table, query: &Fields, header: bool, xlsx: bool) -> anyhow::Result<Vec<u8>> {
+pub fn export_entity(h: &crate::host::PHost, t: &Table, query: &Fields, header: bool, xlsx: bool, args: &Fields) -> anyhow::Result<Vec<u8>> {
     let max: usize = h.app.cfg.effective(&mut h.c.borrow_mut(), "export.max-rows")?.parse()?;
     let guards = h.guards()?;
     let result = query_rows(&mut h.c.borrow_mut(), &h.reg, t, query, &guards, h, Some(max))?;
     anyhow::ensure!(result.rows.len() <= max, "This export exceeds export.max-rows ({max}). Filter it first");
+    if xlsx && ["template","sheetNumber","startRow","startColumn"].iter().any(|k| !crate::host::arg(args,k).is_empty()) {
+        return crate::excel::fill(h, args, &result, header)
+    }
     let output = entity_sheet(&result.columns, &result.rows, header, xlsx)?;
     if xlsx { crate::excel::grid(output, &crate::ui::marking(h)?) } else { Ok(output.into_bytes()) }
 }
@@ -148,12 +151,13 @@ impl Col {
 impl Table {
     // After row security and paging, before attaching related rows. No writes on reads.
     /// Returns the values that couldn't be worked out, or rest on one that couldn't: the row and the field.
-    fn refresh(&self, ctx: &papillon_expr::Ctx, rows: &mut [Fields]) -> R<std::collections::HashSet<(usize, String)>> {
+    fn refresh(&self, ctx: &papillon_expr::Ctx, rows: &mut [Fields], budget: &mut LiveBudget) -> R<std::collections::HashSet<(usize, String)>> {
         let mut live: Vec<_> = self.cols.iter().filter_map(|c| c.live.as_ref().map(|(order, e, uses)| (*order, c, e, uses))).collect();
         live.sort_by_key(|x| x.0);
         let mut old = std::collections::HashSet::new();
         for (order, col, expr, uses) in live {
             for (i, row) in rows.iter_mut().enumerate() {
+                budget.check()?;
                 if order == clock::UNRESOLVED { old.insert((i, col.name.clone())); continue }
                 let env = papillon_expr::Env::root();
                 env.set("rv", "record", Value::Typed(Arc::from(self.id.as_str()), Arc::new(row.clone())));
@@ -163,6 +167,7 @@ impl Table {
                 if !fine || !old.is_empty() && uses.live.iter().any(|n| old.contains(&(i, n.clone()))) { old.insert((i, col.name.clone())); }
             }
         }
+        budget.check()?;
         Ok(old)
     }
     /// A field worked out while reading that one of this type's own row rules uses.
@@ -700,6 +705,17 @@ fn bind(v: &Value, ty: &str) -> R<Option<String>> {
     let v = v.cast(short(ty))?;
     if v.is_null() { return Ok(None) }
     Ok(Some(match &v { Value::Bool(b) => b.to_string(), Value::Date(d) => d.to_string(), Value::DateTime(d) => d.format("%Y-%m-%d %H:%M:%S%.3f").to_string(), Value::Time(t) => t.format("%H:%M:%S%.3f").to_string(), Value::Dec(d) => d.to_string(), v => v.to_text() }))
+}
+
+// Expression casts can turn unrecognised numbers into null. A save
+// mustn't silently clear a column or treat a bad key as a new row.
+fn bind_write(v: &Value, col: &Col) -> R<Option<String>> {
+    let value = bind(v, &col.ty)?;
+    if value.is_none() && matches!(pg(&col.ty), "bigint" | "double precision")
+        && !v.is_empty() && !matches!(v, Value::Text(s) if s.trim().is_empty()) {
+        return err(format!("{} needs a number", col.name))
+    }
+    Ok(value)
 }
 
 /// What record-level security lets one person see, by record type. A record type that isn't listed shows every record.
@@ -1240,9 +1256,39 @@ fn rows(c: &mut impl GenericClient, t: &Table, cols: &[String], tail: &str, args
 const CURRENT: usize = 100_000;
 const LIVE_BATCH: usize = 256;
 const LIVE_BYTES: usize = 16 << 20;
-/// Row rules may take this long, and stop the query after it. Ordinary fields get less, then use the values last saved.
 const LIVE_SECONDS: u64 = 15;
-const LIVE_PATIENCE: u64 = 10;
+
+// One admission per query, including its related pages. The browser runs
+// synchronously on one thread and never has to wait for another reader.
+struct Slots {
+    free: std::sync::Mutex<usize>,
+    ready: std::sync::Condvar,
+}
+impl Slots {
+    fn new(pool: usize) -> Self {
+        Self { free: std::sync::Mutex::new((pool / 4).max(1)), ready: std::sync::Condvar::new() }
+    }
+    fn acquire(&self, _wait: std::time::Duration) -> Option<Permit<'_>> {
+        let mut free = self.free.lock().unwrap();
+        #[cfg(not(target_arch = "wasm32"))]
+        if *free == 0 {
+            free = self.ready.wait_timeout_while(free, _wait, |n| *n == 0).unwrap().0;
+        }
+        if *free == 0 { return None }
+        *free -= 1;
+        Some(Permit(self))
+    }
+}
+struct Permit<'a>(&'a Slots);
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        *self.0.free.lock().unwrap() += 1;
+        self.0.ready.notify_one();
+    }
+}
+static LIVE_SLOTS: std::sync::OnceLock<Slots> = std::sync::OnceLock::new();
+pub fn live_pool(pool: usize) { LIVE_SLOTS.get_or_init(|| Slots::new(pool)); }
+
 // SQL predicates, sorts and aggregations need values before paging. Reserve
 // one parameter per record type as SQL is built, including inside row rules.
 // Projection alone stays cheap: refresh just the page after reading it.
@@ -1333,6 +1379,7 @@ impl Q<'_> {
 
     fn prepare_until(&mut self, c: &mut impl GenericClient, budget: &mut LiveBudget) -> R<()> {
         for l in &self.live {
+            if !budget.admit(l.security())? { continue }
             let t = &l.table;
             let reader = self.reader.ok_or_else(|| ExprError::new("Missing record reader"))?;
             let mut q = Q::new(self.reg, self.guards, self.reader);
@@ -1349,7 +1396,7 @@ impl Q<'_> {
             let measured = t.cols.iter().any(|col| l.used.contains(&col.name) && col.live.as_ref().is_some_and(|x| x.2.measured));
             let columns = if measured { q.columns(t, &[]) } else { stored(t) };
             q.prepare_until(c, budget)?;
-            budget.check()?;
+            if !budget.admit(l.security())? { continue }
             let tail = format!("from {} t0 where true{g} limit {}", t.sql(), CURRENT + 1);
             if run(c, &format!("select count(*) from (select 1 {tail}) x"), &q.args[..counted])?[0].get::<_, i64>(0) > CURRENT as i64 {
                 if l.security() { return err(format!("A row rule uses a field of {} that is worked out while reading, which is limited to {CURRENT} records. Filter the records first, or use a stored field in the rule", t.name)) }
@@ -1357,15 +1404,10 @@ impl Q<'_> {
             }
             let key = if l.security() { "md5(t0::text)".into() } else { format!("t0.{}::text", ident(&t.key()?.column)) };
             let sql = format!("select {key}, {} {tail}", columns.join(", "));
-            if l.security() { self.args[l.index] = l.calculate(c, &sql, &q.args, reader, budget)?; continue }
-            // Too much for the time or memory allowed: the saved values, as above the ceiling
-            let mut own = LiveBudget { start: std::time::Instant::now(), remaining: budget.remaining, seconds: LIVE_PATIENCE, spent: false };
-            match l.calculate(c, &sql, &q.args, reader, &mut own) {
-                Err(_) if own.spent => {}
-                done => { self.args[l.index] = done?; budget.remaining = own.remaining; }
+            match l.calculate(c, &sql, &q.args, reader, budget) {
+                Err(_) if !l.security() && budget.spent => budget.spent = false,
+                done => self.args[l.index] = done?,
             }
-            // The time an ordinary field took doesn't count against a rule
-            budget.start += own.start.elapsed();
         }
         Ok(())
     }
@@ -1375,12 +1417,40 @@ impl Q<'_> {
 struct LiveBudget {
     start: std::time::Instant,
     remaining: usize,
-    seconds: u64,
+    permit: Option<Permit<'static>>,
+    busy: bool,
     /// Set when the budget, and not the data, stopped the work
     spent: bool,
 }
 impl LiveBudget {
-    fn new() -> Self { Self { start: std::time::Instant::now(), remaining: LIVE_BYTES, seconds: LIVE_SECONDS, spent: false } }
+    fn new() -> Self { Self { start: std::time::Instant::now(), remaining: LIVE_BYTES, permit: None, busy: false, spent: false } }
+    fn admit(&mut self, security: bool) -> R<bool> {
+        self.try_slots(security, LIVE_SLOTS.get_or_init(|| Slots::new(16)))
+    }
+    fn try_slots(&mut self, security: bool, slots: &'static Slots) -> R<bool> {
+        // Without a turn an ordinary field shows the value last saved. A rule has nothing to fall back on, so it waits longer
+        if self.permit.is_none() && (security || !self.busy) {
+            self.permit = slots.acquire(std::time::Duration::from_millis(if security { 2000 } else { 75 }));
+            self.busy = self.permit.is_none();
+        }
+        if self.busy {
+            if security { return err("Calculated fields are busy. Try again") }
+            return Ok(false)
+        }
+        if security { self.check()?; Ok(true) } else { Ok(self.check().is_ok()) }
+    }
+    fn project(&mut self, t: &Table, ctx: &papillon_expr::Ctx, rows: &mut [Fields]) -> R<()> {
+        if rows.is_empty() || !t.cols.iter().any(|c| c.live.is_some()) || !self.admit(false)? { return Ok(()) }
+        // Don't publish half a dependency chain when time runs out.
+        for chunk in rows.chunks_mut(LIVE_BATCH) {
+            let mut current = chunk.to_vec();
+            match t.refresh(ctx, &mut current, self) {
+                Err(_) if self.spent => break,
+                result => { result?; chunk.swap_with_slice(&mut current); }
+            }
+        }
+        Ok(())
+    }
     fn stop(&mut self, why: String) -> R<()> { self.spent = true; err(why) }
     fn charge(&mut self, bytes: usize) -> R<()> {
         match self.remaining.checked_sub(bytes) {
@@ -1390,8 +1460,8 @@ impl LiveBudget {
         self.check()
     }
     fn check(&mut self) -> R<()> {
-        if self.start.elapsed().as_secs() < self.seconds { return Ok(()) }
-        self.stop(format!("Calculating current fields took longer than {} seconds. Filter the records first", self.seconds))
+        if self.start.elapsed().as_secs() < LIVE_SECONDS { return Ok(()) }
+        self.stop(format!("Calculating current fields took longer than {} seconds. Filter the records first", LIVE_SECONDS))
     }
 }
 
@@ -1418,7 +1488,7 @@ impl Live {
             .ok_or_else(|| ExprError::new("Unknown calculated field"))? + 1;
         let mut flush = |keys: &mut Vec<String>, rows: &mut Vec<Fields>| -> R<()> {
             budget.check()?;
-            let old = t.refresh(&ctx, rows)?;
+            let old = t.refresh(&ctx, rows, budget)?;
             if ctx.spent() { return budget.stop(format!("The calculated fields on {} take too much work. Filter the records first", t.name)) }
             for (n,(key,r)) in keys.drain(..).zip(rows.drain(..)).enumerate() {
                 if !old.is_empty() && self.required.iter().any(|f| old.contains(&(n, f.clone()))) { continue }
@@ -1493,6 +1563,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
     #[cfg(target_arch = "wasm32")]
     let max_kb = None;
     let get = |k: &str| a.get(k).cloned().unwrap_or(Value::Null);
+    let mut budget = LiveBudget::new();
     let restricted = crate::host::Reader::new(reader);
     let mut q = Q::new(reg, guards, Some(&restricted));
     let mut wh = vec![];
@@ -1686,7 +1757,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
         let extra = if count { ", count(*) over ()" } else { "" };
         let mut total = if count { 0 } else { -1 };
         let sql = format!("select x.*{extra} from ({inner}) x order by {ob} limit {limit} offset {}", start - 1);
-        q.prepare_live(c)?;
+        q.prepare_until(c, &mut budget)?;
         let out = read_rows(c, &sql, &q.args, max_kb, |r| {
             if count { total = r.get(names.len()); }
             Value::map(names.iter().enumerate().map(|(i, (n, ty))| (n.clone(), read(r.get(i), ty))).collect())
@@ -1733,7 +1804,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
     let together = searching && count && batch != 0 && t.rt.is_some();
     let mut total = if count { 0 } else { -1 };
     let cols = if batch == 0 { vec![] } else { q.columns(t, &sorted) };
-    q.prepare_live(c)?;
+    q.prepare_until(c, &mut budget)?;
     let mut rs = if batch == 0 { vec![] } else {
         if together {
             // For key-ordered lists, count and page just the keys. Carrying
@@ -1772,7 +1843,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
         if let Value::Obj(o) = &f { let (_, rels, _) = reg.field(&o.id).ok_or_else(|| ExprError::new("This record field no longer exists"))?; if !rels.is_empty() { want.push(rels) } }
     }
     let ctx = papillon_expr::Ctx::new(reader);
-    t.refresh(&ctx, &mut rs)?;
+    budget.project(t, &ctx, &mut rs)?;
     let mut options = Vec::new();
     let (default, max) = if a.get("#byIdentifier").is_some_and(Value::truthy) { (100, 250) } else { (10, 100) };
     for item in get("relatedRecordData").items() {
@@ -1788,7 +1859,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
         };
         options.push((path, item, limit));
     }
-    related(c, &q, t, &mut rs, &want, 0, &ctx, &options)?;
+    related(c, &q, t, &mut rs, &want, 0, &ctx, &options, &mut budget)?;
     let ids = t.key().map(|k| rs.iter().map(|r| r[&k.name].clone()).collect()).unwrap_or_default();
     let mut headings = vec![];
     // Project entity rows only after collecting the paging identifiers.
@@ -1816,7 +1887,7 @@ fn query_rows(c: &mut postgres::Client, reg: &Registry, t: &Table, a: &Fields, g
 /// The most related records one request loads for each relationship.
 const RELATED: usize = 50_000;
 /// Loads related records one relationship at a time and nests them under the relationship's name.
-fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want: &[Vec<J>], depth: usize, ctx: &papillon_expr::Ctx, options: &[(Vec<J>, Value, i64)]) -> R<()> {
+fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want: &[Vec<J>], depth: usize, ctx: &papillon_expr::Ctx, options: &[(Vec<J>, Value, i64)], budget: &mut LiveBudget) -> R<()> {
     if rs.is_empty() || depth > 5 { return Ok(()) }
     let mut done: Vec<String> = vec![];
     for w in want {
@@ -1847,7 +1918,7 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         }
         let b = g.source(&to, "t0", &tc)?;
         let cols = g.columns(&to, &[]);
-        g.prepare_live(c)?;
+        g.prepare_until(c, budget)?;
         let mut p: Vec<&(dyn postgres::types::ToSql + Sync)> = vec![&keys];
         p.extend(g.args.iter().skip(1).map(|a| a as &(dyn postgres::types::ToSql + Sync)));
         // Cast the parameter array instead of the indexed target column.
@@ -1864,8 +1935,8 @@ fn related(c: &mut impl GenericClient, q: &Q, t: &Table, rs: &mut [Fields], want
         if found.len() > RELATED { return err(format!("These {} records have more than {RELATED} related {} records. Ask for fewer at a time, or query {} directly", t.name, to.name, to.name)) }
         let mut sub: Vec<Fields> = found.iter().map(|r| to.cols.iter().enumerate().map(|(i, x)| (x.name.clone(), read(r.get(i), &x.ty))).collect()).collect();
         let deeper: Vec<Vec<J>> = want.iter().filter(|x| x.len() > depth + 1 && x[depth]["uuid"] == r["uuid"]).cloned().collect();
-        to.refresh(ctx, &mut sub)?;
-        related(c, q, &to, &mut sub, &deeper, depth + 1, ctx, options)?;
+        budget.project(&to, ctx, &mut sub)?;
+        related(c, q, &to, &mut sub, &deeper, depth + 1, ctx, options, budget)?;
         let many = r["type"].as_str().unwrap_or("").ends_with("TO_MANY");
         let id: Arc<str> = Arc::from(to.id.as_str());
         let mut by_key = std::collections::HashMap::<String, Vec<Value>>::new();
@@ -1946,7 +2017,7 @@ fn write_rows(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Valu
                     .ok_or_else(|| ExprError::new("Choose a new uploaded image"))?.get(0);
                 images.push((x, document, number));
                 args.push(Some(number.to_string()));
-            } else { args.push(bind(v, &x.ty)?); }
+            } else { args.push(bind_write(v, x)?); }
             cols.push((ident(&x.column), format!("${}::text::{}", args.len(), pg(&x.ty)), x.key));
         }
         let names: Vec<_> = cols.iter().map(|c| c.0.clone()).collect();
@@ -2121,7 +2192,7 @@ pub fn set_calc(c: &mut impl GenericClient, t: &Table, id: &Value, vals: &[(&Col
 }
 pub fn delete(c: &mut impl GenericClient, reg: &Registry, t: &Table, data: &Value, actor: &str) -> R<i64> {
     let key = t.key()?;
-    let ids: Vec<String> = data.items().iter().map(|v| bind(v.field(&key.name).unwrap_or(v), &key.ty)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect();
+    let ids: Vec<String> = data.items().iter().map(|v| bind_write(v.field(&key.name).unwrap_or(v), key)).collect::<R<Vec<_>>>()?.into_iter().flatten().collect();
     let k = ident(&key.column);
     let rows = c.query(&format!("delete from {} where {k}::text = any($1) returning {k}::text", t.sql()), &[&ids]).map_err(db)?;
     if rows.is_empty() { return Ok(0) }
@@ -2154,6 +2225,28 @@ mod tests {
         let mut budget = LiveBudget::new();
         budget.start -= std::time::Duration::from_secs(LIVE_SECONDS);
         assert!(budget.check().unwrap_err().to_string().contains("seconds") && budget.spent);
+    }
+
+    #[test]
+    fn small_pool_shares_one_slot_and_deadline() {
+        use super::*;
+        static POOL: std::sync::OnceLock<Slots> = std::sync::OnceLock::new();
+        let slots = POOL.get_or_init(|| Slots::new(4));
+        let mut first = LiveBudget::new();
+        assert!(first.try_slots(false, slots).unwrap());
+        assert!(first.try_slots(true, slots).unwrap());
+        let mut waiting = LiveBudget::new();
+        assert!(!waiting.try_slots(false, slots).unwrap());
+        // A related row rule waits longer, and then fails closed
+        assert!(waiting.try_slots(true, slots).unwrap_err().to_string().contains("busy"));
+        drop(first);
+        assert!(waiting.try_slots(true, slots).unwrap());
+        drop(waiting);
+        let mut next = LiveBudget::new();
+        assert!(next.try_slots(true, slots).unwrap());
+        next.start -= std::time::Duration::from_secs(LIVE_SECONDS);
+        assert!(!next.try_slots(false, slots).unwrap());
+        assert!(next.try_slots(true, slots).unwrap_err().to_string().contains("seconds"));
     }
 
     #[test]
@@ -2197,7 +2290,11 @@ mod tests {
         }
         let reader = Reader(reg);
         let ctx = papillon_expr::Ctx::new(&reader);
-        t.refresh(&ctx, &mut rows).unwrap();
+        let mut expired = LiveBudget::new();
+        expired.start -= std::time::Duration::from_secs(LIVE_SECONDS);
+        expired.project(&t, &ctx, &mut rows).unwrap();
+        assert_eq!(rows[0]["first"], Value::Int(1));
+        LiveBudget::new().project(&t, &ctx, &mut rows).unwrap();
         let year = rows[0]["first"].int().unwrap();
         assert_eq!(year, 2026);
         assert_eq!(rows[0]["custom"], Value::Int(2031));

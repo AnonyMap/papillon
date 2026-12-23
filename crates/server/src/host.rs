@@ -1392,7 +1392,7 @@ fn service_inputs_are_case_insensitive_and_report_typos() {
     let e = check_inputs("reassignTask", &fields, &["taskId", "assignee"]).unwrap_err();
     assert!(e.message.contains("asignee"));
 }
-fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null; f.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map_or(&N, |x| x.1) }
+pub(crate) fn arg<'v>(f: &'v Fields, k: &str) -> &'v Value { static N: Value = Value::Null; f.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map_or(&N, |x| x.1) }
 fn xml_record(xml: &str, ty: &str, fields: Vec<(String,String)>) -> R<Value> {
     if fields.is_empty() { return err("Choose a custom data type with fields") }
     let doc = papillon_package::xml::doc(xml).map_err(|_| ExprError::new("Invalid XML"))?;
@@ -1714,7 +1714,10 @@ impl Host for PHost<'_> {
                 } else { one("recordsUpdated", Value::list(seen.rows)) }
             }
             "exportdatastoreentitytoexcel" | "exportdatastoreentitytocsv" => {
-                check_inputs(name, a, &["entity", "selection", "aggregation", "filters", "documentName", "saveInFolder", "includeHeader"])?;
+                let xlsx = name.ends_with("excel");
+                let mut inputs = vec!["entity", "selection", "aggregation", "filters", "documentName", "saveInFolder", "includeHeader"];
+                if xlsx { inputs.extend(["template", "sheetNumber", "startRow", "startColumn"]); }
+                check_inputs(name, a, &inputs)?;
                 let folder = oid(arg(a, "saveInFolder"));
                 self.can_add_to(&folder, true)?;
                 let t = self.entity(arg(a, "entity"))?;
@@ -1729,8 +1732,7 @@ impl Host for PHost<'_> {
                 }
                 query.insert("filters".into(), arg(a, "filters").clone());
                 let header = arg(a, "includeHeader");
-                let xlsx = name.ends_with("excel");
-                let bytes = records::export_entity(self, &t, &query, header.is_null() || header.truthy(), xlsx).map_err(x)?;
+                let bytes = records::export_entity(self, &t, &query, header.is_null() || header.truthy(), xlsx, a).map_err(x)?;
                 let ext = if xlsx { "xlsx" } else { "csv" };
                 let doc = crate::office::save(self, ext, &arg(a, "documentName").to_text(), Some(&folder), &bytes).map_err(x)?;
                 one("newDocument", doc)
@@ -2790,7 +2792,7 @@ impl ProcHost for PHost<'_> {
                 if !folder.is_empty() { self.can_add_to(&folder,true)?; }
                 let docs = if arg(a,"Documents").is_empty() { arg(a,"ExcelDocuments") } else { arg(a,"Documents") };
                 let name = arg(a,"Name").to_text();
-                let doc = crate::excel::merge(self,docs,if name.is_empty() {"Merged"} else {&name},(!folder.is_empty()).then_some(folder.as_str())).map_err(x)?;
+                let doc = crate::excel::merge(self,docs,arg(a,"Template"),arg(a,"Data"),if name.is_empty() {"Merged"} else {&name},(!folder.is_empty()).then_some(folder.as_str())).map_err(x)?;
                 f(vec![("NewDocument",doc.clone()),("MergedDocument",doc)])
             }
             _ => return self.plugin_step(kind, a),

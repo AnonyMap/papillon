@@ -191,7 +191,7 @@ fn replacements(text: &str, data: &Value) -> Result<Vec<(usize, usize, String)>>
     Ok(edits)
 }
 
-fn merge(text: &str, data: &Value) -> Result<String> {
+pub(crate) fn merge(text: &str, data: &Value) -> Result<String> {
     let mut out = String::new();
     let mut at = 0;
     for (start, end, value) in replacements(text, data)? {

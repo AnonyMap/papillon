@@ -1,5 +1,7 @@
 //! Read cached cell text from an XLSX. Never evaluate formulas or fetch external resources.
 mod display;
+mod combine;
+pub use combine::{merge, fill};
 use display::Styles;
 use crate::{host::PHost, office::{self, Parts, xml}};
 use anyhow::{bail, ensure, Context, Result};
@@ -252,7 +254,7 @@ fn cell<'a>(kind: &str, v: &'a str, strings: &'a Strings) -> Result<Option<&'a s
 }
 
 // Keep the cell type until import so a numeric-looking string isn't a date serial.
-type Page = BTreeMap<usize, Vec<(usize,Value,bool)>>;
+type Page = BTreeMap<usize, Vec<(usize,Value,Option<usize>)>>;
 
 fn check_page(count: usize, width: usize) -> Result<()> {
     ensure!(count <= 10000 && count * width <= 250000, "Choose a smaller page (10,000 rows or 250,000 cells maximum)");
@@ -344,7 +346,7 @@ fn rows(bytes: &[u8], strings: &Strings, styles: &Styles, columns: usize, stop: 
                             let s = shown.as_deref().unwrap_or(s);
                             size += s.len();
                             ensure!(size <= 16 << 20, "Too much worksheet text. Choose a smaller page");
-                            cells.push((next-1,Value::text(s),matches!(kind.as_str(), "" | "n")));
+                            cells.push((next-1,Value::text(s),matches!(kind.as_str(), "" | "n").then_some(style)));
                         }
                     }
                 }
@@ -371,7 +373,7 @@ fn sheet(files: &Parts, args: &[Value], paged: bool, raw: bool) -> Result<Value>
     read_sheet(files, args, paged, raw, None)
 }
 
-fn read_sheet(files: &Parts, args: &[Value], paged: bool, raw: bool, mut numeric: Option<&mut Vec<Vec<bool>>>) -> Result<Value> {
+fn read_sheet(files: &Parts, args: &[Value], paged: bool, raw: bool, mut numeric: Option<&mut Vec<Vec<Option<usize>>>>) -> Result<Value> {
     let third = args.get(2).unwrap_or(&Value::Null);
     let (offset, batch) = if paged {
         ensure!(third.fields().is_some() && third.field("sort").is_none_or(Value::is_empty), "Choose pagingInfo without sorting");
@@ -394,7 +396,7 @@ fn read_sheet(files: &Parts, args: &[Value], paged: bool, raw: bool, mut numeric
     let mut out = vec![];
     for r in start..start+count {
         let mut values = vec![Value::Null; width];
-        if let Some(flags) = &mut numeric { flags.push(vec![false; width]); }
+        if let Some(flags) = &mut numeric { flags.push(vec![None; width]); }
         for (i,v,number) in rows.remove(&r).unwrap_or_default() {
             if let Some(flags) = &mut numeric { flags[r-start][i] = number; }
             values[i] = v;
@@ -467,8 +469,8 @@ pub fn named_cell(h: &PHost, args: &[Value]) -> Result<Value> {
         .unwrap_or(Value::Null))
 }
 
-fn matrix(files: &Parts, tab: Value, start: Value, numeric: Option<&mut Vec<Vec<bool>>>) -> Result<Vec<Vec<Value>>> {
-    // Imports and merges consume cached values independently of display styles.
+fn matrix(files: &Parts, tab: Value, start: Value, numeric: Option<&mut Vec<Vec<Option<usize>>>>) -> Result<Vec<Vec<Value>>> {
+    // Retain the numeric style index until we know the destination type.
     let data = read_sheet(files, &[Value::Null, tab, start], false, true, numeric)?;
     Ok(data.field("result").unwrap().items().iter().map(|v| v.field("values").unwrap().items()).collect())
 }
@@ -578,6 +580,7 @@ pub fn import(
     let offset = usize::try_from(integer(Some(&start), 0)?)?;
     let mut numeric = vec![];
     let mut mac = None;
+    let mut styles = Styles::default();
     let rows = if csv {
         ensure!(ext == "csv", "Choose a CSV document");
         let text = crate::host::decode_text(&bytes).context("This CSV file isn't UTF-8 text. In Excel, save it as “CSV UTF-8” and upload it again")?;
@@ -591,6 +594,7 @@ pub fn import(
         rows
     } else {
         let files = open_workbook(&ext, &bytes)?;
+        styles = Styles::read(&files).unwrap_or_default();
         mac = Some(xml(files.get("xl/workbook.xml").context("Missing workbook")?)?.root_element().children()
             .find(|n| n.has_tag_name("workbookPr")).is_some_and(|n| matches!(n.attribute("date1904"), Some("1" | "true"))));
         matrix(&files, tab, start, Some(&mut numeric))?
@@ -634,7 +638,12 @@ pub fn import(
         if keys.iter().all(|(j,_)| row[*j].is_empty()) { continue }
         let mut fields = papillon_expr::value::Fields::new();
         for &(j, col) in &keys {
-            let v = import_cell(row[j].clone(), &col.ty, mac.filter(|_| numeric[i][j])).map_err(|e| anyhow::anyhow!("Row {number}, column {} ({}): {e}", j+1, col.name))?;
+            let style = numeric.get(i).and_then(|r| r[j]);
+            let mut raw = row[j].clone();
+            if matches!(crate::records::short(&col.ty).to_lowercase().as_str(), "text" | "string") {
+                if let Some(s) = style.and_then(|id| styles.show(id, &raw.to_text())) { raw = Value::text(s); }
+            }
+            let v = import_cell(raw, &col.ty, mac.filter(|_| style.is_some())).map_err(|e| anyhow::anyhow!("Row {number}, column {} ({}): {e}", j+1, col.name))?;
             fields.insert(col.name.clone(), v);
         }
         numbers.push(number);
@@ -643,58 +652,6 @@ pub fn import(
     ensure!(!data.is_empty(), "No data rows");
     let sheet = crate::records::Sheet { rows: numbers, columns: keys };
     Ok(Value::Int(h.insert_sheet(t, &Value::list(data), Some(&sheet))?.len() as i64))
-}
-
-// Rebuild sheets as inline strings. No external links, formulas or macros travel.
-pub fn merge(h: &PHost, docs: &Value, name: &str, folder: Option<&str>) -> Result<Value> {
-    let docs = docs.items();
-    ensure!((2..=16).contains(&docs.len()), "Choose 2 to 16 workbooks");
-    let mut sheets = vec![];
-    let mut count = 0;
-    let mut size = 0;
-    let mut used = std::collections::HashSet::new();
-    let marking = print_marking(&crate::ui::marking(h)?);
-    for doc in docs {
-        let (ext, bytes) = office::input(h, &doc)?;
-        let files = open_workbook(&ext, &bytes)?;
-        let source = xml(files.get("xl/workbook.xml").context("Missing workbook")?)?;
-        for (i, node) in source.descendants().filter(|n| n.has_tag_name("sheet")).enumerate() {
-            count += 1;
-            ensure!(count <= 64, "Too many worksheets");
-            let raw = node.attribute("name").context("Missing sheet name")?;
-            ensure!(
-                !raw.is_empty() && raw.encode_utf16().count() <= 31 && !raw.contains(['[', ']', ':', '*', '?', '/', '\\']),
-                "Invalid sheet name"
-            );
-            let mut title = raw.to_owned();
-            let mut suffix = 1;
-            while !used.insert(title.to_lowercase()) {
-                suffix += 1;
-                title = format!("{} ({suffix})", raw.chars().take(12).collect::<String>());
-            }
-            let mut body = sheet_start();
-            for row in matrix(&files, Value::Int(i as i64), Value::Null, None)? {
-                body.push_str("<row>");
-                for v in row {
-                    if v.is_null() {
-                        body.push_str("<c/>");
-                    } else {
-                        body.push_str(r#"<c t="inlineStr"><is><t xml:space="preserve">"#);
-                        cell_text(&mut body, &v.to_text());
-                        body.push_str("</t></is></c>");
-                    }
-                    ensure!(size + body.len() <= 30 << 20, "Merged workbook too large");
-                }
-                body.push_str("</row>");
-            }
-            body.push_str("</sheetData>");
-            body.push_str(&marking);
-            body.push_str("</worksheet>");
-            size += body.len();
-            sheets.push((title, body));
-        }
-    }
-    office::save(h, "xlsx", name, folder, &workbook(sheets)?)
 }
 
 const NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -738,6 +695,9 @@ fn marking_prints_on_every_page() {
 }
 
 fn workbook(sheets: Vec<(String,String)>) -> Result<Vec<u8>> {
+    package(sheets, None, false)
+}
+fn package(sheets: Vec<(String,String)>, styles: Option<String>, mac: bool) -> Result<Vec<u8>> {
     use std::io::{Cursor, Write};
     ensure!(!sheets.is_empty(), "Missing worksheets");
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -760,7 +720,15 @@ fn workbook(sheets: Vec<(String,String)>) -> Result<Vec<u8>> {
         ),
     )?;
     let mut links = format!(r#"<Relationships xmlns="{rels}">"#);
-    let mut book = format!(r#"<workbook xmlns="{ns}" xmlns:r="{rel}"><sheets>"#);
+    let mut book = format!(r#"<workbook xmlns="{ns}" xmlns:r="{rel}">"#);
+    if mac { book.push_str(r#"<workbookPr date1904="1"/>"#); }
+    book.push_str("<sheets>");
+    let recalculate = styles.is_some();
+    if let Some(styles) = styles {
+        write("xl/styles.xml", &styles)?;
+        links.push_str(&format!(r#"<Relationship Id="styles" Type="{rel}/styles" Target="styles.xml"/>"#));
+        types.push_str(&format!(r#"<Override PartName="/xl/styles.xml" ContentType="{mime}.styles+xml"/>"#));
+    }
     for (i, (title, body)) in sheets.into_iter().enumerate() {
         let count = i + 1;
         let title = quick_xml::escape::escape(&title);
@@ -771,7 +739,9 @@ fn workbook(sheets: Vec<(String,String)>) -> Result<Vec<u8>> {
         write(&format!("xl/{path}"), &body)?;
     }
     write("[Content_Types].xml", &(types + "</Types>"))?;
-    write("xl/workbook.xml", &(book + "</sheets></workbook>"))?;
+    book.push_str("</sheets>");
+    if recalculate { book.push_str(r#"<calcPr calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"/>"#); }
+    write("xl/workbook.xml", &(book + "</workbook>"))?;
     write("xl/_rels/workbook.xml.rels", &(links + "</Relationships>"))?;
     let bytes = zip.finish()?.into_inner();
     ensure!(bytes.len() <= 16 << 20, "Workbook too large");
@@ -809,5 +779,5 @@ fn date_system_and_raw_matrix() {
     files.insert("xl/worksheets/days.xml".into(), br#"<worksheet><sheetData><row><c t="str"><v>45292</v></c><c><v>45292</v></c></row></sheetData></worksheet>"#.to_vec());
     let mut numeric = vec![];
     matrix(&files, Value::Int(0), Value::Null, Some(&mut numeric)).unwrap();
-    assert_eq!(numeric, [vec![false,true]]);
+    assert_eq!(numeric, [vec![None,Some(0)]]);
 }

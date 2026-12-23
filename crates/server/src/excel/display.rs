@@ -45,7 +45,7 @@ impl Styles {
         if !n.is_finite() { return None }
         let code = code.strip_suffix(";@").unwrap_or(code);
         // Excel shows 15 significant digits, so 2.6749999999999998 is 2.675 and rounds up
-        if code.contains('0') { number(&format!("{n:.14e}"), code) }
+        if code.contains('0') { formatted(n,code) }
         else { date(n, self.mac, code) }
     }
 }
@@ -59,6 +59,37 @@ fn builtin(id: u32) -> Option<&'static str> {
         22 => "m/d/yyyy h:mm", 45 => "mm:ss",
         _ => return None,
     })
+}
+
+// Keep the arithmetic in number(). Only decode simple literal affixes
+// around the placeholders. Conditions and locale-dependent codes fall back.
+fn formatted(n: f64, code: &str) -> Option<String> {
+    let mut sections = code.split(';');
+    let positive = sections.next()?;
+    let negative = sections.next();
+    let zero = sections.next();
+    let pattern = if n < 0. { negative.unwrap_or(positive) }
+        else if n == 0. { zero.unwrap_or(positive) } else { positive };
+    let first = pattern.find(['0','#'])?;
+    let end = pattern.rfind(['0','#','%'])?+1;
+    let literal = |s: &str| {
+        let mut chars = s.chars();
+        let mut out = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => loop { match chars.next()? { '"' => break, c => out.push(c) } },
+                '\\' => out.push(chars.next()?),
+                '$' | '£' | '€' | '¥' | '(' | ')' | ' ' | '-' | '+' => out.push(c),
+                _ => return None,
+            }
+        }
+        Some(out)
+    };
+    let prefix = literal(&pattern[..first])?;
+    let suffix = literal(&pattern[end..])?;
+    let digits = number(&format!("{:.14e}", n.abs()), &pattern[first..end])?;
+    let sign = if n < 0. && negative.is_none() && digits.bytes().any(|b| matches!(b,b'1'..=b'9')) { "-" } else { "" };
+    Some(format!("{sign}{prefix}{digits}{suffix}"))
 }
 
 // Round the decimal digits from the file, so 1.005 displays as 1.01 even
@@ -173,6 +204,14 @@ mod tests {
             ("0.125","0%","13%"), ("3.205E-2","0.00%","3.21%"),
             (".125","0.0000","0.1250"), ("9.99e2","00000","00999"),
         ] { assert_eq!(number(raw,code).as_deref(), Some(expected), "{raw} {code}"); }
+    }
+
+    #[test]
+    fn custom_number_sections() {
+        assert_eq!(formatted(-1234.5,"$#,##0.00;($#,##0.00)").as_deref(),Some("($1,234.50)"));
+        assert_eq!(formatted(7.,r#"0000" units""#).as_deref(),Some("0007 units"));
+        assert_eq!(formatted(-0.003,"0.00").as_deref(),Some("0.00"));
+        assert_eq!(formatted(5.,"[>1]0;0"),None);
     }
 
     #[test]
