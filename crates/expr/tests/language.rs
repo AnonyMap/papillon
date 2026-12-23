@@ -774,15 +774,37 @@ fn interval_text() {
 }
 
 #[test]
+fn xml_type_defaults_and_fragments() {
+    is(r#"toxml(a!pagingInfo(7, 4, a!sortInfo("zone", true)))"#,
+        r#"<PagingInfo xmlns="http://www.appian.com/ae/types/2009"><startIndex>7</startIndex><batchSize>4</batchSize><sort><field>zone</field><ascending>true</ascending></sort></PagingInfo>"#);
+    is(r#"toxml({3, 5}, true, "pin", "urn:box")"#,
+        "<pin xmlns=\"urn:box\">3</pin>\n<pin xmlns=\"urn:box\">5</pin>");
+    is("toxml({})", "");
+    let env = Env::root();
+    env.set("ri", "part", Value::from_json(&serde_json::json!({"$type":"{urn:gear}Cog","$v":{"mark":"<&"}})));
+    let xml = |expr| Ctx::new(&NullHost).run(expr, &env).unwrap().to_text();
+    assert_eq!(xml("toxml(ri!part)"), r#"<Cog xmlns="urn:gear"><mark>&lt;&amp;</mark></Cog>"#);
+    assert_eq!(xml(r#"toxml(ri!part, name:"wheel", namespace:"")"#), "<wheel><mark>&lt;&amp;</mark></wheel>");
+    fails(r#"toxml(a!fromJson("{""x/><y"":1}"))"#, "XML name");
+    fails(r#"toxml(7, namespace:char(2))"#, "XML");
+    fails(r#"toxml(7, name:"n²")"#, "XML name");
+    fails(r#"toxml(7, namespace:{1,2})"#, "must be text");
+    fails(r#"toxml(7, namespace:"http://www.w3.org/2000/xmlns/")"#, "Reserved");
+    fails(r#"toxml(repeat(101, rept("a", 100000)))"#, "10,000,000");
+}
+
+#[test]
 fn xml_values() {
-    is(r#"toxml("a < b & c > d")"#, "<value>a &lt; b &amp; c &gt; d</value>");
+    is(r#"toxml("a < b & c > d")"#, r#"<string xmlns="http://www.w3.org/2001/XMLSchema">a &lt; b &amp; c &gt; d</string>"#);
+    is(r#"a!toXml("a < b & c > d")"#, "<value>a &lt; b &amp; c &gt; d</value>");
     is(r#"toxml(a!map(due: date(2026,3,5), amounts: {1,2.25}), false, "order", "urn:x&y")"#,
         r#"<order xmlns="urn:x&amp;y"><due>2026-03-05</due><amounts><item>1</item><item>2.25</item></amounts></order>"#);
     is(r#"a!toXml(name: "box", format: true, value: {true, null})"#, "<box>\n  <item>true</item>\n  <item></item>\n</box>");
     let env = Env::root();
     env.set("ri", "row", Value::from_json(&serde_json::json!({"$type":"Part","$v":{"label":"A'B\"C"}})));
     assert_eq!(Ctx::new(&NullHost).run("toxml(ri!row)", &env).unwrap().to_text(), "<value><label>A&apos;B&quot;C</label></value>");
-    is("toxml(0.00000000001)", "<value>0.00000000001</value>");
+    is("toxml(0.00000000001)", r#"<double xmlns="http://www.w3.org/2001/XMLSchema">0.00000000001</double>"#);
+    is("a!toXml(0.00000000001)", "<value>0.00000000001</value>");
     fails(r#"toxml(1, false, "a/><b")"#, "XML name");
     fails(r#"toxml(rept("&", 2000000))"#, "10,000,000");
     fails(r#"toxml(char(1))"#, "XML");

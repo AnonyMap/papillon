@@ -214,9 +214,9 @@ export function upgradeButton(p, reload) {
   }, 'small');
 }
 
-export const confirmBox = (title, text, label = 'Continue') => new Promise(ok => {
+export const confirmBox = (title, text, label = 'Continue', dismiss = 'Cancel') => new Promise(ok => {
   const message = h('p', { id: uid() }, text);
-  const d = dialog(title, message, [['Cancel', () => ok(false)], [label, () => ok(true), 'danger']]);
+  const d = dialog(title, message, [[dismiss, () => ok(false)], [label, () => ok(true), 'danger']]);
   d.el.setAttribute('aria-describedby', message.id);
   d.el.addEventListener('close', () => ok(false));
 });
@@ -505,7 +505,19 @@ export function brand(s = {}) {
 }
 
 // Routing
-export function go(path, replace) { if (!canLeave()) return; history[replace ? 'replaceState' : 'pushState']({}, '', path); route(); }
+export function go(path, replace) {
+  if (!canLeave()) return;
+  // Carry the Home entry through a task chain. The search itself stays in session storage.
+  const { taskList, taskQuery } = history.state || {};
+  const state = {};
+  if (taskList && path.startsWith('/suite/tasks/')) Object.assign(state, { taskList, taskQuery });
+  if (taskList && location.pathname.startsWith('/suite/tasks/') && path === '/suite/') {
+    if (taskQuery) path += '?' + taskQuery;
+    state.fromTasks = taskList;
+  }
+  history[replace ? 'replaceState' : 'pushState'](state, '', path);
+  route();
+}
 let shown = location.href;
 let guard = null;
 /** `f` returns true while there are unsaved changes. */

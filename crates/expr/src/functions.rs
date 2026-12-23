@@ -1311,7 +1311,7 @@ pub fn call(ctx: &Ctx, n: &str, mut a: Vec<Value>, named: Fields, env: &Env) -> 
             let mac = if n == "hmacsha256" { hmac::<sha2::Sha256>(64, t(1).as_bytes(), t(0).as_bytes()) } else { hmac::<sha2::Sha512>(128, t(1).as_bytes(), t(0).as_bytes()) };
             Value::text(if t(2).eq_ignore_ascii_case("base64") { base64::engine::general_purpose::STANDARD.encode(mac) } else { mac.iter().map(|b| format!("{b:02x}")).collect() })
         }
-        "toxml" | "a!toxml" => crate::xml::write(&g(0), g(1).truthy(), &t(2), &t(3))?,
+        "toxml" | "a!toxml" => crate::xml::write(&g(0), g(1).truthy(), &g(2), &g(3), n == "a!toxml")?,
         "tojson" | "a!tojson" => { let mut j = g(0).to_plain_json(); if n == "a!tojson" && g(1).truthy() { prune(&mut j) } Value::text(j.to_string()) }
         "externalize" => {
             let v = g(0);

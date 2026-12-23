@@ -364,6 +364,23 @@ def exercise_activity_options(adm, ben, model, started, step, sql, sql_one, app)
     eq("cannot launch a regular task",ben("POST",post[:-1]+"2",{})[0],404)
     c,r = ben("POST",post,{})
     assert c==200,r
+    discarded = r["task"]
+    cancel = f"/suite/api/tasks/{discarded}/cancel"
+    copy = Screen(ben,kind="task",id=discarded)
+    eq("starter can discard a copy",copy.r["task"]["cancel"],True)
+    eq("no administrator override",Screen(adm,kind="task",id=discarded).r["task"]["cancel"],False)
+    eq("administrator cannot discard Ben's copy",adm("POST",cancel,{})[0],403)
+    main = int(sql_one(f"select id {tasks} and node=2"))
+    eq("ordinary task cannot be discarded",adm("POST",f"/suite/api/tasks/{main}/cancel",{})[0],403)
+    before = sql_one(f"select pvs from pp_process where id={pid}")
+    eq("cancel quick task",ben("POST",cancel,{})[0],200)
+    eq("cancel once",ben("POST",cancel,{})[0],409)
+    eq("cannot submit discarded copy",copy.send("Done")[0],409)
+    eq("one cancellation audit",sql_one(f"select username from pp_audit where action='task-cancel' and target='{discarded}'"),"ben")
+    eq("no outputs on cancel",sql_one(f"select pvs from pp_process where id={pid}"),before)
+    eq("only main wait remains",sql_one(f"select state->'tokens'->0->>'node' from pp_process where id={pid} and jsonb_array_length(state->'tokens')=1 and status='active'"),"2")
+    c,r = ben("POST",post,{})
+    assert c==200,r
     first = Screen(ben,kind="task",id=r["task"])
     c,r = ben("POST",post,{})
     assert c==200,r
@@ -371,7 +388,9 @@ def exercise_activity_options(adm, ben, model, started, step, sql, sql_one, app)
     eq("submit quick task",first.send("Done")[0],200)
     eq("outputs saved",sql_one(f"select pvs->>'answer' from pp_process where id={pid}"),"updated")
     eq("no second outgoing flow",sql_one(f"select count(*) {tasks} and node=2"),"1")
+    eq("lost launch rights also prevent cancellation",ben("POST",f"/suite/api/tasks/{r['task']}/cancel",{})[0],403)
     eq("assignment rechecked after a variable changes",ben("POST",post,{})[0],404)
+    eq("eligible administrator cannot cancel another starter's copy",adm("POST",f"/suite/api/tasks/{r['task']}/cancel",{})[0],403)
     eq("new assignee sees the action",adm("GET",get),(200,[dict(process=pid,node=1,name="Add update",processName="Optional updates")]))
     main = int(sql_one(f"select id {tasks} and node=2"))
     eq("main task finishes",Screen(adm,kind="task",id=main).send("Done")[0],200)
@@ -379,6 +398,24 @@ def exercise_activity_options(adm, ben, model, started, step, sql, sql_one, app)
     check("closed form cannot submit",stale.send("Done")[0]!=200)
     eq("Home says whether there are quick tasks",ben("GET","/suite/api/home")[1]["quickTasks"],False)
     eq("finished process cannot offer more work",adm("POST",post,{})[0],404)
+
+    started(quick,{})
+    race_pid = int(sql_one(f"select id from pp_process where model='{quick}' and status='active'"))
+    tid = ben("POST",f"/suite/api/processes/{race_pid}/quick/1",{})[1]["task"]
+    # An administrator can finish the copy while its starter tries to discard it.
+    screen = Screen(adm,kind="task",id=tid)
+    gate = Barrier(2)
+    def finish(discard):
+        gate.wait(timeout=10)
+        return (ben("POST",f"/suite/api/tasks/{tid}/cancel",{}) if discard else screen.send("Done"))[0]
+    with ThreadPoolExecutor(2) as pool:
+        done, cancelled = pool.map(finish,[False,True])
+    eq("only one of Done and Cancel wins",sorted([done,cancelled]),[200,409])
+    eq("winning status",sql_one(f"select status from pp_task where id={tid}"),"completed" if done==200 else "cancelled")
+    eq("only Done writes outputs",sql_one(f"select pvs->>'answer' from pp_process where id={race_pid}"),"updated" if done==200 else "")
+    eq("only Cancel writes its audit",sql_one(f"select count(*) from pp_audit where action='task-cancel' and target='{tid}'"),"1" if cancelled==200 else "0")
+    main = int(sql_one(f"select id from pp_task where process={race_pid} and node=2"))
+    eq("main flow still finishes after race",Screen(adm,kind="task",id=main).send("Done")[0],200)
 
 def exercise_process_races(adm, ben, b, model, started, step, param):
     section("Two engines advancing the same process")

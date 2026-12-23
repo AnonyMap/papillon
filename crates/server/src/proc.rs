@@ -435,11 +435,35 @@ fn task_with(h: &PHost, id: i64, lock: bool) -> Result<Task> {
     let Some(r) = r else { bail!("This task doesn't exist or isn't assigned to you") };
     match r.get::<_, String>(5).as_str() {
         "assigned" | "accepted" => {}
-        "cancelled" => return crate::http::deny(409, "This task was closed because its process was cancelled or went on without it"),
+        "cancelled" => return crate::http::deny(409, "This task was cancelled or its process went on without it"),
         _ => return crate::http::deny(409, "This task is already finished"),
     }
     if lock && r.get::<_,bool>(20) { return pause::stopped() }
     Ok(Task { held: r.get(20), can_go_back: r.get(17), restored: r.get(18), process_name: r.get(15), started: r.get::<_, chrono::DateTime<chrono::Utc>>(16).naive_utc(), priority: r.get(14), instance: r.get(13), types: r.get(12), version: r.get(7), shared: r.get(10), can_return: r.get(11), people: r.get(19), id, process: r.get(0), token: r.get(1), node: r.get(2), name: r.get(3), inputs: fields(&r.get(4)), model: model(h, r.get(6), r.get(7))?, pvs: fields(&r.get(8)), initiator: r.get(9) })
+}
+// A handoff or administrator access can let someone finish another person's copy,
+// but only its starter, still eligible to launch it, can discard it.
+pub fn cancellable_token(h: &PHost, t: &Task) -> Result<Option<usize>> {
+    if t.held || !t.model.nodes.iter().any(|n| n.id == t.node && n.quick_task) { return Ok(None) }
+    let row = h.c.borrow_mut().query_opt("select state from pp_process where id=$1 and status='active' and held_by='{}' and model_version=$2", &[&t.process, &t.version])?;
+    let Some(row) = row else { return Ok(None) };
+    let s: State = serde_json::from_value(row.get(0))?;
+    let Some(index) = s.tokens.iter().position(|x| x.id == t.token && x.node == t.node && x.state == "task" && x.quick_by.as_deref() == Some(&h.user.username)) else { return Ok(None) };
+    let scoped = with_types(h, &t.types)?;
+    scoped.pid.set(t.process);
+    let e = Engine { model: &t.model, host: &scoped, pid: t.process, initiator: t.initiator.clone(), started: t.started, name: t.process_name.clone() };
+    Ok(quick_name(&scoped, &e, &s, &t.pvs, t.node).map(|_| index))
+}
+
+pub fn cancel_quick(h: &PHost, id: i64) -> Result<()> {
+    // Same tree and task locks as completion. Remove just this wait, without
+    // evaluating outputs, following flows or running any other steps.
+    let t = task(h, id)?;
+    let Some(index) = cancellable_token(h, &t)? else { return crate::http::deny(403, "You cannot cancel this task") };
+    let mut c = h.c.borrow_mut();
+    c.execute("update pp_process set state=state #- array['tokens', $2] where id=$1", &[&t.process, &index.to_string()])?;
+    c.execute("update pp_task set status='cancelled', completed_at=now() where id=$1", &[&id])?;
+    crate::store::audit(&mut **c, &h.user.username, "task-cancel", &id.to_string(), &t.name)
 }
 pub fn handoff(h: &PHost, id: i64, action: &str, username: &str) -> Result<()> {
     use crate::http::deny;
