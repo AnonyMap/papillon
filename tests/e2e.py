@@ -7363,7 +7363,10 @@ def main():
     eq("a revoked token stops working", idp("GET", SC + "/Users")[0], 401)
     os.kill(a.pid(), signal.SIGKILL); bkey = Client(b, key=dk)
     eq("node b still serves after node a is killed", ana("GET", "/suite/api/home", node=b)[0], 200)
-    mail = until(lambda: [x for x in bkey("GET", "/suite/api/admin/outbox")[1] if x["subject"] == "Reminder 2" and x["status"] == "held"], 40); check("node b runs node a's timer and the email is held", mail and mail[0]["to"] == "ana@example.com" and mail[0]["subject"] == "Reminder 2", mail)
+    # Read from the table: the admin page lists only the newest 100
+    mail = until(lambda: sql_one("select recipients from pp_outbox where subject='Reminder 2' and status='held' limit 1"), 40)
+    check("node b runs node a's timer and the email is held", mail == "ana@example.com", (mail, sql_one("select count(*) filter (where id >= (select min(id) from pp_outbox where subject='Reminder 2')) || ' newer of ' || count(*) from pp_outbox")))
+    print("  outbox:", sql_one("select count(*) filter (where id >= (select min(id) from pp_outbox where subject='Reminder 2')) || ' since the reminder, of ' || count(*) from pp_outbox"))
     down = until(lambda: [n["name"] for n in bkey("GET", "/suite/api/admin/overview")[1]["nodes"] if not n["up"]], 45); eq("node a is reported down", down, ["node-a"])
     r = a.cli("start"); check("node a comes back after a crash", r.returncode == 0, r)
 
