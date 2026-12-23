@@ -355,7 +355,13 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
                 let full = full.rsplit(['/', '\\']).next().unwrap_or("file").to_string();
                 let (n, e) = full.rsplit_once('.').unwrap_or((&full, ""));
                 let id = uuid::Uuid::new_v4().to_string();
-                tx(app, &u, |h| crate::documents::insert(&app.cfg, &mut h.c.borrow_mut(), &id, n, e, None, &p.bytes, &u.username))?;
+                tx(app, &u, |h| {
+                    let mut c = h.c.borrow_mut();
+                    if let (Some(screen), Some(field)) = (r.q("screen"), r.q("field")) {
+                        ui::remember_upload(&mut c, &u.username, &screen, &field, &id, n)?;
+                    }
+                    crate::documents::insert(&app.cfg, &mut c, &id, n, e, None, &p.bytes, &u.username)
+                })?;
                 ids.push(json!({ "id": id, "name": full }));
             }
             Ok(Resp::json(json!(ids)))

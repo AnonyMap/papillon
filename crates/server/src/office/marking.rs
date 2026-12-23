@@ -39,6 +39,13 @@ pub(super) fn apply(files: &mut Parts, text: &str) -> Result<()> {
         _ => anyhow::bail!("Unsupported Word namespace for system marking"),
     };
     let main = doc.root_element().children().find(|n| n.has_tag_name((w,"body"))).context("Missing Word body")?;
+    // Word opens the part the package names, whatever else the file holds
+    if let Some(top) = files.get("_rels/.rels") {
+        let top = xml(top)?;
+        ensure!(top.descendants().filter(|n| n.attribute("Type").is_some_and(|t| t.ends_with("/officeDocument")))
+            .all(|n| n.attribute("Target").is_some_and(|t| t.trim_start_matches("./").trim_start_matches('/') == "word/document.xml")),
+            "The template's main document has to be word/document.xml. Save it again in Word");
+    }
     let rel = files.remove(RELS).unwrap_or_else(|| format!(r#"<Relationships xmlns="{PACKAGE}/relationships"/>"#).into_bytes());
     let types = files.remove(TYPES).unwrap_or_else(|| format!(r#"<Types xmlns="{PACKAGE}/content-types"/>"#).into_bytes());
     let relationships = xml(&rel)?;
@@ -55,9 +62,11 @@ pub(super) fn apply(files: &mut Parts, text: &str) -> Result<()> {
     let mut total: usize = files.values().map(Vec::len).sum();
     for section in main.descendants().filter(|n| n.has_tag_name((w,"sectPr")) &&
         n.parent().is_some_and(|p| p == main || p.has_tag_name((w,"pPr"))) &&
-        !n.ancestors().any(|a| a.has_tag_name((w,"pPrChange")))) {
+        // Not an earlier version of one, nor one inside a text box, which Word ignores
+        !n.ancestors().any(|a| a.has_tag_name((w,"pPrChange")) || a.has_tag_name((w,"txbxContent")))) {
         first.get_or_insert(section);
         for node in section.children() {
+            if node.tag_name().namespace() != Some(w) { continue }
             let (kind, root) = match node.tag_name().name() {
                 "headerReference" => ("header","hdr"), "footerReference" => ("footer","ftr"), _ => continue,
             };
@@ -162,4 +171,22 @@ fn no_sections_or_empty_sections_get_both_variants() {
             assert_eq!(doc.descendants().filter(|n| n.has_tag_name((w,name)) && n.attribute((r,"id")).is_some()).count(),3);
         }
     }
+}
+
+#[test]
+fn a_template_cannot_hide_its_real_section_or_document() {
+    let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let files = |body: &str, main: &str| -> Parts { [
+        ("word/document.xml", format!(r#"<w:document xmlns:w="{w}" xmlns:r="{R}" xmlns:x="urn:x"><w:body>{body}</w:body></w:document>"#)),
+        ("_rels/.rels", format!(r#"<Relationships xmlns="{PACKAGE}/relationships"><Relationship Id="a" Type="{R}/officeDocument" Target="{main}"/></Relationships>"#)),
+    ].into_iter().map(|(k, v)| (k.to_string(), v.into_bytes())).collect() };
+    let body = r#"<w:p><w:r><w:txbxContent><w:p><w:pPr><w:sectPr/></w:pPr></w:p></w:txbxContent></w:r></w:p>
+        <w:sectPr><x:headerReference w:type="default" r:id="no"/></w:sectPr>"#;
+    let mut marked = files(body, "word/document.xml");
+    apply(&mut marked, "SECRET").unwrap();
+    let doc = xml(&marked["word/document.xml"]).unwrap();
+    let real = doc.descendants().filter(|n| n.has_tag_name((w,"sectPr"))).last().unwrap();
+    assert_eq!(real.children().filter(|n| n.has_tag_name((w,"headerReference")) || n.has_tag_name((w,"footerReference"))).count(), 6);
+    assert!(apply(&mut files(body, "/word/document.xml"), "SECRET").is_ok());
+    assert!(apply(&mut files(body, "word/real.xml"), "SECRET").unwrap_err().to_string().contains("word/document.xml"));
 }

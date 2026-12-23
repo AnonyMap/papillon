@@ -63,7 +63,8 @@ async function elsewhere(e) {
   popMenu(at, ['Go to', ['shapes', product('designer'), () => go('/suite/design')], session.user.role === 'admin' && ['cog', 'Admin Console', tab('/suite/admin')], ['home', 'Home and tasks', tab('/suite/')], sites.length > 0 && null, sites.length > 0 && 'Sites', ...sites.map(s => ['window', s.name, tab('/suite/sites/' + enc(s.url))]), null, ['info', 'About Papillon', () => dialog('About Papillon', [h('p', {}, `Papillon ${session.version || ''}`), h('p', { class: 'muted' }, 'An open source low-code platform, under the MIT licence. It isn’t made or endorsed by Appian.')])]]);
 }
 const recent = () => { try { return JSON.parse(localStorage.getItem('pp-recent')) || []; } catch { return []; } };
-const visited = (o, app) => localStorage.setItem('pp-recent', JSON.stringify([{ uuid: o.uuid, kind: o.kind, name: o.name, app }, ...recent().filter(r => r.uuid !== o.uuid)].slice(0, 12)));
+// Only ids, as they stay in the browser after signing out
+const visited = (o, app) => localStorage.setItem('pp-recent', JSON.stringify([{ uuid: o.uuid, app }, ...recent().filter(r => r.uuid !== o.uuid).map(({ uuid, app }) => ({ uuid, app }))].slice(0, 12)));
 async function switcher() {
   const all = await stay(objects()), old = recent().map(r => { const o = all.find(x => x.uuid === r.uuid); return o && { ...o, app: r.app }; }).filter(Boolean);
   const q = input('', { type: 'search', placeholder: 'Name of an object', 'aria-label': 'Find an object' }), out = h('div', { class: 'pal switch' }), hint = h('p', { class: 'muted' }); let at = 0;

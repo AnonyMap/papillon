@@ -106,6 +106,127 @@ def contend(a, b, actions):
         assert code in (200,400,403,409,503) and not re.search(r"database error|db error|deadlock detected|SQLSTATE",str(body),re.I), (code,body)
     return [code for code, _ in replies]
 
+def exercise_form_changes(adm, ben, app, model, started, step, sql_one):
+    section("Inheriting process priority")
+    form = dict(expression='a!formLayout(label:pp!priority & "/" & tp!priority,buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',inputs=[])
+    uid = model("Priority choices",[],[step(0,"core.0","Start",[1,2]),
+        step(1,"internal.17","Use process",[3],assignees=[dict(kind="user",value="ben")],form=form),
+        step(2,"internal.17","Keep normal",[3],priority=1,assignees=[dict(kind="user",value="ben")],form=form),
+        step(3,"core.1","End",[])])
+    path = "/suite/api/studio/objects/" + uid
+    obj = adm("GET",path)[1]
+    obj["model"]["priority"] = 0
+    eq("publish High",adm("PUT",path,dict(version=obj["version"],model=obj["model"]))[0],200)
+    started(uid,{})
+    tasks = {t["name"]:t for t in ben("GET","/suite/api/tasks")[1]}
+    for name, priority, label in [("Use process",0,"High/High"),("Keep normal",1,"High/Normal")]:
+        eq(name,tasks[name]["priority"],priority)
+        screen = Screen(ben,kind="task",id=tasks[name]["id"])
+        check(name+" on form",label in screen.text(),screen.r)
+        eq(name+" submitted",screen.send("Done")[0],200)
+
+    section("Editing an upload before submission")
+    expr = """a!localVariables(local!doc:null,local!note:null,{
+        a!fileUploadField(label:"Proof",value:local!doc,saveInto:local!doc,
+            documentActions:{"DOWNLOAD","PREVIEW","EDIT_NAME","EDIT_DESCRIPTION"},
+            fileNames:"Proof: " & fv!file.name,fileDescriptions:"Original " & fv!file.name),
+        a!fileUploadField(label:"Note",value:local!note,saveInto:local!note,documentActions:"EDIT_DESCRIPTION"),
+        a!buttonWidget(label:"Submit",submit:true)})"""
+    form = Screen(adm,kind="preview",expression=expr)
+    def upload(label, name):
+        field = find(form.ui,labelled(label))["#id"]
+        path = "/suite/api/documents?screen=" + enc(form.r["screen"]) + "&field=" + enc(field)
+        code, files = adm.form(path,{},[(name,b"small")])
+        assert code == 200,files
+        return files[-1]["id"]
+    def edit(screen,label,doc,action,text):
+        code, r = adm("POST","/suite/api/event",dict(screen=screen.r["screen"],revision=screen.r["revision"],
+            id=find(screen.ui,labelled(label))["#id"],editUpload=dict(document=doc,action=action,text=text)))
+        if code == 200: screen.ui,screen.r["revision"] = r["ui"],r["revision"]
+        return code
+    proof = lambda: find(form.ui,labelled("Proof"))["value"]
+    doc = upload("Proof","ticket.txt")
+    stored = lambda: sql_one(f"select name,ext,description from pp_document where id='{doc}'")
+    eq("attach scoped upload",form.send("Proof",[doc])[0],200)
+    eq("generated name and description",proof()["upload"],dict(name="Proof_ ticket",description="Original ticket"))
+    eq("no paths",edit(form,"Proof",doc,"EDIT_NAME","../test"),400)
+    eq("no empty names",edit(form,"Proof",doc,"EDIT_NAME","   "),400)
+    eq("rename",edit(form,"Proof",doc,"EDIT_NAME","Checked"),200)
+    eq("describe",edit(form,"Proof",doc,"EDIT_DESCRIPTION","For review"),200)
+    eq("edits stay on the form",(proof()["label"],proof()["upload"]["description"],stored()),("Checked","For review","Proof_ ticket|txt|"))
+    other = Screen(adm,kind="preview",expression=expr)
+    eq("same uploader attaches to another form",other.send("Note",[doc])[0],200)
+    eq("no edits from another form",edit(other,"Note",doc,"EDIT_DESCRIPTION","wrong"),400)
+    note = upload("Note","note.txt")
+    eq("attach to second field",form.send("Note",[note])[0],200)
+    eq("only offered actions",edit(form,"Note",note,"EDIT_NAME","wrong"),400)
+    eq("only files on this field",edit(form,"Proof",note,"EDIT_NAME","wrong"),400)
+    eq("second draft",edit(form,"Note",note,"EDIT_DESCRIPTION","Discard me"),200)
+    eq("remove draft",form.send("Note",[])[0],200)
+    eq("removed upload cannot be edited",edit(form,"Note",note,"EDIT_DESCRIPTION","wrong"),400)
+    eq("reattach without old draft",form.send("Note",[note])[0],200)
+    eq("no editing after removal",edit(form,"Note",note,"EDIT_DESCRIPTION","wrong"),400)
+    eq("submit edits",form.send("Submit")[0],200)
+    eq("removed edits discarded",sql_one(f"select length(description) from pp_document where id='{note}'"),"0")
+    eq("edited metadata and original extension",stored(),"Checked|txt|For review")
+    eq("submission retires editing rights",edit(form,"Proof",doc,"EDIT_NAME","wrong"),400)
+
+    section("Record action completion belongs to one screen")
+    api = "/suite/api/studio/objects"
+    target = model("CFX Start",[("cancel","Boolean")],[step(0,"core.0","Start",[1]),step(1,"core.1","End",[])])
+    obj = adm("GET",api+"/"+target)[1]
+    obj["model"]["startForm"] = dict(expression="""a!localVariables(local!name:null,a!formLayout(
+        contents:a!textField(label:"Name",value:local!name,saveInto:local!name,required:true),
+        buttons:a!buttonLayout(primaryButtons:{
+            a!buttonWidget(label:"Finish",submit:true),
+            a!buttonWidget(label:"Cancel",submit:true,validate:false,value:true,saveInto:pv!cancel)})))""",inputs=[])
+    code, r = adm("PUT",api+"/"+target,dict(version=obj["version"],model=obj["model"]))
+    assert code == 200,r
+    code, rt = adm("POST",api,dict(kind="recordType",name="CFX Card",app=app,table="cfx_card",
+        fields=[dict(name="id",type="Integer",key=True),dict(name="title",type="Text")]))
+    assert code == 200,rt
+    code, r = adm("PUT",api+"/"+rt["uuid"],dict(version=1,lists=dict(actions=[dict(key="addCard",title="Add card",target=target,list=True)])))
+    assert code == 200,r
+    expr = """a!localVariables(local!n:1,
+        local!copy:a!refreshVariable(value:local!n,refreshOnReferencedVarChange:false,refreshAfter:"RECORD_ACTION"),
+        {a!integerField(label:"Edit",value:local!n,saveInto:local!n),
+         a!textField(label:"Copy",value:local!copy),
+         a!recordActionField(actions:a!recordActionItem(action:'recordType!CFX Card.actions.addCard'))})"""
+    parent, other = [Screen(adm,kind="preview",expression=expr) for _ in range(2)]
+    for screen in (parent,other): assert screen.send("Edit",7)[0] == 200
+    def launch():
+        code,r = parent.send(lambda v:v.get("#t")=="recordActionItem")
+        assert code == 200,r
+        return r["start"]
+    def refresh(screen,action):
+        code,r = adm("POST","/suite/api/event",dict(screen=screen.r["screen"],revision=screen.r["revision"],refresh=True,recordAction=action))
+        assert code == 200,r
+        screen.r["revision"] = r["revision"]
+        return str(find(r["ui"],labelled("Copy"))["value"])
+    def press(child,label,value=None):
+        control = find(child["ui"],labelled(label))
+        code,r = adm("POST","/suite/api/event",dict(screen=child["screen"],revision=child["revision"],id=control["#id"],value=value,key=label))
+        assert code == 200,r
+        if "ui" in r: child.update(r)
+        return r
+    abandoned, cancelled, sent = launch(), launch(), launch()
+    eq("opening actions grants no refresh",refresh(parent,True),"1")
+    eq("knowing the child screen is not enough",refresh(parent,sent["screen"]),"1")
+    check("incomplete form stays open",press(sent,"Finish").get("problems"))
+    eq("failed validation grants no refresh",refresh(parent,sent["screen"]),"1")
+    assert press(cancelled,"Cancel")["done"]
+    eq("cancel grants no refresh",refresh(parent,cancelled["screen"]),"1")
+    press(sent,"Name","Ada")
+    assert press(sent,"Finish")["done"]
+    eq("another screen cannot use it",refresh(other,sent["screen"]),"1")
+    eq("abandoned action cannot use it",refresh(parent,abandoned["screen"]),"1")
+    eq("one completion refreshes the originating screen",refresh(parent,sent["screen"]),"7")
+    assert parent.send("Edit",9)[0] == 200
+    assert press(sent,"Finish")["done"]
+    eq("replayed submit and refresh do not refresh twice",refresh(parent,sent["screen"]),"7")
+    forged = {"#recordActionParent":parent.r["screen"],"#recordActionsDone":[sent["screen"]]}
+    eq("a client cannot seed completion state",Screen(adm,kind="preview",expression=expr,**forged).status,400)
+
 def exercise_activity_options(adm, ben, model, started, step, sql, sql_one):
     section("Recurring activities")
     tick = model("Scheduled activity", [("runs","Integer")], [
@@ -4815,6 +4936,7 @@ def main():
     check("with a new child",pid18(child18)!=child_id and sql_one(f"select status from pp_process where id={parent_id}")=="active")
     cancel18(parent_id)
     exercise_activity_options(adm,ben,model,started,step,sql,sql_one)
+    exercise_form_changes(adm,ben,app,model,started,step,sql_one)
     exercise_process_races(adm,ben,b,model,started,step,P_)
     exercise_record_races(adm,b,model,step,P_)
     section("Waits that end")
@@ -6679,7 +6801,8 @@ def main():
         local!tick:a!refreshVariable(value:local!n,refreshOnReferencedVarChange:false,refreshInterval:0.5),
         local!after:a!refreshVariable(value:local!n,refreshOnReferencedVarChange:false,refreshAfter:"RECORD_ACTION"),
         {a!integerField(label:"Edit",value:local!n,saveInto:local!n),
-         a!textField(label:"Copies",value:local!tick&"/"&local!after)})""")
+         a!textField(label:"Copies",value:local!tick&"/"&local!after),
+         a!recordActionField(actions:a!recordActionItem(action:'recordType!EQ Visit.actions.edit',identifier:1))})""")
     check("server schedules half-minute refresh", 0 < timer.r["refreshMs"] <= 30000)
     eq("edit leaves interval and action copies alone",timer.send("Edit",7)[1]["ui"][1]["value"],"1/1")
     sid = timer.r["screen"]
@@ -6687,11 +6810,13 @@ def main():
         return adm("POST","/suite/api/event",dict(screen=sid,revision=rev,refresh=True,**extra),node=b)
     early = refresh_screen(1)[1]
     eq("early refresh is inert",(early["revision"],early["ui"][1]["value"]),(1,"1/1"))
-    eq("a record action refresh needs an action opened from the screen",refresh_screen(1,recordAction=True)[1]["ui"][1]["value"],"1/1")
-    assert sql(f"""update pp_ui set source=source || '{{"#recordActionsOpened": 1}}'::jsonb where id='{sid}'""")
-    action_refresh = refresh_screen(1,recordAction=True)[1]
+    eq("a record action refresh needs a completed action",refresh_screen(1,recordAction=True)[1]["ui"][1]["value"],"1/1")
+    child = timer.send(lambda v:v.get("#t")=="recordActionItem")[1]["start"]
+    finish = find(child["ui"],labelled("Finish"))
+    assert adm("POST","/suite/api/event",dict(screen=child["screen"],id=finish["#id"]))[1]["done"]
+    action_refresh = refresh_screen(1,recordAction=child["screen"])[1]
     eq("record action updates only its copy",action_refresh["ui"][1]["value"],"1/7")
-    eq("the opened action is used up",sql_one(f"select source->>'#recordActionsOpened' from pp_ui where id='{sid}'"),"0")
+    eq("the completed action is used up",refresh_screen(2,recordAction=child["screen"])[1]["revision"],2)
     # Move just the deadline into the past, without sleeping or changing the clock.
     assert sql(f"update pp_ui set state=jsonb_set(state,array[(select key from jsonb_each(state) where value ? 'tick'),'tick','2','1'],'0') where id='{sid}'")
     tick = refresh_screen(2)[1]

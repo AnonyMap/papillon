@@ -67,6 +67,17 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub visits_trimmed: Option<bool>,
     #[serde(default)] pub paths: BTreeMap<i64, BTreeMap<i64, i64>>,
     pub next: i64, pub tokens: Vec<Token>, #[serde(default)] pub arrived: BTreeMap<i64, Vec<i64>>, #[serde(default)] pub done: BTreeMap<i64, i64>, #[serde(default)] pub log: Vec<(i64, String, String)> }
+impl State {
+    /// Retire all routes, including partial joins. Keep history and token numbers.
+    pub fn cancel(&mut self) {
+        self.tokens.clear();
+        self.quick.clear();
+        for arrivals in self.arrived.values_mut() { arrivals.clear(); }
+        self.join_times.clear();
+        self.first.clear();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow { Active, Completed, Failed }
 
@@ -156,6 +167,9 @@ impl<'a> Engine<'a> {
     }
     fn node(&self, id: i64) -> R<&'a Node> { self.model.nodes.iter().find(|n| n.id == id).ok_or_else(|| ExprError::new("The flow leads to a step that doesn't exist")) }
 
+    fn task_priority(&self, n: &Node, t: &Token) -> i64 {
+        t.priority.or(n.priority).or_else(|| self.model.priority.filter(|_| n.kind == "internal.17")).unwrap_or(crate::model::NORMAL)
+    }
     pub fn env(&self, pvs: &Fields, t: Option<&Token>) -> Env {
         let e = Env::root();
         for (k, v) in pvs { e.set("pv", k, v.clone()); }
@@ -165,7 +179,7 @@ impl<'a> Engine<'a> {
             e.set("tp", "id", Value::Int(t.id));
             if let Ok(n) = self.node(t.node) {
                 e.set("tp", "name", Value::text(&n.name));
-                e.set("tp", "priority", Value::text(crate::model::priority_name(t.priority.or(n.priority).unwrap_or(crate::model::NORMAL))));
+                e.set("tp", "priority", Value::text(crate::model::priority_name(self.task_priority(n, t))));
             }
             e.set("tp", "instanceindex", Value::Int(t.instance.map_or(1, |i| i.0)));
             e.set("tp", "starttime", Value::DateTime(self.host.now()));
@@ -191,8 +205,7 @@ impl<'a> Engine<'a> {
             let Some(i) = s.tokens.iter().position(|t| t.state == "ready") else {
                 let waiting = s.arrived.iter().any(|(id,a)| !a.is_empty() && self.node(*id).is_ok_and(|n| n.join == Join::All || matches!(n.kind.as_str(), "core.2" | "core.5")));
                 if !waiting && s.tokens.iter().all(|t| t.quick_by.is_some()) {
-                    s.tokens.clear();
-                    s.quick.clear();
+                    s.cancel();
                     return Flow::Completed
                 }
                 return if s.tokens.iter().any(|t| t.state == "error") { Flow::Failed } else { Flow::Active };
@@ -311,6 +324,10 @@ impl<'a> Engine<'a> {
                 _ => false,
             };
             if stop { s.tokens.retain(|x| x.id != t.id); return Ok(false) }
+            // Earlier runs nobody has finished. The wait for the next run isn't one of them
+            let open = |x: &Token| x.node == n.id && x.id != t.id && x.occurrence.is_none() && x.state != "timer";
+            let left = s.tokens.iter().filter(|x| open(x)).count();
+            if left >= 1000 && n.reentry.is_empty() { return Err(ExprError::new("1,000 earlier runs of this step are still open. Finish some, then resume it")) }
             if !last {
                 let due = self.due(&ctx, &Timer { amounts: r.amounts.clone(), ..Default::default() }, &env)?;
                 if due < now + Duration::seconds(1) { return Err(ExprError::new("Repeat at least one second apart")) }
@@ -325,6 +342,15 @@ impl<'a> Engine<'a> {
                     next.occurrence = Some(run + 1);
                     next.state = "timer".into();
                 }
+            }
+            if left > 0 && n.reentry == "keep" {
+                s.tokens.retain(|x| x.id != t.id);
+                self.log(s, n.id, "not started again", &n.name);
+                return Ok(false)
+            }
+            if left > 0 && n.reentry == "replace" {
+                s.tokens.retain(|x| !open(x));
+                self.log(s, n.id, "replaced", &n.name);
             }
             s.tokens.iter_mut().find(|x| x.id == t.id).unwrap().occurrence = None;
             return Ok(false)
@@ -370,7 +396,7 @@ impl<'a> Engine<'a> {
             "core.1" => {
                 s.tokens.retain(|x| x.id != t.id);
                 self.completed(s, n, t);
-                if n.terminate { s.quick.clear(); s.tokens.clear(); return Ok(true) }
+                if n.terminate { s.cancel(); return Ok(true) }
                 return Ok(false);
             }
             "core.2" | "core.5" => {
@@ -448,7 +474,7 @@ impl<'a> Engine<'a> {
                     Some(d) => Some(self.due(&ctx, &Timer { amounts: vec![(d.unit.clone(), d.amount.clone())], ..Default::default() }, &env)?),
                     None => None,
                 };
-                self.host.create_task(TaskSpec { token: t.id, node: n.id, name, assignees: who, inputs, deadline, notify: n.notify, priority: t.priority.or(n.priority).unwrap_or(crate::model::NORMAL) })?;
+                self.host.create_task(TaskSpec { token: t.id, node: n.id, name, assignees: who, inputs, deadline, notify: n.notify, priority: self.task_priority(n, t) })?;
                 self.limit(s, n, t, &ctx, &env)?;
                 for (i, e) in n.escalations.iter().enumerate() { self.host.set_escalation(t.id, i, self.due(&ctx, &Timer { amounts: e.amounts.clone(), ..Default::default() }, &env)?)?; }
                 wait(s, "task");
@@ -599,8 +625,9 @@ impl<'a> Engine<'a> {
 
     /// Completes a waiting or running step with its results, saves outputs and moves on.
     pub fn finish(&self, s: &mut State, pvs: &mut Fields, t: &Token, ac: Fields) -> R<bool> {
+        let Some(t) = s.tokens.iter().find(|x| x.id == t.id && x.state == t.state).cloned() else { return Ok(false) };
         // The person who submitted a task remains its owner, even on designer-run mappings.
-        self.as_actor(t.node, |e| e.outputs(s, pvs, t, &self.host.user(), ac))
+        self.as_actor(t.node, |e| e.outputs(s, pvs, &t, &self.host.user(), ac))
     }
     fn outputs(&self, s: &mut State, pvs: &mut Fields, t: &Token, owner: &str, ac: Fields) -> R<bool> {
         let n = self.node(t.node)?;
@@ -711,6 +738,9 @@ impl<'a> Engine<'a> {
                     k.exception_to = None;
                     k.correlation.clear();
                     k.results = None;
+                    // Its escalations start over too
+                    k.sent.clear();
+                    k.priority = None;
                 }
                 k.state = "ready".into();
                 k.message.clear();
@@ -832,19 +862,21 @@ impl<'a> Engine<'a> {
         let people = |l: &[crate::model::Assignee]| -> R<Vec<Value>> { let mut v = vec![]; for a in l { match a.kind.as_str() { "expression" => v.extend(self.eval(&ctx, &a.value, &env)?.items()), k => v.push(Value::obj(k, &a.value)) } } v.retain(|x| !x.is_empty()); Ok(v) };
         let (reassign, email) = (people(&e.reassign)?, people(&e.email)?);
         let message = if e.message.trim_start().starts_with('=') { self.eval(&ctx, &e.message, &env)?.to_text() } else { e.message.clone() };
-        let now = t.priority.or(n.priority).unwrap_or(crate::model::NORMAL);
+        let now = self.task_priority(n, t);
         let priority = match e.priority.as_str() { "raise" => Some((now - 1).max(0)), "lower" => Some((now + 1).min(2)), "high" => Some(0), "normal" => Some(1), "low" => Some(2), _ => None };
-        if let Some(m) = &e.send {
+        // A message that can't be sent doesn't keep the task from moving on to someone else
+        let sent = e.send.as_ref().map_or(Ok(()), |m| {
             let inputs = [("ProcessModel".into(), self.eval(&ctx, &m.process_model, &env)?),
                 ("Correlation".into(), self.eval(&ctx, &m.correlation, &env)?),
                 ("Body".into(), self.eval(&ctx, &m.body, &env)?)].into_iter().collect();
-            self.host.smart_service("papillon.send-message", &inputs)?;
-        }
+            self.host.smart_service("papillon.send-message", &inputs).map(|_| ())
+        });
         self.host.escalate(t.id, reassign, email, message, priority)?;
         if let Some(x) = s.tokens.iter_mut().find(|x| x.id == t.id) {
             if priority.is_some() { x.priority = priority }
             if e.send.is_some() { x.sent.push(index) }
         }
+        if let Err(e) = sent { self.log(s, n.id, "error", &format!("{}: the escalation's message wasn't sent. {e}", n.name)); }
         self.log(s, n.id, "escalated", &n.name);
         Ok(true)
     }

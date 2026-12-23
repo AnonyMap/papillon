@@ -1011,14 +1011,44 @@ fn escalation_sends_once_after_success() {
     let h = H::default();
     let (mut s, mut p, _) = go(&m, &h, &[]);
     let (e, id) = (eng(&m, &h), s.tokens[0].id);
-    *h.fail.borrow_mut() = true;
-    assert!(e.escalate(&mut s, &mut p, id, 0).is_err());
-    assert_eq!(s.tokens[0].priority, None);
-    *h.fail.borrow_mut() = false;
     assert!(e.escalate(&mut s, &mut p, id, 0).unwrap());
     assert_eq!(s.tokens[0].priority, Some(0));
     assert!(!e.escalate(&mut s, &mut p, id, 0).unwrap());
     assert_eq!(*h.services.borrow(), ["papillon.send-message"]);
+    // Started over, the task escalates again
+    e.repair(&mut s, id, "restart", None).unwrap();
+    e.run(&mut s, &mut p);
+    let id = s.tokens[0].id;
+    assert_eq!(s.tokens[0].priority, None);
+    // A message that can't go out is noted, and the rest of the escalation still happens
+    *h.fail.borrow_mut() = true;
+    assert!(e.escalate(&mut s, &mut p, id, 0).unwrap());
+    assert_eq!(s.tokens[0].priority, Some(0));
+    assert!(s.log.iter().any(|(_, what, why)| what == "error" && why.contains("wasn't sent. offline")), "{:?}", s.log);
+}
+
+#[test]
+fn a_repeating_task_nobody_finishes_keeps_its_reentry_rule_and_a_limit() {
+    for (rule, wakes, open) in [("keep", 5, 1), ("replace", 5, 1), ("", 1003, 1001)] {
+        let mut task = n(1, "internal.17", &[]);
+        task.assignees = vec![Assignee { kind: "user".into(), value: "ana".into() }];
+        task.timers = vec![Timer { amounts: vec![("hours".into(), "1".into())], ..Default::default() }];
+        task.repeat = Some(Repeat { amounts: vec![("minutes".into(), "5".into())], ..Default::default() });
+        task.reentry = rule.into();
+        let m = Model { nodes: vec![n(0, "core.0", &[1]), task], ..Default::default() };
+        let h = H::default();
+        let (mut s, mut p, _) = go(&m, &h, &[]);
+        let e = eng(&m, &h);
+        for _ in 0..wakes {
+            let Some(id) = s.tokens.iter().find(|t| t.state == "timer").map(|t| t.id) else { break };
+            e.timer(&mut s, &mut p, id).unwrap();
+            e.run(&mut s, &mut p);
+        }
+        // The one past the limit waits as a failed step, and no further run is due
+        assert_eq!(s.tokens.iter().filter(|t| t.state != "timer").count(), open, "{rule}");
+        assert_eq!(s.tokens.iter().any(|t| t.state == "timer"), !rule.is_empty());
+        assert_eq!(h.tasks.borrow().len(), if rule == "replace" { 5 } else { open.min(1000) });
+    }
 }
 
 #[test]
@@ -1050,4 +1080,38 @@ fn quick_tasks_use_the_lane_and_never_hold_the_process_open() {
     assert!(s.tokens.is_empty() && s.quick.is_empty());
     m.nodes[1].quick_task = false;
     assert!(!parse(&write(&xml, &m).unwrap()).unwrap().nodes[1].quick_task);
+}
+
+#[test]
+fn inherited_priority_survives_edits_without_changing_legacy_tasks() {
+    let (_, xml) = blank("Priority", "", "");
+    let mut m = parse(&xml).unwrap();
+    m.priority = Some(2);
+    m.nodes = vec![n(0, "core.0", &[1, 2]), n(1, "internal.17", &[]), n(2, "internal.17", &[])];
+    for t in &mut m.nodes[1..] {
+        t.assignees.push(Assignee { kind: "user".into(), value: "ana".into() });
+        t.escalations.push(Escalation { priority: "raise".into(), ..Default::default() });
+    }
+    let xml = write(&xml, &m).unwrap();
+    let m = parse(&xml).unwrap();
+    let h = H::default();
+    let (mut s, mut p, _) = go(&m, &h, &[]);
+    let e = eng(&m, &h);
+    assert_eq!(e.env(&p, Some(&s.tokens[0])).get("tp", "priority").unwrap().value.to_text(), "Low");
+    let id = s.tokens[0].id;
+    assert!(e.escalate(&mut s, &mut p, id, 0).unwrap());
+    assert_eq!(s.tokens[0].priority, Some(NORMAL));
+
+    let old = xml.replace("<papillonInheritPriority>true</papillonInheritPriority>", "");
+    let mut m = parse(&old).unwrap();
+    assert!(m.nodes[1..].iter().all(|t| t.priority == Some(NORMAL)));
+    assert_eq!(write(&old, &m).unwrap(), old);
+    m.nodes[1].priority = None;
+    let edited = write(&old, &m).unwrap();
+    let mut m = parse(&edited).unwrap();
+    assert_eq!((m.nodes[1].priority, m.nodes[2].priority), (None, Some(NORMAL)));
+    m.nodes[2].priority = None;
+    assert_eq!(parse(&write(&edited, &m).unwrap()).unwrap().nodes[2].priority, None);
+    m.priority = Some(3);
+    assert!(write(&edited, &m).is_err());
 }

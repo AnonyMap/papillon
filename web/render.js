@@ -1,6 +1,6 @@
 // Draws an evaluated interface. Every component arrives as {"#t": type, "#id": id, ...}.
 import { styledEditor, styledText, keepEditor } from './styled.js';
-import { inUse, timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog, confirmBox } from './core.js';
+import { inUse, timeZone, fill, h, icon, api, act, session, uid, toast, select, dialog, confirmBox, popMenu, field } from './core.js';
 
 export const list = v => v == null ? [] : Array.isArray(v) ? v : [v];
 /** Milliseconds as days and time, the way expressions show an interval: 1 02:03:04 */
@@ -435,15 +435,40 @@ function fileButton(v, label, onclick, input) {
 function upload(v, cx) {
   const id = v['#id'], pending = cx.uploads?.get(id);
   const cur = list(v.value), actions = list(v.documentActions);
-  const file = d => {
-    if (cx.go?.portalPage) return 'Uploaded file';
-    const label = d.label || 'Document';
-    const download = v.documentActions == null || actions.includes('DOWNLOAD');
-    return [download ? h('a', { href: imageSource(d) }, label) : label,
-      actions.includes('PREVIEW') && h('button', { type: 'button', class: 'linkish', disabled: v.disabled,
-        onclick: () => dialog(label, viewer({ document: d, height: 'EXTRA_TALL', hideDownload: !download }, cx), [], 'big') }, 'Preview')];
+  const edit = (d, action) => {
+    const name = action === 'EDIT_NAME', title = name ? 'Edit name' : 'Edit description';
+    const control = h(name ? 'input' : 'textarea', { value: (name ? d.upload.name : d.upload.description) ?? '', maxlength: name ? 200 : 4000, rows: name ? null : 4 });
+    const screen = names.closest('.screen');
+    const box = dialog(title, field(name ? 'File name without extension' : 'Description', control), [
+      ['Cancel', () => {}], ['Save', async () => {
+        if (name && (!control.value.trim() || /^\.{1,2}$/.test(control.value.trim()) || /[\\/"'<>:;|?*\x00-\x1f]/.test(control.value))) {
+          control.focus(); throw new Error('Enter a valid file name');
+        }
+        return await cx.send(id, { editUpload: { document: d.id, action, text: control.value } }) === true;
+      }, 'primary']
+    ]);
+    // A successful save replaces the original menu button.
+    box.el.addEventListener('close', () => screen?.querySelector('[data-upload="' + CSS.escape(d.id) + '"]')?.focus());
+    control.focus();
+    if (name) control.select();
   };
-  const names = h('ul', { class: 'files', style: cur.length && v.showBorder !== false ? { border: '1px solid var(--line)', padding: '8px' } : null }, cur.map((d, i) => h('li', { title: v.fileDescriptions?.[i] }, icon('file'), file(d),
+  const file = d => {
+    const portal = cx.go?.portalPage, label = portal ? d.upload?.name || 'Uploaded file' : d.label || 'Document';
+    const download = !portal && (v.documentActions == null || actions.includes('DOWNLOAD'));
+    const preview = !portal && actions.includes('PREVIEW') && (() => dialog(label, viewer({ document: d, height: 'EXTRA_TALL', hideDownload: !download }, cx), [], 'big'));
+    const edits = d.upload && !v.readOnly && !v.disabled && !cx.design && (!portal || cx.go.upload)
+      ? ['EDIT_NAME', 'EDIT_DESCRIPTION'].filter(a => actions.includes(a)) : [];
+    if (!edits.length) return [download ? h('a', { href: imageSource(d) }, label) : label,
+      preview && h('button', { type: 'button', class: 'linkish', disabled: v.disabled, onclick: preview }, 'Preview')];
+    return [h('span', { style: { overflowWrap: 'anywhere' } }, label),
+      h('button', { type: 'button', class: 'btn', data: { upload: d.id }, 'aria-label': 'Actions for ' + label, 'aria-haspopup': 'menu',
+        onclick: e => popMenu(e.currentTarget, [
+          download && ['download', 'Download', () => h('a', { href: imageSource(d), download: '' }).click()],
+          preview && ['eye', 'Preview', preview],
+          ...edits.map(action => ['pencil', action === 'EDIT_NAME' ? 'Edit name' : 'Edit description', () => edit(d, action)])
+        ]) }, 'Actions')];
+  };
+  const names = h('ul', { class: 'files', style: cur.length && v.showBorder !== false ? { border: '1px solid var(--line)', padding: '8px' } : null }, cur.map((d, i) => h('li', { title: d.upload?.description ?? v.fileDescriptions?.[i], style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' } }, icon('file'), file(d),
     !v.readOnly && !v.disabled && (!cx.go?.portalPage || cx.go.upload) && h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + (d.label || 'file'), title: 'Remove', onclick: () => cx.uploads?.has(id) ? toast('Wait for the upload to finish', true) : change(v, cx, cur.filter(x => x !== d).map(x => x.id)) }, icon('times')))));
   if (v.readOnly || cx.go?.portalPage && !cx.go.upload) return wrap(v, cx, names);
   const expanded = v.dropZoneStyle === 'EXPANDED';
@@ -463,7 +488,8 @@ function upload(v, cx) {
     cx.uploads?.set(id, lock);
     e.disabled = true;
     try {
-      const r = cx.go?.portalPage ? await cx.go.upload(f) : await api('POST', 'documents', f);
+      const scope = cx.screen && actions.some(a => ['EDIT_NAME', 'EDIT_DESCRIPTION'].includes(a));
+      const r = cx.go?.portalPage ? await cx.go.upload(f, scope && id) : await api('POST', scope ? 'documents?' + new URLSearchParams({ screen: cx.screen, field: id }) : 'documents', f);
       cx.tried?.add(id);
       await cx.send(id, { value: [...(v.maxSelections === 1 ? [] : cur.map(d => d.id)), ...r.map(x => x.id)] });
     } catch (x) { toast(x.message, true); }
@@ -2154,7 +2180,7 @@ export function runScreen(el, opened, o) {
     observer.observe(el);
   }
   let lastPage;
-  const cx = { invalid: new Map(), uploads: new Map(), get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: step => draw(step), picks: new Map(), defaults: new Set(), legends: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false, openIn) => {
+  const cx = { invalid: new Map(), uploads: new Map(), get screen() { return opened.screen; }, get gridScreen() { return opened.gridDownloads && opened.screen; }, design: o.design, tabs: o.tabs || new Map(), tried: new Set(), errors, go: o.go, redraw: step => draw(step), picks: new Map(), defaults: new Set(), legends: new Map(), filters: new Map(), loading: new Map(), send: (id, body, picking = false, openIn) => {
     if (conflict) { conflict.focus(); return; }
     if (o.design && o.inspect?.() && !(body.refresh && o.performance?.())) return;
     // A queued second click would otherwise inherit the first submit's new revision.
@@ -2198,6 +2224,8 @@ export function runScreen(el, opened, o) {
         if (r.responsive) watchWidth();
         if (r.refreshMs !== undefined) schedule(r.refreshMs);
         if (r.start) {
+          // Keep the original start screen even when the dialog chains into a task.
+          const refresh = () => cx.send(id, { refresh: true, recordAction: r.recordAction && r.start.screen });
           const box = h('div', { class: 'screen' });
           if (tab || openIn === 'SAME_TAB') {
             if (tab?.closed) return;
@@ -2217,7 +2245,7 @@ export function runScreen(el, opened, o) {
             } else { el.hidden = true; el.after(page); }
             const child = runScreen(box, r.start, { go: o.go, chain: t => { title.textContent = t; }, done: () => {
               close();
-              cx.send(id, { refresh: true, recordAction: r.recordAction });
+              refresh();
             } });
             actionPages.add(close);
             // This page runs the tab, which would stay open with its data when this page is gone
@@ -2229,7 +2257,7 @@ export function runScreen(el, opened, o) {
             return;
           }
           const d = dialog(r.start.title, box, [], 'big');
-          const child = runScreen(box, r.start, { go: o.go, chain: t => { d.el.querySelector('h2').textContent = t; }, done: () => { d.close(); if (r.recordAction) toast('Started'); else if (r.bannerMessage) toast(r.bannerMessage); cx.send(id, { refresh: true, recordAction: r.recordAction }); } });
+          const child = runScreen(box, r.start, { go: o.go, chain: t => { d.el.querySelector('h2').textContent = t; }, done: () => { d.close(); if (r.recordAction) toast('Started'); else if (r.bannerMessage) toast(r.bannerMessage); refresh(); } });
           d.el.addEventListener('close', () => child.stop());
           return;
         }
@@ -2245,6 +2273,7 @@ export function runScreen(el, opened, o) {
         if (r.record) o.record?.(r.record);
         if (r.ui !== undefined) ui = r.ui; if (r.vars || r.performance) o.vars?.(r.vars, r.performance);
         if (kept) { displayed = ui; o.drawn?.(ui); } else soon();
+        if (body.editUpload) return true;
         if (r.problems) requestAnimationFrame(() => (el.querySelector('[aria-invalid]') || el.querySelector('.msgs[role=alert]') || el.querySelector('.error'))?.focus?.());
       } catch (e) {
         failed(e);

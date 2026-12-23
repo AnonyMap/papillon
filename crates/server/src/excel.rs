@@ -99,7 +99,9 @@ fn sheet_preview(ext: &str, bytes: &[u8], tab: usize) -> Result<serde_json::Valu
     let book = xml(files.get("xl/workbook.xml").context("Missing workbook")?)?;
     let open: Vec<(usize, String)> = book.descendants().filter(|n| n.has_tag_name("sheet")).enumerate()
         .filter(|(_, n)| !matches!(n.attribute("state"), Some("hidden" | "veryHidden")))
-        .map(|(i, n)| (i, n.attribute("name").unwrap_or("Sheet").to_string())).collect();
+        
+        // Excel allows 31 characters. Nobody looks through hundreds of sheets here
+        .take(100).map(|(i, n)| (i, n.attribute("name").unwrap_or("Sheet").chars().take(100).collect())).collect();
     let (index, _) = *open.get(tab).context("No such worksheet")?;
     let strings = files.get("xl/sharedStrings.xml").map(|part| shared_strings(part)).transpose()?.unwrap_or_default();
     let styles = Styles::read(&files).unwrap_or_default();
