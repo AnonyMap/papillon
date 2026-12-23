@@ -166,7 +166,8 @@ export function dialog(title, body, buttons = [], cls = '') {
   });
   d.addEventListener('input', ({ target }) => { if (target.matches(typing)) edited.add(target); });
   d.hasDraft = () => [...d.querySelectorAll(typing)].some(x => edited.has(x) && x.value !== (original.get(x) ?? ''));
-  d.addEventListener('cancel', e => { if (d.hasDraft() && !confirm('Discard your changes?')) e.preventDefault(); });
+  // Closing a file picker sends a cancel event of its own
+  d.addEventListener('cancel', e => { if (e.target === d && d.hasDraft() && !confirm('Discard your changes?')) e.preventDefault(); });
   d.addEventListener('close', () => d.remove());
   document.body.append(d); d.showModal();
   return { close, el: d };

@@ -341,13 +341,13 @@ fn quick_name(h: &PHost, e: &Engine, s: &State, pvs: &Fields, node: i64) -> Opti
 
 /// Whether any running process offers quick tasks, so Home leaves the button out where nobody uses them.
 pub fn has_quick_tasks(h: &PHost) -> Result<bool> {
-    Ok(h.c.borrow_mut().query_one("select exists(select from pp_process where status='active' and held_by='{}' and state ? 'quick')", &[])?.get(0))
+    Ok(h.c.borrow_mut().query_one("select exists(select from pp_process where quick and status='active' and held_by='{}')", &[])?.get(0))
 }
 /// The steps this person may start, with the process name their task list would show. Working out who may start a step
 /// takes time, so only the newest processes are looked at; an older one still lists its own.
 pub fn quick_tasks(h: &PHost, process: Option<i64>) -> Result<Vec<J>> {
     let rows = h.c.borrow_mut().query("select id,model,model_version,state,pvs,type_versions,initiator,started_at,name
-        from pp_process where status='active' and held_by='{}' and state ? 'quick' and ($1::bigint is null or id=$1) order by id desc limit 300", &[&process])?;
+        from pp_process where quick and status='active' and held_by='{}' and ($1::bigint is null or id=$1) order by id desc limit 300", &[&process])?;
     let mut tasks = vec![];
     for row in rows {
         let id = row.get(0);

@@ -229,6 +229,17 @@ def slow_designer(home, url, tag, seed=18124):
         expect(g.locator("body")).to_have_attribute("data-cancelled-reply", "yes")
         expect(dialog).to_have_count(1)
         expect(dialog.get_by_label("Find an object")).to_be_focused()
+        dialog.get_by_role("button", name="Close", exact=True).click()
+
+        # Name and Enter before the list arrives still open the object.
+        with g.expect_request("**/studio/objects"):
+            opener.click()
+        g.keyboard.type(name)
+        g.keyboard.press("Enter")
+        g.unroute("**/studio/objects")
+        held.pop().continue_()
+        expect(dialog).to_have_count(0)
+        expect(g.locator(".ed-head h1")).to_have_text(name)
         assert not errors, errors
     finally:
         g.close()

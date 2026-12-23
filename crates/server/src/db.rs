@@ -138,7 +138,7 @@ fn with_lock(c: &mut Conn, key: i32, log: &crate::log::Log, f: impl FnOnce(&mut 
 // Statistics for lower(id) let the planner start with recent tasks for busy assignees.
 const INDEXES: &[(&str, &str, &str)] = &[
     ("pp_monitor_order", "pp_process", "((status='paused') desc, started_at desc)"),
-    ("pp_quick_tasks", "pp_process", "(id) where status='active' and held_by='{}' and state ? 'quick'"),
+    ("pp_quick_tasks", "pp_process", "(id) where quick"),
     ("pp_task_open_newest", "pp_task", "(created_at desc,id desc) where status in ('assigned','accepted')"),
     ("pp_task_open_deadline", "pp_task", "(deadline,created_at desc,id desc) where status in ('assigned','accepted')"),
     ("pp_task_open_priority", "pp_task", "(priority,created_at desc,id desc) where status in ('assigned','accepted')"),

@@ -464,6 +464,15 @@ alter table pp_task add column if not exists pool text[];
 -- status and subscriptions intact while work is suspended.
 alter table pp_process add column if not exists held_by bigint[] not null default '{}';
 alter table pp_process add column if not exists pending_children jsonb not null default '[]';
+-- Home asks for processes with quick tasks. An index on the state itself would be rewritten at every step
+alter table pp_process add column if not exists quick boolean;
+create or replace function pp_process_quick() returns trigger language plpgsql as $$
+begin
+  new.quick := new.state ? 'quick';
+  return new;
+end $$;
+drop trigger if exists pp_process_quick on pp_process;
+create trigger pp_process_quick before insert or update of state on pp_process for each row execute function pp_process_quick();
 create index if not exists pp_held on pp_process(id) where held_by <> '{}';
 
 -- Keep the original run time and message uniqueness while waiting. A job

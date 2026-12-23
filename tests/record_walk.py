@@ -42,6 +42,8 @@ def record_walk(home, url, tag, seed=18096):
     g.set_default_timeout(4000)
     errors, trace, replies = [], [], []
     g.on("pageerror", lambda e: errors.append(str(e)))
+    # Escape asks before it throws away a typed reply or name
+    g.on("dialog", lambda d: d.accept())
     button = lambda name: g.get_by_role("button", name=name, exact=True)
     press = g.keyboard.press
     cells = g.get_by_role("textbox", name="Color")

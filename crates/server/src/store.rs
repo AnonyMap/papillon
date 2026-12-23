@@ -252,6 +252,8 @@ pub fn save_as(c: &mut impl postgres::GenericClient, o: &Object, user: &str, exp
 }
 /// Groups inside each other would give everyone in either the access of both, so one change at a time may nest them
 pub fn lock_groups(c: &mut impl postgres::GenericClient) -> Result<()> {
+    // Saving a group holds the save lock already, so everyone takes that one first
+    c.execute("select pg_advisory_xact_lock(7271002)", &[])?;
     c.execute("select pg_advisory_xact_lock(7271006)", &[])?;
     Ok(())
 }

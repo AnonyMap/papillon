@@ -1,7 +1,7 @@
 import { processVariables, entryControl, fieldValue } from './render.js';
 import { term, setTerminology } from './terms.js';
 // Admin console, for whoever runs the servers.
-import { setGuard, passwordBox, processSteps, pauseButton, processStatus, quickTasks, visit, stay, Left, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, loadProblem, problemDetails, field, input, select, dialog, ago, bytes, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
+import { uid, setGuard, passwordBox, processSteps, pauseButton, processStatus, quickTasks, visit, stay, Left, go, timeZone, zonePicker, session, environmentLogo, fill, h, api, shell, where, link, btn, listTable as table, loadProblem, problemDetails, field, input, select, dialog, ago, bytes, toast, confirmBox, upgradeButton, repairButton, icon, act } from './core.js';
 const enc = encodeURIComponent, PAGES = { overview: 'Overview', get health() { return term('healthcheck'); }, branding: 'Branding', profiles: 'CSS profiles', users: 'Users', groups: 'Groups', signin: 'Sign-in', keys: 'API keys', plugins: 'Plug-ins', calendar: 'Business calendar', processes: 'Processes', jobs: 'Background jobs', deployments: 'Deployments', outbox: 'Email', mailboxes: 'Incoming mail', files: 'Unused files', audit: 'Design changes', logs: 'Logs', settings: 'Settings' };
 let drawing = 0;
 export async function open([p = 'overview', x]) {
@@ -49,7 +49,8 @@ const secret = (t, note, s) => dialog(t, [h('p', {}, note), h('p', { class: 'out
 async function historyList(list, hint, statuses, render) {
   // Back restores this entry's filters and cursor stack, never the rows themselves.
   const remember = list === 'processes' || list === 'audit', user = session.user.username;
-  const saved = history.state?.adminList;
+  // The search text stays in this tab's storage, which signing out clears. The history entry only has its key
+  const kept = history.state?.adminList || uid() + Date.now(), saved = (() => { try { return JSON.parse(sessionStorage.getItem('pp-list-' + kept)); } catch { return null; } })();
   const previous = remember && saved?.list === list && saved.user === user ? saved : null;
   const search = input(previous?.q || '', { type: 'search', placeholder: hint.replace(/^./, c => c.toUpperCase()), 'aria-label': 'Filter rows by ' + hint });
   const initial = list === 'processes' ? new URLSearchParams(location.search).get('status') : '';
@@ -91,7 +92,8 @@ async function historyList(list, hint, statuses, render) {
         if (query.status) url.searchParams.set('status', query.status);
         else url.searchParams.delete('status');
       }
-      history.replaceState({ ...history.state, adminList: { list, user, q: query.q, pages } }, '', url);
+      try { sessionStorage.setItem('pp-list-' + kept, JSON.stringify({ list, user, q: query.q, pages })); } catch { /* storage disabled */ }
+      history.replaceState({ ...history.state, adminList: kept }, '', url);
     }
     newer.hidden = !pages.length; older.hidden = !next;
     count.textContent = `Page ${pages.length + 1} · ${data.rows.length} shown. ${next ? 'Older results available.' : 'No older results.'}`;

@@ -70,7 +70,10 @@ async function switcher() {
   // keystrokes during the lookup already go to the search field.
   const q = input('', { type: 'search', placeholder: 'Name of an object', 'aria-label': 'Find an object' }), out = h('div', { class: 'pal switch' }), hint = h('p', { class: 'muted', role: 'status' }, 'Loading objects…');
   const d = dialog('Go to an object', [q, hint, out]); q.focus();
-  let all, at = 0;
+  // Enter can come before the list does
+  let all, at = 0, entered = false;
+  q.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); entered = true; } };
+  q.oninput = () => { entered = false; };
   try { all = await stay(objects()); }
   catch (e) {
     if (d.el.open && !(e instanceof Left)) { hint.textContent = e.message; hint.setAttribute('role', 'alert'); }
@@ -81,6 +84,7 @@ async function switcher() {
   const draw = () => { const t = q.value.toLowerCase(), l = t ? all.filter(o => o.name.toLowerCase().includes(t)).sort((a, b) => !a.name.toLowerCase().startsWith(t) - !b.name.toLowerCase().startsWith(t)).slice(0, 40) : old; hint.textContent = t ? (l.length ? '' : 'Nothing matches.') : old.length ? 'Opened recently' : 'Objects you open will be listed here.'; at = 0; fill(out, l.map((o, i) => h('button', { type: 'button', class: i ? '' : 'on', onclick: () => { d.close(); openObj(o, o.app || current); } }, kindIcon(o.kind), h('span', { class: 'grow' }, o.name), h('span', { class: 'muted' }, KIND[o.kind])))); };
   q.onkeydown = e => { const b = [...out.children]; if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); b[at]?.classList.remove('on'); at = (at + (e.key === 'ArrowDown' ? 1 : -1) + b.length) % (b.length || 1); b[at]?.classList.add('on'); b[at]?.scrollIntoView({ block: 'nearest' }); } else if (e.key === 'Enter') { e.preventDefault(); b[at]?.click(); } };
   q.oninput = draw; draw();
+  if (entered && q.value) out.firstElementChild?.click();
 }
 export let current = null;
 
