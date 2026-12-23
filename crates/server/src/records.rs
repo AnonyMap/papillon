@@ -914,7 +914,10 @@ impl<'a> Q<'a> {
                 // A concurrent insert or update cannot get through a null
                 // test on a value calculated for an older row.
                 // Nor can a row whose own value couldn't be worked out.
-                if let Some(l) = self.live.iter().find(|l| l.security && l.table.id == full.id) {
+                let narrowed = self.only.is_some();
+                if let Some(l) = self.live.iter_mut().find(|l| l.security && l.table.id == full.id) {
+                    // The rows a measure reads aren't the ones the query was narrowed to
+                    l.wide |= narrowed;
                     format!("(case when (select ${}::text::jsonb) ? md5(t0::text) then ({rule}) else false end)", l.index + 1)
                 } else { format!("({rule})") }
             }

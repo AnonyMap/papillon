@@ -8688,6 +8688,17 @@ def exercise_live_fields(adm, dee, made, sql, sql_one):
     update(box,rowSecurity=[],fields=box["data"]["fields"]+[count,full]); ready(box["uuid"])
     eq("a field that counts related records keeps the count in filters", ids(dee,"Box",f"filters:a!queryFilter('{B}fields.full',\"=\",\"Full\"),"+every % (B+"fields.id")), [1,2])
 
+    staff = made("RTC Staff","rtc_staff",[key,dict(name="boss",type="Integer")])
+    at = [f["uuid"] for f in staff["data"]["fields"]]; S = "recordType!RTC Staff."
+    update(staff,relationships=[{"name":"team","type":"ONE_TO_MANY","target":staff["uuid"],"from":at[0],"to":at[1]}])
+    update(staff,fields=staff["data"]["fields"]+[dict(name="thisYear",type="Integer",custom=True,expr="year(today())"),
+        dict(name="reports",type="Integer",custom=True,expr=f"a!measure(function:\"COUNT\",field:'{S}relationships.team.fields.id')")]); ready(staff["uuid"])
+    update(staff,rowSecurity=[dict(everyone=True,expr=f"a!queryFilter('{S}fields.thisYear',\"=\",{year})")]); ready(staff["uuid"])
+    assert sql("insert into appdata.rtc_staff(id,boss) values (1,null),(2,1),(3,1)")
+    def reports(extra): return dee("POST",studio+"test",dict(expression=f"a!queryRecordType(recordType:'recordType!RTC Staff',{extra}).data.reports"))[1].get("value")
+    one = f"filters:a!queryFilter('{S}fields.id',\"=\",1),pagingInfo:a!pagingInfo(1,5"
+    eq("a count of the same record type doesn't depend on the filter", (reports("pagingInfo:a!pagingInfo(1,1)"),reports(one+")")), ([2],[2]))
+    eq("nor when sorted by it", reports(one+f",a!sortInfo('{S}fields.reports',false))"), [2])
 
 def exercise_mapped_excel(adm, plugin_step, sql, sql_one):
     section("Import a workbook by header name")
