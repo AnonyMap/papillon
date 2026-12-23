@@ -388,7 +388,18 @@ with sync_playwright() as p:
     done("the task email preference survives a reload")
 
     phone = person("ana", width=390, height=844); phone.get_by_role("link", name="Equipment").click(); expect(phone.locator("table.table").first).to_be_visible()
-    assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the page is wider than a phone"; shot(phone, "phone"); done("it fits a phone")
+    assert phone.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the page is wider than a phone"; shot(phone, "phone")
+    expect(phone.locator(".chart svg text").first).to_be_visible()
+    assert phone.evaluate("""() => {
+        const chart = document.querySelector('.chart svg'), left = chart.getBoundingClientRect().left;
+        const me = document.querySelector('.site-end').getBoundingClientRect(), bar = document.querySelector('.site-bar').getBoundingClientRect();
+        const broken = [...document.querySelectorAll('.table td')].filter(cell => {
+            const words = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT), range = document.createRange();
+            for (let t; t = words.nextNode();) { range.selectNodeContents(t); if (t.data.length < 20 && !/[\\s-]/.test(t.data) && range.getClientRects().length > 1) return true; }
+        });
+        return !broken.length && bar.right - me.right < 24 && [...chart.querySelectorAll('text')].every(t => t.getBoundingClientRect().left >= left - 1);
+    }"""), "words, axis labels or the menu are cut on a phone"
+    done("it fits a phone")
 
     from star_plugin import stars
     installer = person("admin")
