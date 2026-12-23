@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Where people use apps: home, sites, records, tasks and start forms.
-import { quickTasks, visit, where, listTable, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
+import { quickTasks, act, visit, stay, where, listTable, timeZone, h, fill, api, shell, mount, link, icon, go, session, account, dialog, toast, ago, btn, pageIcon, popMenu, brand } from './core.js';
 import { plain, runScreen, historyPages, downloads } from './render.js';
 
 let live = null;
@@ -183,8 +183,9 @@ async function lone(src, active, done) {
   const here = visit(), o = await api('POST', 'screen', src);
   here();
   const change = async (action, username) => {
-    try { await api('POST', 'tasks/' + src.id + '/' + action, { username }); }
+    try { await api('POST', 'tasks/' + src.id + '/' + action, { username }); here(); }
     catch (e) {
+      here();
       if (e.code !== 409 && !/isn.t assigned to you/.test(e.message)) throw e;
       dialog('Task changed', [h('p', {}, e.message), h('p', {}, 'Copy any unsaved entries, then return Home and check your tasks.')]);
       return false;
@@ -204,7 +205,7 @@ async function lone(src, active, done) {
 }
 function actionBar(list, src, after) {
   return list?.length ? h('div', { class: 'btn-row' }, list.map(a => btn(a.title, async () => {
-    const box = h('div', { class: 'screen' }), o = await api('POST', 'screen', { kind: 'start', model: a.target, action: a.uuid, ...src });
+    const box = h('div', { class: 'screen' }), o = await stay(api('POST', 'screen', { kind: 'start', model: a.target, action: a.uuid, ...src }));
     const d = dialog(a.title, box, [], 'big'), s = runScreen(box, o, { go: nav('/suite/records'), chain: t => { d.el.querySelector('h2').textContent = t; }, done: (_, result) => { d.close(); toast(`${a.title}: done`); after(result); } });
     d.el.addEventListener('close', () => s.stop());
   }, 'primary'))) : null;
@@ -287,7 +288,7 @@ async function site([stub, ...r]) {
     body = [o.record && h('div', { class: 'head' }, h('h1', {}, o.title), bar, listDownloads(o)), box];
     live = runScreen(box, o, { go: nav(at, { page: n => { const p = all.find(x => x.name === n || x.url === n); if (p) go(`${base}/page/${enc(p.url)}`); } }), chain: t => { document.title = `${t} · ${s.name}`; }, done: () => { toast('Sent'); go(`${base}/page/${enc(flat.find(p => p.url !== page)?.url ?? page)}`); } });
   }
-  const b = brand(s.style), tasks = async () => { const d = await api('GET', 'home'); dialog('Tasks', [processAlerts(d), taskList(d.tasks)], [], 'mid'); };
-  mount(h('div', { class: 'site-root ' + b.cls, style: b.vars }, siteFrame(s, { page, base, me: account(s.style), tasks: () => tasks().catch(e => toast(e.message, true)) }, h('main', {}, h('div', { class: 'page-' + (me?.width || 'wide').toLowerCase() }, body)))), title === s.name ? title : title + ' · ' + s.name);
+  const b = brand(s.style), tasks = async () => { const d = await stay(api('GET', 'home')); dialog('Tasks', [processAlerts(d), taskList(d.tasks)], [], 'mid'); };
+  mount(h('div', { class: 'site-root ' + b.cls, style: b.vars }, siteFrame(s, { page, base, me: account(s.style), tasks: act(tasks) }, h('main', {}, h('div', { class: 'page-' + (me?.width || 'wide').toLowerCase() }, body)))), title === s.name ? title : title + ' · ' + s.name);
   const fav = document.querySelector('link[rel=icon]'); if (fav) fav.href = s.favicon && !/^SYSTEM_/.test(s.favicon) ? '/suite/api/documents/' + enc(s.favicon) : '/suite/static/logo.svg';
 }

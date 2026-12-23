@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Interface designer: palette, live preview and settings, all editing one expression.
-import { session, fill, h, api, icon, input, select, toast, dialog, field, undoStack, popMenu, splitter, ICONS, btn, brand, act as run } from './core.js';
+import { session, fill, h, api, icon, input, select, toast, dialog, field, undoStack, popMenu, splitter, ICONS, btn, brand, stay, act as run } from './core.js';
 import { runScreen, text as plainText } from './render.js';
 import { pick, inputsPanel, editRuleInput, valueButton, testBox, defaults, typeName, enc, pane, handle } from './studio.js';
 import { exprEditor, quoted, allNames } from './expr.js';
@@ -316,7 +316,7 @@ export async function designer(st, body) {
   }
   async function newGrid(at) {
     const r = await pick('Show records of', x => x.kind === 'recordType'); if (!r) return;
-    const d = (await api('GET', 'studio/objects/' + enc(r.uuid))).data, fs = d.fields.filter(x => !x.custom), on = new Set(fs.slice(0, 5).map(x => x.name)), f = n => quoted(`recordType!${r.name}.fields.${n}`);
+    const d = (await stay(api('GET', 'studio/objects/' + enc(r.uuid)))).data, fs = d.fields.filter(x => !x.custom), on = new Set(fs.slice(0, 5).map(x => x.name)), f = n => quoted(`recordType!${r.name}.fields.${n}`);
     const code = () => `a!gridField(\n  label: ${S.quote(d.plural || r.name)},\n  data: ${quoted('recordType!' + r.name)},\n  columns: {\n${fs.filter(x => on.has(x.name)).map(x => `    a!gridColumn(\n      label: ${S.quote(x.label || x.name)},\n      sortField: ${f(x.name)},\n      value: fv!row[${f(x.name)}]\n    )`).join(',\n')}\n  },\n  pageSize: 10\n)`;
     const count = h('span', { role: 'status', class: 'muted' }), options = h('div', { class: 'opts' });
     const filter = input('', { type: 'search', 'aria-label': 'Find a column', placeholder: 'Find a column', oninput: draw });
@@ -338,7 +338,7 @@ export async function designer(st, body) {
       [['Cancel', () => {}], ['Add grid', () => add(code(), at?.[0], at?.[1]), 'primary']]);
     draw(); filter.focus();
   }
-  async function addRule(r, at) { const ps = (await api('GET', 'studio/objects/' + enc(r.uuid))).data.params || [], mine = n => o.data.params.find(p => p.name.toLowerCase() === n.toLowerCase()); add(`rule!${r.name}(${ps.map(p => `${p.name}: ${mine(p.name) ? 'ri!' + mine(p.name).name : 'null'}`).join(', ')})`, at?.[0], at?.[1]); }
+  async function addRule(r, at) { const ps = (await stay(api('GET', 'studio/objects/' + enc(r.uuid)))).data.params || [], mine = n => o.data.params.find(p => p.name.toLowerCase() === n.toLowerCase()); add(`rule!${r.name}(${ps.map(p => `${p.name}: ${mine(p.name) ? 'ri!' + mine(p.name).name : 'null'}`).join(', ')})`, at?.[0], at?.[1]); }
   function templates() {
     const use = ([, , , code, cancel]) => { if (cancel && !o.data.params.some(p => p.name.toLowerCase() === 'cancel')) o.data.params.push({ name: 'cancel', type: 'Boolean', description: 'True when the person cancels' }); sel = null; edit(code, 0); drawData(); };
     const tile = (i, n, d, f) => h('button', { type: 'button', onclick: f }, icon(i), h('strong', {}, n), h('span', {}, d));
@@ -349,7 +349,7 @@ export async function designer(st, body) {
   /** Builds a form or a read-only page from a record type's fields. */
   async function fromRecord() {
     const r = await pick('Build from a record type', x => x.kind === 'recordType'); if (!r) return;
-    const d = (await api('GET', 'studio/objects/' + enc(r.uuid))).data, fs = d.fields.filter(x => !x.custom), on = new Set(fs.filter(x => !x.key).map(x => x.name)), how = select([['form', 'A form for entering values'], ['view', 'A read-only view']], 'form'), cols = select([['1', 'One column'], ['2', 'Two columns']], '2');
+    const d = (await stay(api('GET', 'studio/objects/' + enc(r.uuid)))).data, fs = d.fields.filter(x => !x.custom), on = new Set(fs.filter(x => !x.key).map(x => x.name)), how = select([['form', 'A form for entering values'], ['view', 'A read-only view']], 'form'), cols = select([['1', 'One column'], ['2', 'Two columns']], '2');
     dialog('Build from ' + r.name, [h('div', { class: 'two' }, field('Make', how), field('Layout', cols)), h('div', { class: 'lbl' }, 'Fields'), h('div', { class: 'opts cols2' }, fs.map(x => h('label', {}, h('input', { type: 'checkbox', checked: on.has(x.name), onchange: e => e.target.checked ? on.add(x.name) : on.delete(x.name) }), x.label || x.name)))], [['Cancel', () => {}], ['Build', () => {
       const name = r.name.replace(/\W+/g, '').replace(/^[A-Z]{2,4}(?=[A-Z][a-z])/, '').replace(/^./, c => c.toLowerCase()) || 'record', list = fs.filter(x => on.has(x.name)), edits = how.value === 'form'; if (!list.length) throw new Error('Choose at least one field');
       const one = x => { const t = typeName(x.type), v = `ri!${name}[${quoted(`recordType!${r.name}.fields.${x.name}`)}]`, l = S.quote(x.label || x.name); if (!edits) return `a!textField(label: ${l}, labelPosition: "ADJACENT", value: ${v}, readOnly: true)`; const c = { Integer: 'integerField', Decimal: 'floatingPointField', Date: 'dateField', DateTime: 'dateTimeField', Boolean: 'toggleField', User: 'pickerFieldUsers', Group: 'pickerFieldGroups' }[t] || 'textField'; return `a!${c}(label: ${l}, value: ${v}, saveInto: ${v}${/^picker/.test(c) ? ', maxSelections: 1' : ''})`; };
@@ -374,14 +374,14 @@ export async function designer(st, body) {
     const ps = o.data.params, locs = S.locals(src) || [], both = k === 'value' && 'saveInto' in (PARAMS[S.callName(src, sel)] || {}) && sel;
     const bound = x => S.setArgs(src, sel, both ? { value: x, saveInto: x } : { [k]: x });
     const use = x => () => both ? edit(bound(x), sel[0]) : set(x);
-    const newInput = () => editRuleInput(st, null, (_, name) => use('ri!' + name)(), true)?.catch?.(e => toast(e.message, true));
+    const newInput = () => run(() => editRuleInput(st, null, (_, name) => use('ri!' + name)(), true))();
     const newLocal = () => localBox(null, (name, value) => {
       const next = bound('local!' + name);
       const result = S.addLocalAt(next, name, value, sel[0]);
       edit(result.src, result.at);
     });
     const recs = ps.filter(p => /recordtype:datatype\}/.test(p.type) && !/\?list$/.test(p.type));
-    popMenu(at, [both ? 'Show and save the same variable' : 'Use a variable', ...ps.filter(p => !recs.includes(p)).map(p => [null, 'ri!' + p.name, use('ri!' + p.name)]), ...locs.map(v => [null, 'local!' + v.name, use('local!' + v.name)]), ...recs.map(p => ['database', `A field of ri!${p.name}…`, async () => { const r = await api('GET', 'studio/objects/' + enc(p.type.split('}')[1])); const d = dialog('Field of ri!' + p.name, h('div', { class: 'pal' }, r.data.fields.map(f => h('button', { type: 'button', onclick: () => { d.close(); use(`ri!${p.name}[${quoted(`recordType!${r.name}.fields.${f.name}`)}]`)(); } }, f.label || f.name, h('span', { class: 'muted' }, typeName(f.type)))))); }]), !ps.length && !locs.length && [null, 'There are no inputs or variables yet', null], null, ['plus', 'New rule input…', newInput], ['plus', 'New local variable…', newLocal]]);
+    popMenu(at, [both ? 'Show and save the same variable' : 'Use a variable', ...ps.filter(p => !recs.includes(p)).map(p => [null, 'ri!' + p.name, use('ri!' + p.name)]), ...locs.map(v => [null, 'local!' + v.name, use('local!' + v.name)]), ...recs.map(p => ['database', `A field of ri!${p.name}…`, async () => { const r = await stay(api('GET', 'studio/objects/' + enc(p.type.split('}')[1]))); const d = dialog('Field of ri!' + p.name, h('div', { class: 'pal' }, r.data.fields.map(f => h('button', { type: 'button', onclick: () => { d.close(); use(`ri!${p.name}[${quoted(`recordType!${r.name}.fields.${f.name}`)}]`)(); } }, f.label || f.name, h('span', { class: 'muted' }, typeName(f.type)))))); }]), !ps.length && !locs.length && [null, 'There are no inputs or variables yet', null], null, ['plus', 'New rule input…', newInput], ['plus', 'New local variable…', newLocal]]);
   }
   function drawProps() {
     const n = !trying && sel && S.callName(src, sel);
@@ -398,7 +398,7 @@ export async function designer(st, body) {
       if (k === 'data' && def.choiceValue && !raw.has(fx) && !ro) {
         const choose = async () => {
           const r = await pick('Choose a record type', x => x.kind === 'recordType'); if (!r) return;
-          const fs = (await api('GET', 'studio/objects/' + enc(r.uuid))).data.fields;
+          const fs = (await stay(api('GET', 'studio/objects/' + enc(r.uuid)))).data.fields;
           const options = fs.map(f => [f.name, f.label || f.name]);
           const label = select(options, fs.find(f => typeName(f.type) === 'Text')?.name), value = select(options, fs.find(f => f.key)?.name);
           const ref = f => quoted('recordType!' + r.name + '.fields.' + f.value);
@@ -522,7 +522,7 @@ export async function designer(st, body) {
   function setMode(m) { mode = m; for (const b of seg.children) b.setAttribute('aria-pressed', String(b.dataset.m === m)); code.hidden = s3.hidden = m !== 'code'; left2(); live?.redraw(); mark(); drawProps(); if (m === 'code') ed.ta.focus({ preventScroll: true }); }
   // How it would look: in a site's colours, and on other screens
   let wide = '', site = ''; const look = s => { const b = brand(s); canvas.className = canvas.className.replace(/ ?br-\S+/g, '') + ' ' + b.cls; for (const k of ['--accent', '--accent-ink']) b.vars[k] ? canvas.style.setProperty(k, b.vars[k]) : canvas.style.removeProperty(k); };
-  const brandMenu = async e => { const at = e.currentTarget, { sites } = await api('GET', 'home'); popMenu(at, ['Preview branding', [site ? null : 'check', 'Papillon’s own', () => { site = ''; look({}); }], ...sites.map(s => [site === s.url ? 'check' : null, s.name, async () => { look((await api('GET', 'site/' + enc(s.url))).style); site = s.url; }])]); };
+  const brandMenu = async e => { const at = e.currentTarget, { sites } = await stay(api('GET', 'home')); popMenu(at, ['Preview branding', [site ? null : 'check', 'Papillon’s own', () => { site = ''; look({}); }], ...sites.map(s => [site === s.url ? 'check' : null, s.name, async () => { look((await api('GET', 'site/' + enc(s.url))).style); site = s.url; }])]); };
   const widthMenu = e => popMenu(e.currentTarget, ['Preview width', ...WIDTHS.map(([l, w]) => [wide === l || (!wide && !w) ? 'check' : null, l + (w ? ` (${w})` : ''), () => { wide = w ? l : ''; frame.style.width = w ? w + 'px' : ''; frame.classList.toggle('sized', !!w); frame.classList.toggle('phone', w === 390 || w === 844); mark(); }])]);
   const loadCase = c => () => { for (const k of Object.keys(tests)) delete tests[k]; Object.assign(tests, structuredClone(c.inputs)); preview(); }, caseMenu = e => popMenu(e.currentTarget, [['pencil', 'Configure Test Values…', openTest, { key: 'Ctrl+Enter' }], st.tests.cases.length > 0 && null, st.tests.cases.length > 0 && 'Test scenarios', ...st.tests.cases.map(c => ['play', c.name + (c.default ? ' (default)' : ''), loadCase(c)])]);
   fill(st.center, seg, tryBtn, h('button', { type: 'button', class: 'icon-btn', title: 'Preview branding', 'aria-label': 'Preview branding', 'aria-haspopup': 'menu', onclick: run(brandMenu) }, icon('palette')), h('button', { type: 'button', class: 'icon-btn', title: 'Preview width', 'aria-label': 'Preview width', 'aria-haspopup': 'menu', onclick: widthMenu }, icon('phone')));

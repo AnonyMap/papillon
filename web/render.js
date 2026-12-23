@@ -2280,7 +2280,10 @@ export function runScreen(el, opened, o) {
   el.addEventListener('pointerdown', down); host.addEventListener('pointerup', up); host.addEventListener('pointercancel', up);
   // The task before this one in a chain opens again, in the same place
   async function enter(task) {
-    opened = await api('POST', 'screen', { kind: 'task', id: task });
+    const next = await api('POST', 'screen', { kind: 'task', id: task });
+    // Someone who has gone to another page keeps that page and its title
+    if (stopped) return;
+    opened = next;
     conflict = null; cx.invalid.clear(); outbox.length = 0;
     opening = true; typed = false; ui = opened.ui; revision = opened.revision; cx.errors = {}; cx.tried.clear(); cx.defaults.clear(); cx.presets?.clear(); cx.legends.clear(); o.chain(opened.title);
     schedule(opened.refreshMs); if (opened.responsive) watchWidth();
@@ -2294,6 +2297,7 @@ export function runScreen(el, opened, o) {
       if (cx.uploads.size) return toast('Wait for the upload to finish before going back', true);
       try {
         const { task } = await api('POST', 'tasks/' + id + '/back');
+        if (stopped) return;
         if (!o.chain) { delete el.dataset.touched; o.go.to('/suite/tasks/' + task); return; }
         await enter(task);
       } catch (e) { if (o.error) o.error(e); else toast(e.message, true); }

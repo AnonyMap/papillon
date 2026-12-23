@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Editors for everything that isn't an interface or a process model.
-import { fill, h, api, session, icon, input, select, field, btn, toast, dialog, undoStack, popMenu, splitter, table, act, pageIcon, PAGE_ICONS, ago, brand, link } from './core.js';
+import { fill, h, api, session, icon, input, select, field, btn, toast, dialog, undoStack, popMenu, splitter, table, act, pageIcon, PAGE_ICONS, ago, brand, link, stay } from './core.js';
 import { KIND, enc, objects, kindIcon, pick, typeName, defaults, valueRows, inputsPanel, testCases, pane, handle, usesBox, securityBox, propertiesBox } from './studio.js';
 import { exprEditor, quoted, forgetNames } from './expr.js';
 import * as S from './source.js';
@@ -827,7 +827,7 @@ async function dataStore(st, body) {
   const typeSel = (e, i) => { const t = select([['', 'Choose a data type…'], ...types.map(x => [x.uuid, x.name]), ...(e.type && !types.some(x => x.uuid === e.type) ? [[e.type, typeName(e.type) + ' (missing)']] : [])], e.type || '', { 'aria-label': `Data type of entity ${i + 1}`, disabled: ro }); t.onchange = () => { e.type = t.value; put(); }; return t; };
   // A constant is how expressions and process steps point at an entity
   const constant = async e => {
-    const home = st.app ? await api('GET', 'studio/objects/' + enc(st.app)) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}DSE_${e.name}`);
+    const home = st.app ? await stay(api('GET', 'studio/objects/' + enc(st.app))) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}DSE_${e.name}`);
     dialog('Make a constant for ' + e.name, [field('Name', n, 'Letters, numbers and _'), h('p', { class: 'muted' }, 'Expressions and Write to Data Store Entity steps use it to reach this entity.')], [['Cancel', () => {}], ['Make it', async () => {
       const r = await api('POST', 'studio/objects', { kind: 'constant', name: n.value.trim(), app: st.app || '', type: 'DataStoreEntity', value: [`${e.uuid}@${o.uuid}`] });
       toast(`Made cons!${n.value.trim()}`); window.open('/suite/design/object/' + enc(r.uuid), '_blank', 'noopener');
@@ -848,7 +848,7 @@ async function dataStore(st, body) {
 function feed(st, body) {
   const { o } = st, ro = !st.can, shown = h('input', { type: 'checkbox', checked: o.data.showInCatalog !== false, disabled: ro, onchange: e => { st.change.fields = { ...st.change.fields, showInCatalog: String(e.target.checked) }; st.touch(); } });
   const constant = async () => {
-    const home = st.app ? await api('GET', 'studio/objects/' + enc(st.app)) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}${o.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_FEED`);
+    const home = st.app ? await stay(api('GET', 'studio/objects/' + enc(st.app))) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}${o.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_FEED`);
     dialog('Make a constant for ' + o.name, [field('Name', n, 'Letters, numbers and _'), h('p', { class: 'muted' }, 'Post event to feed steps use it as their FeedId.')], [['Cancel', () => {}], ['Make it', async () => {
       const r = await api('POST', 'studio/objects', { kind: 'constant', name: n.value.trim(), app: st.app || '', type: 'TempoFeed', value: [o.uuid] });
       toast(`Made cons!${n.value.trim()}`); window.open('/suite/design/object/' + enc(r.uuid), '_blank', 'noopener');
@@ -873,7 +873,7 @@ async function portalEditor(st, body) {
   const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const face = (pg, i) => { const t = select([['', 'Choose an interface…'], ...faces.map(x => [x.uuid, x.name])], pg.target || '', { 'aria-label': `Interface of page ${i + 1}`, disabled: ro }); t.onchange = () => { pg.target = t.value; pg.parameters = []; put(); draw(); }; return t; };
   const settings = async pg => {
-    const face = await api('GET', 'studio/objects/' + enc(pg.target));
+    const face = await stay(api('GET', 'studio/objects/' + enc(pg.target)));
     const visible = h('input', { type: 'checkbox', checked: !pg.hidden, disabled: ro });
     const full = h('input', { type: 'checkbox', checked: pg.fullWidth, disabled: ro });
     const choices = (face.data.params || []).map(({ name, type }) => {
@@ -940,7 +940,7 @@ function processReport(st, body) {
   const box = h('div', {}), out = h('div', {});
   const preview = act(async () => { fill(out, h('p', { class: 'muted' }, 'Loading…')); if (st.dirty) { fill(out, h('p', { class: 'muted' }, 'Save to preview the report.')); return; } const r = await api('POST', 'studio/test', { expression: `a!queryProcessAnalytics(report: "${o.uuid}", query: a!query(pagingInfo: a!pagingInfo(1, 10)))` }); const v = r.value || {}, cols = rep.columns; fill(out, (v.data || []).length ? table(cols.map(c => c.name), v.data.map(row => cols.map(c => { const x = row['c' + c.id]; return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x); }))) : h('p', { class: 'muted' }, 'No matching rows.')); });
   const constant = async () => {
-    const home = st.app ? await api('GET', 'studio/objects/' + enc(st.app)) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}${o.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_REPORT`);
+    const home = st.app ? await stay(api('GET', 'studio/objects/' + enc(st.app))) : null, prefix = home?.data?.prefix || '', n = input(`${prefix ? prefix + '_' : ''}${o.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '')}_REPORT`);
     dialog('Make a constant for ' + o.name, [field('Name', n, 'Letters, numbers and _'), h('p', { class: 'muted' }, 'Interfaces pass it to a!queryProcessAnalytics as the report.')], [['Cancel', () => {}], ['Make it', async () => {
       const r = await api('POST', 'studio/objects', { kind: 'constant', name: n.value.trim(), app: st.app || '', type: 'ProcessReport', value: [o.uuid] });
       toast(`Made cons!${n.value.trim()}`); window.open('/suite/design/object/' + enc(r.uuid), '_blank', 'noopener');

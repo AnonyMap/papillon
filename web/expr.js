@@ -1,6 +1,6 @@
 import { term } from './terms.js';
 // Expression editor: colours, suggestions, help, checking and formatting over a plain text area.
-import { fill, h, icon, dialog, input, api, popMenu, toast, select, field, table } from './core.js';
+import { fill, h, icon, dialog, input, api, popMenu, toast, select, field, table, stay, onPage } from './core.js';
 import { DOCS } from './docs.js';
 import { PARAMS } from './components.js';
 import * as S from './source.js';
@@ -38,9 +38,10 @@ const chars = () => { if (!charWidth) { const s = document.body.appendChild(h('p
  */
 // Asks the AI service for an expression from a description. The designer reads it and decides
 async function aiDraft(current, kind, use) {
-  let status;
+  const here = onPage(); let status;
   try { status = await api('GET', 'studio/ai'); }
   catch (e) { toast(e.message, true); return; }
+  here();
   if (!status.enabled) {
     dialog(`${term('assistant')} is turned off`, 'Ask an administrator to configure an AI provider before drafting. Nothing was sent.', [['OK', () => {}]]);
     return;
@@ -360,14 +361,14 @@ export function exprEditor(value, o = {}) {
 }
 /** Lists every function with its help. `use` receives the text to insert. */
 export async function functions(use) {
-  const c = await catalog(), known = [...DOCS.values()], more = c.functions.filter(f => !DOCS.has(f.toLowerCase())).map(f => ({ name: f, group: 'More functions', inputs: [], text: '' }));
+  const c = await stay(catalog()), known = [...DOCS.values()], more = c.functions.filter(f => !DOCS.has(f.toLowerCase())).map(f => ({ name: f, group: 'More functions', inputs: [], text: '' }));
   const comps = Object.entries(PARAMS).map(([n, p]) => ({ name: 'a!' + n, group: 'Components', inputs: Object.keys(p), text: '' })), all = [...known, ...comps, ...more];
   const q = input('', { type: 'search', placeholder: 'Find a function, such as date or list', 'aria-label': 'Find a function' }), out = h('div', { class: 'fn-list' });
   const draw = () => { const t = q.value.toLowerCase(), l = all.filter(f => (f.name + ' ' + f.text + ' ' + f.group).toLowerCase().includes(t)); fill(out, [...new Set(l.map(f => f.group))].map(g => [h('h3', {}, g), l.filter(f => f.group === g).map(f => h('button', { type: 'button', onclick: () => { d.close(); use(f.name + '(' + (f.group === 'Components' ? '' : f.inputs.join(', ')) + ')'); } }, h('code', {}, h('b', {}, f.name), f.inputs.length > 0 && `(${f.inputs.slice(0, 8).join(', ')}${f.inputs.length > 8 ? ', …' : ''})`), f.text && h('span', {}, f.text)))]), !l.length && h('p', { class: 'empty' }, 'Nothing matches.')); };
   const d = dialog('Functions', [q, out], [], 'big'); q.oninput = draw; draw(); q.focus();
 }
 async function objectsMenu(_, use) {
-  const names = await allNames(), q = input('', { type: 'search', placeholder: 'Find a rule, constant or record type', 'aria-label': 'Find an object' }), out = h('div', { class: 'fn-list' });
+  const names = await stay(allNames()), q = input('', { type: 'search', placeholder: 'Find a rule, constant or record type', 'aria-label': 'Find an object' }), out = h('div', { class: 'fn-list' });
   const draw = () => { const t = q.value.toLowerCase(), l = names.filter(n => n.name.toLowerCase().includes(t)).slice(0, 200); fill(out, l.map(n => h('button', { type: 'button', onclick: () => { d.close(); use(refOf(n) + (n.params ? `(${n.params.map(p => p.name + ': ').join(', ')})` : '')); } }, h('code', {}, h('b', {}, refOf(n))), h('span', {}, [KINDS[n.kind], n.description].filter(Boolean).join('. ')))), !l.length && h('p', { class: 'empty' }, 'Nothing matches.')); };
   const d = dialog('Use an object', [q, out], [], 'big'); q.oninput = draw; draw(); q.focus();
 }
@@ -380,7 +381,7 @@ export async function queryBuilder(ta, put) {
   const src = ta.value, start = ta.selectionStart, end = ta.selectionEnd;
   const hit = S.queryAt(src, start, end);
   if (hit && !hit.query) return toast('This query has custom code. Edit it in the expression editor.', 'bad');
-  const objects = (await allNames()).slice().sort((a, b) => a.name.localeCompare(b.name));
+  const objects = (await stay(allNames())).slice().sort((a, b) => a.name.localeCompare(b.name));
   const records = objects.filter(n => n.kind === 'recordType');
   const entities = objects.filter(n => n.entityFields).map(n => ({...n, fields:n.entityFields}));
   if (!records.length && !entities.length) return toast('No record types or data store entity constants are available.', 'bad');
