@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright, expect
 from studio import studio
 from terms import product_names, check_terms
 from showcases import dispatch, phones, tour, showcase
-from accessibility import audit, unused_files
+from accessibility import audit, unused_files, keyboard_pages
 from tutorial import tutorial
 from clumsy import clumsy
 from workbench_walk import workbench_walk
@@ -521,6 +521,10 @@ with sync_playwright() as p:
     slow_browser(slow, URL)
     slow.close()
     done("lost replies, duplicate paging, pending uploads and model drafts")
+    readers = [person(user) for user in ("admin", "dee", "ana")]
+    keyboard_pages(*readers, URL)
+    for page in readers: page.context.close()
+    done("axe and keyboard on admin, editor, planner and worker pages")
     network_walk(b, URL, PW)
     done("network failures, late pages and a lost save")
     late = person("admin"); late_browser(late, URL); late.context.close()
@@ -927,7 +931,9 @@ with sync_playwright() as p:
     builders.gateway_chain(adm, URL); done("open the selected XOR task on submission")
     builders.stuck_join(adm, URL); done("Monitor names a stuck join and its missing input")
     builders.scheduled_repair(adm, URL); done("publish and reopen a timer start, cancel a repair and resume from Monitor")
-    builders.insights(adm, URL, person("dee")); done("filter process insights, restrict gateway details and download CSV")
+    builders.insights(adm, URL, person("dee"))
+    problems.remove("admin: Failed to load resource: the server responded with a status of 400 (Bad Request)")  # Deliberately rejected second page
+    done("combine process insights, cancel and retry, restrict gateway details and download CSV")
     builders.timing_history(adm, URL); done("warn on timing rollover and preserve visit totals in CSV")
     builders.membership(adm, URL); done("group rules add and remove matches while keeping direct members")
     builders.packaged_membership(adm, URL); done("package a subgroup, cancel removal, then remove and reopen")

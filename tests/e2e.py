@@ -620,6 +620,16 @@ def exercise_imported_definitions(adm, dev):
         check("rejected edit leaves "+uid+" unchanged", status == 400 and adm.raw("GET", path+"/xml")[1] == before
               and adm("GET", path)[1]["version"] == version)
 
+def exercise_merges(b, admin):
+    import merge_walk
+    section("Two Workbench editors on different nodes")
+    result = b.cli("user", "add", "other", "--role", "admin", "--password-stdin", stdin="second console pw 2\n")
+    assert result.returncode == 0, result.stderr
+    key = b.cli("key", "add", "merge-walk", "--user", "other")
+    other = Client(b, key=re.search(r"\S{30,}", key.stdout)[0])
+    kinds, pairs, merged, conflicts = merge_walk.exercise(admin, other, race)
+    eq(f"{kinds} kinds, {merged} merged and {conflicts} conflicts", merged + conflicts, pairs)
+
 def exercise_insights(adm, viewer, user, ai, sql, sql_one):
     section("Process insights")
     studio = "/suite/api/studio/"
@@ -8269,6 +8279,7 @@ def main():
     eq("legacy rows untouched",sql_one("select label from appdata.flt_crate"),"Old")
     eq("no implicit copy",sql_one("select count(*) from appdata.fltcrate"),"0")
     odd_requests(admin)
+    exercise_merges(b, admin)
     section("Stopping, backup and restore")
     b.cli("configure", "--unattended", "--set", "server.drain-seconds=4"); b.cli("restart")
     assert sql("insert into pp_deployment(id,kind,name,status,by,node) values ('cut-off','import','Cut off','IN_PROGRESS','admin','a-node-that-left')")

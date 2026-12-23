@@ -166,6 +166,10 @@ This Papillon extension adds an explicit table annotation to the schema. The nam
 
 **Upgrades and concurrent edits.** These are Papillon assumptions. The [upgrade check](OPERATIONS.md#check-for-rows-left-behind) detects populated old tables when an implicit data store mapping follows a matching record table without underscores. Explicit table mappings take precedence. It cannot establish that the two tables belong to the same application. Resolve differences before permitting writes.
 
+In a multiline expression editor, Tab indents. Press Escape then Tab to move to the next control without closing a dialog. If suggestions or Find are open, dismiss them first. Press Escape twice in the editor to close the dialog. Workbench restores keyboard focus after closing node settings and when switching plan tabs.
+
+Workbench compares stale saves with the version each designer opened. Independent edits can merge. Changing record field or row permissions requires a fresh version, and a change to either blocks older saves. A conflict returns HTTP 409 and adds no version. Restoring an earlier version is itself a new save.
+
 A record action form whose inputs include a copy of the record (its key and at least one more value) remembers the visible stored fields. A form given only the key, such as one adding a comment, isn't checked. A validating submit locks the row and rejects stale edits before running saves, including a process start inside the button. Reopen the form to edit the new version. Calculated fields and related rows are excluded. This check does not cover arbitrary page saves, rule-backed rows, nonvalidating buttons or changes after an asynchronous handoff. The browser ignores repeated submit clicks while one is queued. Independent forms can still create duplicates. Use a unique business key when needed. Session expiry closes dialogs and requires signing in again. Unsent edits can be lost. Check whether the first request committed before repeating it.
 
 **Remote failures.** With automatic conversion enabled, Papillon expects JSON when the response's content type is JSON, including a +json subtype. A malformed success body then fails conversion. An empty body, or text under another content type, is passed on as text. The response limit is 20 MiB. Valid JSON can still lack required fields. Validate the application's response contract explicitly.
@@ -399,7 +403,9 @@ Relative timers, task escalations and step repeats use UTC. Whole months now adv
 
 Monitor repairs accept active usernames and group, document and folder IDs as JSON strings, including lists. Papillon checks access to documents and folders and stores typed references.
 
-Observatory pages longer ranges in up to 92 UTC days per request. The API still rejects wider requests. All limits, including 50,000 matching processes, apply separately to each page.
+In Observatory, **Analyze year** combines a calendar year. For a custom range longer than 92 days, choose **Analyze** and then **Combine dates**. The browser reads one page at a time and shows progress. Cancel stops fetching pages and discards partial results. A query already running on the server may finish. Each page covers up to 92 UTC days and has its own limits, including 50,000 matching processes. The API rejects wider requests.
+
+Combined reports and CSV downloads add counts across the range and group volume by UTC month, including only selected days in partial months. Means are weighted by timed sample counts. Percentiles cannot be reconstructed from page statistics. Choose **View by page** for medians, P90, individual processes and AI assessments. Each page has its own database snapshot, so live changes can affect results during a long analysis.
 
 Observatory and CSV group steps and routes by recorded model version. Missing historical names fall back to step IDs. In-place upgrades have one version per process, with no per-visit version history.
 

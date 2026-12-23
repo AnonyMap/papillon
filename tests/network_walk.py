@@ -17,7 +17,7 @@ def fixtures(admin, designer):
         a!fileUploadField(label:"Slip",value:local!files,saveInto:local!files),
         a!buttonWidget(label:"Count",saveInto:a!save(local!n,local!n+1)),
         a!richTextDisplayField(value:"Counted "&local!n)})''')
-    shared("site", "site_viewer", url=tag.lower(), pages=[dict(name="Desk", url="desk", targetType="interface", target=face)])
+    site_id = shared("site", "site_viewer", url=tag.lower(), pages=[dict(name="Desk", url="desk", targetType="interface", target=face)])
     report = shared("report", "report_viewer", expression='a!richTextDisplayField(value:"Daily totals")')
     records = shared("recordType", "record_type_viewer", table=tag.lower(), fields=[
         dict(name="id", type="Integer", key=True), dict(name="title", type="Text")])
@@ -38,7 +38,7 @@ def fixtures(admin, designer):
     go(designer, "start/" + mid)
     designer.get_by_role("button", name="Start", exact=True).click()
     expect(designer.get_by_role("heading", name="Home", exact=True)).to_be_visible()
-    return tag.lower(), report, records, mid, name
+    return tag.lower(), report, records, mid, name, site_id
 
 
 def go(g, path):
@@ -60,7 +60,7 @@ def network_walk(browser, url, password):
         return g
 
     admin, designer, worker = map(login, ("admin", "dee", "ana"))
-    site, report, records, mid, name = fixtures(admin, designer)
+    site, report, records, mid, name, _ = fixtures(admin, designer)
     task = next(t["id"] for t in api(worker, "GET", "tasks") if t["name"] == name)
     faults = [500, 503, 0] * 2 + [500, 503]
     rng.shuffle(faults)

@@ -1178,6 +1178,61 @@ def insights(g, url, viewer):
     g.get_by_label("Through (UTC)").fill("2000-01-01")
     expect(nav).to_have_count(0)
 
+    # Hold page two of a leap year. Cancel must not publish page one or fetch page three.
+    pending = []
+    def hold(route):
+        pending.append(route)
+        if len(pending) == 1:
+            route.continue_()
+    endpoint = "**/suite/api/studio/insights"
+    g.route(endpoint, hold)
+    year = g.get_by_label("Calendar year (UTC)")
+    year.fill("2000")
+    press("Analyze year")
+    expect(g.get_by_text("Reading page 2 of 4", exact=False)).to_be_visible()
+    press("Cancel")
+    expect(g.get_by_text("Analysis canceled.")).to_be_visible()
+    expect(g.get_by_text("Download CSV")).to_have_count(0)
+    pending[1].abort()
+    g.unroute(endpoint, hold)
+    assert len(pending) == 2
+    expect(g.get_by_role("button", name="Analyze year", exact=True)).to_be_focused()
+    def reject(route):
+        if route.request.post_data_json["from"] == "2000-04-02":
+            route.fulfill(status=400, json={"error":"Choose a narrower range"})
+        else:
+            route.continue_()
+    g.route(endpoint, reject)
+    press("Analyze year")
+    expect(g.get_by_role("alert")).to_contain_text("Choose a narrower range")
+    expect(g.get_by_role("alert")).to_contain_text("2000-04-02")
+    expect(g.get_by_text("Download CSV")).to_have_count(0)
+    g.unroute(endpoint, reject)
+
+    # Include this real process, and the January following its start year.
+    current = g.evaluate("new Date().getUTCFullYear()")
+    year.fill(str(current))
+    press("Analyze year")
+    expect(g.get_by_text("Monthly counts")).to_be_visible()
+    expect(g.locator(".volume-chart > div")).to_have_count(12)
+    expect(route.get_by_role("cell").last).to_have_text("1")
+    press("View by page")
+    expect(nav).to_contain_text("Page 1 of 4")
+    g.get_by_label("From (UTC)").fill(f"{current-1}-12-01")
+    g.get_by_label("Through (UTC)").fill(f"{current+1}-01-31")
+    press("Analyze")
+    press("Combine dates")
+    expect(g.locator(".volume-chart > div")).to_have_count(14)
+    expect(g.locator(".insights button.linkish")).to_have_count(0)
+    with g.expect_download() as download:
+        press("Download CSV")
+    with download.value.path().open(newline="") as f:
+        combined = list(csv.DictReader(f))
+    assert {(r["From UTC"],r["Through UTC"]) for r in combined} == {(f"{current-1}-12-01",f"{current+1}-01-31")}
+    assert [r["Value"] for r in combined if r["Section"] == "Total"] == ["1", "1"]
+    assert sum(int(r["Value"]) for r in combined if r["Section"] == "Volume" and r["Measure"] == "started") == 1
+    assert any(r["Section"] == "Gateway paths" and r["Value"] == "1" and "Check route →" in r["Item"] for r in combined)
+
     # A model Viewer can analyze the same traversal but cannot open the admin's run.
     api(g, "PUT", path, dict(version=api(g, "GET", path)["version"], roles={"VIEWER":{"users":["dee"]}}))
     viewer.goto(url + "/suite/design/insights")
