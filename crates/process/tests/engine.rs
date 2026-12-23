@@ -1051,3 +1051,37 @@ fn quick_tasks_use_the_lane_and_never_hold_the_process_open() {
     m.nodes[1].quick_task = false;
     assert!(!parse(&write(&xml, &m).unwrap()).unwrap().nodes[1].quick_task);
 }
+
+#[test]
+fn inherited_priority_survives_edits_without_changing_legacy_tasks() {
+    let (_, xml) = blank("Priority", "", "");
+    let mut m = parse(&xml).unwrap();
+    m.priority = Some(2);
+    m.nodes = vec![n(0, "core.0", &[1, 2]), n(1, "internal.17", &[]), n(2, "internal.17", &[])];
+    for t in &mut m.nodes[1..] {
+        t.assignees.push(Assignee { kind: "user".into(), value: "ana".into() });
+        t.escalations.push(Escalation { priority: "raise".into(), ..Default::default() });
+    }
+    let xml = write(&xml, &m).unwrap();
+    let m = parse(&xml).unwrap();
+    let h = H::default();
+    let (mut s, mut p, _) = go(&m, &h, &[]);
+    let e = eng(&m, &h);
+    assert_eq!(e.env(&p, Some(&s.tokens[0])).get("tp", "priority").unwrap().value.to_text(), "Low");
+    let id = s.tokens[0].id;
+    assert!(e.escalate(&mut s, &mut p, id, 0).unwrap());
+    assert_eq!(s.tokens[0].priority, Some(NORMAL));
+
+    let old = xml.replace("<papillonInheritPriority>true</papillonInheritPriority>", "");
+    let mut m = parse(&old).unwrap();
+    assert!(m.nodes[1..].iter().all(|t| t.priority == Some(NORMAL)));
+    assert_eq!(write(&old, &m).unwrap(), old);
+    m.nodes[1].priority = None;
+    let edited = write(&old, &m).unwrap();
+    let mut m = parse(&edited).unwrap();
+    assert_eq!((m.nodes[1].priority, m.nodes[2].priority), (None, Some(NORMAL)));
+    m.nodes[2].priority = None;
+    assert_eq!(parse(&write(&edited, &m).unwrap()).unwrap().nodes[2].priority, None);
+    m.priority = Some(3);
+    assert!(write(&edited, &m).is_err());
+}

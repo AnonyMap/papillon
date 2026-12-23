@@ -1087,12 +1087,18 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J, pending: &mut J) 
         let new: Vec<Value> = ids.iter().filter(|id| !had.contains(*id)).map(|id| Value::obj("document", id)).collect();
         // Keep descriptions private to the screen until a successful submit. Removal drops the draft.
         let field = c.field("#id").context("Missing upload ID")?.to_text();
-        if let Some(drafts) = pending.get_mut(&field).and_then(J::as_object_mut) { drafts.retain(|id, _| ids.contains(id)); }
+        if let Some(drafts) = pending.get_mut(&field).and_then(J::as_object_mut) { drafts.retain(|id, d| ids.contains(id) || d["attached"] == false); }
         for (doc, (name, description)) in new.iter().zip(ctx.file_metadata(c, &new)?) {
-            if let (Value::Obj(o), Some(description)) = (doc, description) {
+            let Value::Obj(o) = doc else { continue };
+            if pending[&field][&o.id]["attached"] == false {
+                let draft = &mut pending[&field][&o.id];
+                draft["attached"] = json!(true);
+                if let Some(n) = &name { draft["initial"] = json!(n); }
+                draft["default"] = json!(description);
+            } else if let Some(description) = description {
                 pending[&field][&o.id] = json!(description);
             }
-            if let (Value::Obj(o), Some(name)) = (doc, name) {
+            if let Some(name) = name {
                 h.c.borrow_mut().execute("update pp_document set name=$2 where id=$1 and folder is null and lower(created_by)=lower($3) and portal_screen is not distinct from $4
                     and not exists(select 1 from pp_object where uuid=$1)", &[&o.id, &name, &h.user.username, &*h.portal_screen.borrow()])?;
             }
@@ -1104,17 +1110,87 @@ fn incoming(h: &PHost, ctx: &Ctx, env: &Env, c: &Value, v: &J, pending: &mut J) 
     Ok(c.field("value").cloned().unwrap_or(Value::Null))
 }
 
-/// Gives the files a person just uploaded the descriptions their fields worked out.
-fn describe(h: &PHost, tree: &Value, pending: &J) -> Result<()> {
+/// Only the upload endpoint can issue a receipt. Attaching an existing document,
+/// even one owned by this user, does not give the form permission to rename it.
+pub fn remember_upload(c: &mut crate::db::Conn, user: &str, screen: &str, field: &str, doc: &str, name: &str) -> Result<()> {
+    if field.is_empty() || field.len() > 4096 { bail!("Invalid upload field") }
+    let row = c.query_opt("select state->'#descriptions' from pp_ui where id=$1 and username=$2 and expires>now() for update",
+        &[&screen, &user])?.context("This screen has expired")?;
+    let mut pending = row.get::<_, Option<J>>(0).unwrap_or(J::Null);
+    pending[field][doc] = json!({"attached":false,"initial":name});
+    c.execute("update pp_ui set state=jsonb_set(state,'{#descriptions}',$2) where id=$1", &[&screen, &pending])?;
+    Ok(())
+}
+
+fn offers_edit(field: &Value, action: &str) -> bool {
+    kind(field) == "fileUploadField" && !on(field, "disabled") && !on(field, "readOnly")
+        && field.field("documentActions").is_some_and(|a| a.items().iter().any(|v| v.to_text() == action))
+}
+
+fn edit_upload(h: &PHost, field: &Value, edit: &J, pending: &mut J) -> Result<()> {
+    let (doc, action) = (s(edit, "document"), s(edit, "action"));
+    let id = field.field("#id").context("Missing upload ID")?.to_text();
+    let present = field.field("value").is_some_and(|v| v.items().iter().any(|v| matches!(v, Value::Obj(o) if o.kind == "document" && o.id == doc)));
+    if !present || !offers_edit(field, action) || pending[&id][doc]["attached"] != true { bail!("This file can't be edited here") }
+    let text = edit["text"].as_str().context("Enter text")?;
+    let (key, value) = match action {
+        "EDIT_NAME" => {
+            let name = text.trim();
+            if name.is_empty() || matches!(name, "." | "..") || name.chars().count() > 200
+                || name.chars().any(|c| c.is_control() || "\\/\";:|?'<>*".contains(c)) { bail!("Enter a valid file name of up to 200 characters") }
+            ("name", name)
+        }
+        "EDIT_DESCRIPTION" if !text.contains('\0') && text.chars().count() <= 4000 => ("description", text),
+        _ => bail!("Enter a description of up to 4,000 characters"),
+    };
+    if h.c.borrow_mut().query_opt("select 1 from pp_document where id=$1 and created_by=$2 and portal_screen is not distinct from $3
+        and folder is null and version_of is null and version=1 and not exists(select 1 from pp_object where uuid=$1)",
+        &[&doc, &h.user.username, &*h.portal_screen.borrow()])?.is_none() { bail!("This upload is no longer editable") }
+    pending[&id][doc][key] = json!(value);
+    Ok(())
+}
+
+/// Overlay the drafts only on this upload field. Downloads and document()
+/// continue to see the stored metadata until submission.
+fn show_drafts(ui: &mut J, pending: &J) {
+    if pending.is_null() { return }
+    if ui["#t"] == "fileUploadField" {
+        let drafts = &pending[s(ui, "#id")];
+        let apply = |doc: &mut J| {
+            let d = &drafts[s(doc, "id")];
+            if d["attached"] == true {
+                doc["upload"] = json!({"name":d.get("name").unwrap_or(&d["initial"]), "description":d.get("description").unwrap_or(&d["default"])});
+                if let Some(name) = d.get("name") { doc["label"] = name.clone(); }
+            }
+        };
+        match &mut ui["value"] { J::Array(a) => a.iter_mut().for_each(apply), d => apply(d) }
+    } else {
+        match ui {
+            J::Array(a) => a.iter_mut().for_each(|v| show_drafts(v, pending)),
+            J::Object(m) => m.values_mut().for_each(|v| show_drafts(v, pending)),
+            _ => {}
+        }
+    }
+}
+
+fn describe(h: &PHost, tree: &Value, pending: &J, before_saves: bool) -> Result<()> {
     for (id, drafts) in pending.as_object().into_iter().flatten() {
         let Some(field) = find(tree, id) else { continue };
         for doc in field.field("value").map(Value::items).unwrap_or_default() {
             let Value::Obj(o) = doc else { continue };
             if o.kind != "document" { continue }
-            if let Some(description) = drafts[&o.id].as_str() {
-                h.c.borrow_mut().execute("update pp_document set description=$2 where id=$1 and folder is null and version_of is null
+            let d = &drafts[&o.id];
+            let name = d["name"].as_str().filter(|_| offers_edit(&field, "EDIT_NAME"));
+            let edited = d["description"].as_str().filter(|_| offers_edit(&field, "EDIT_DESCRIPTION"));
+            let description = edited.or_else(|| d["default"].as_str()).or_else(|| d.as_str());
+            if name.is_some() || description.is_some() {
+                let manual = edited.is_some() || name.is_some();
+                let changed = h.c.borrow_mut().execute("update pp_document set name=coalesce($5,name), description=coalesce($2,description)
+                    where id=$1 and folder is null and version_of is null and (not $6 or version=1)
                     and created_by=$3 and portal_screen is not distinct from $4 and not exists(select 1 from pp_object where uuid=$1)",
-                    &[&o.id, &description, &h.user.username, &*h.portal_screen.borrow()])?;
+                    &[&o.id, &description, &h.user.username, &*h.portal_screen.borrow(), &name, &manual])?;
+                // The submit button itself may file the upload before the second pass.
+                if before_saves && manual && changed == 0 { bail!("This upload is no longer editable") }
             }
         }
     }
@@ -1240,7 +1316,9 @@ fn refresh_ms(ctx: &Ctx) -> Option<i64> {
 
 /// Opens a screen and remembers it. Returns its id, title and contents.
 pub fn open(h: &PHost, src: &J) -> Result<J> {
-    if src.get("#parameters").is_some() { bail!("Open the process link on its screen") }
+    if ["#parameters", "#recordActionParent", "#recordActionsDone"].iter().any(|k| src.get(*k).is_some()) {
+        bail!("Open the process link on its screen")
+    }
     open_screen(h, src)
 }
 fn open_screen(h: &PHost, src: &J) -> Result<J> {
@@ -1326,7 +1404,8 @@ fn unchanged_screen(h: &PHost, src: &J, st: &J, revision: u64) -> Result<J> {
     let h = task_host.as_ref().unwrap_or(h);
     ctx.host = h;
     if scr.task.as_ref().is_some_and(|t| src["#taskVersion"] != t.version) { return crate::http::deny(409, "The process was upgraded. Reopen the task") }
-    let (_, ui) = show(h, &ctx, &scr)?;
+    let (_, mut ui) = show(h, &ctx, &scr)?;
+    show_drafts(&mut ui, &st["#descriptions"]);
     let record = if src["kind"] == "record" { record_meta(h, &ctx, src, &scr.env)? } else { J::Null };
     Ok(json!({ "ui": ui, "refreshMs": refresh_ms(&ctx), "responsive": ctx.responsive.get(), "revision": revision, "title": scr.title, "vars": vars(h, &ctx, src)?, "record": record }))
 }
@@ -1357,13 +1436,15 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     ctx.page_width = src["pageWidth"].as_u64();
     // Validate edits against the tree the user saw. Only a queued refresh advances timers.
     ctx.check_timers = ev["refresh"] == true;
-    // Once for each record action this screen opened, so a client can't keep asking for every
-    // refreshAfter variable to run again. Kept with the screen's source, which state saves leave alone
-    let opened = src["#recordActionsOpened"].as_i64().unwrap_or(0);
-    ctx.record_action = ctx.check_timers && ev["recordAction"] == true && opened > 0;
-    if ctx.record_action {
-        src["#recordActionsOpened"] = json!(opened - 1);
-        h.c.borrow_mut().execute("update pp_ui set source=$2 where id=$1", &[&id, &src])?;
+    // Consume this child's completion under the parent screen lock. A stale
+    // revision, failed render or lost response must not grant another rerun.
+    if ctx.check_timers && ev.get("historyPage").is_none() {
+        if let (Some(child), Some(done)) = (ev["recordAction"].as_str(), src.get_mut("#recordActionsDone").and_then(J::as_array_mut)) {
+            if let Some(i) = done.iter().position(|x| x == child) {
+                done.remove(i);
+                ctx.record_action = true;
+            }
+        }
     }
     let scr = screen(h, &ctx, &src)?;
     let task_host = scr.task.as_ref().map(|t| proc::with_types(h, &t.types)).transpose()?;
@@ -1393,11 +1474,12 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         }
         return Ok(result)
     }
-    let (tree, ui) = show(h, &ctx, &scr)?;
+    let (tree, mut ui) = show(h, &ctx, &scr)?;
     if ev["refresh"] == true {
+        show_drafts(&mut ui, &pending);
         let mut state = ctx.ui.borrow().to_json();
         if let Some(m) = st.as_object_mut() { m.remove("#revision"); }
-        let changed = resize || state != st;
+        let changed = resize || ctx.record_action || state != st;
         if changed {
             if !pending.is_null() { state["#descriptions"] = pending; }
             state["#revision"] = json!(revision + 1);
@@ -1428,17 +1510,17 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             json!({"kind": "start", "recordType": rt, "action": uuid, "model": a["target"], "id": c.field("identifier").map(Value::to_json)})
         };
         start["pageWidth"] = src["pageWidth"].clone();
+        if kind(&c) == "recordActionItem" { start["#recordActionParent"] = json!(id); }
         let opened = open_screen(h, &start)?;
-        if kind(&c) == "recordActionItem" {
-            h.c.borrow_mut().execute("update pp_ui set source=jsonb_set(source,'{#recordActionsOpened}',to_jsonb(least(coalesce((source->>'#recordActionsOpened')::int,0)+1,20))) where id=$1", &[&id])?;
-        }
         let banner = c.field("bannerMessage").map(Value::to_text);
         return Ok(json!({"start": opened, "recordAction": kind(&c) == "recordActionItem", "bannerMessage": banner}))
     }
     let mut submit = false;
     let mut untouched = false;
     let opened = scr.original.as_ref().and(st["#record"]["original"].get(0)).map(Value::from_storage).zip(src["recordType"].as_str());
-    if let Some(g) = ev["grid"].as_object() {
+    if let Some(edit) = ev.get("editUpload") {
+        edit_upload(h, &c, edit, &mut pending)?;
+    } else if let Some(g) = ev["grid"].as_object() {
         // Paging, sorting and searching a grid
         let scope = c.field("#scope").map(|x| x.to_text()).context("That grid can't be changed")?;
         let mut ui = ctx.ui.borrow_mut();
@@ -1505,7 +1587,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
             _ => "saveInto",
         };
         // A submit button may file the uploads itself, and a filed document keeps the description it had
-        if submit { describe(h, &tree, &pending)?; }
+        if submit { describe(h, &tree, &pending, true)?; }
         // a!submitUploadedFiles() files what the screen's uploads hold, as the person saw them when they clicked
         h.uploads.replace(Some(uploads(&tree)));
         let save = |which: &str, v: &Value| c.field(which).map(|f| match f { Value::Func(f) => match &**f { Closure::Lazy(e, en) => ctx.exec_saves(e, en, v), _ => Ok(()) }, _ => Ok(()) });
@@ -1531,7 +1613,7 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     if submit {
         // The submit button's own saves may change an upload's target or files: file against the form as it is now
         let (now, _) = show(h, &ctx, &scr)?;
-        describe(h, &now, &pending)?;
+        describe(h, &now, &pending, false)?;
         pending = J::Null;
         file_uploads(h, &uploads(&now), None)?;
         let mut next = None;
@@ -1542,8 +1624,9 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
         if let Some((m, pv)) = &scr.start {
             let o = h.reg.get(m).context("This action isn't here")?;
             let values = saved(&ctx, "pv", pv);
+            let cancelled = values.get("cancel").is_some_and(Value::truthy);
             let started = match (values.get("papillonOriginal"), values.get("identifier"), src["recordType"].as_str()) {
-                (Some(original), Some(key), Some(rt)) if !values.get("cancel").is_some_and(Value::truthy) => {
+                (Some(original), Some(key), Some(rt)) if !cancelled => {
                     check_original(h, rt, key, original)?;
                     let original = opened.as_ref().map(|(v, _)| v).unwrap_or(original);
                     proc::start_update(h, &o, &values, papillon_process::RecordUpdate {
@@ -1552,6 +1635,19 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
                 }
                 _ => proc::start(h, &o, &values, None)?,
             };
+            // Commit the right to refresh together with the successful start.
+            // Closing a dialog, a validation error or a cancelled form grants none.
+            if let Some(parent) = src["#recordActionParent"].as_str().filter(|_| !cancelled) {
+                let mut c = h.c.borrow_mut();
+                if let Some(row) = c.query_opt("select source->'#recordActionsDone' from pp_ui where id=$1 and username=$2 and expires>now() for update", &[&parent, &h.user.username])? {
+                    let prior = row.get::<_, Option<J>>(0).unwrap_or_default();
+                    let mut done = prior.as_array().cloned().unwrap_or_default();
+                    done.push(json!(id));
+                    // Bound outstanding completions if the user leaves the page open.
+                    if done.len() > 20 { done.remove(0); }
+                    c.execute("update pp_ui set source=jsonb_set(source,'{#recordActionsDone}',$2) where id=$1", &[&parent, &J::Array(done)])?;
+                }
+            }
             if o.model()?.nodes.iter().filter(|n| n.kind == "core.0" && !n.message_start && n.schedule.is_none()).count() == 1 {
                 next = proc::next_task(h, started.id, 0, 0)?;
             }
@@ -1574,7 +1670,8 @@ pub fn event(h: &PHost, ev: &J) -> Result<J> {
     // Inputs bound from the screen's state (a start form's pv!, a task's ac!) are bound again, so what was just saved shows at once
     let scr = screen(h, &ctx, &src)?;
     if profile { ctx.start_profile(); }
-    let (_, j) = show(h, &ctx, &scr)?;
+    let (_, mut j) = show(h, &ctx, &scr)?;
+    show_drafts(&mut j, &pending);
     let performance = ctx.finish_profile();
     let mut state = ctx.ui.borrow().to_json();
     if !pending.is_null() { state["#descriptions"] = pending; }

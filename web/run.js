@@ -98,12 +98,12 @@ export async function portal() {
       });
     }
     const o = await call('POST', '/screen' + query(me, new URLSearchParams(location.search)), { page: me.url, captcha, pageWidth: document.documentElement.clientWidth });
-    const upload = info.uploads && (async files => {
+    const upload = info.uploads && (async (files, field) => {
       const uploaded = [];
       for (const file of files.getAll('file')) {
         const part = new FormData();
         part.append('file', file);
-        uploaded.push(...await call('POST', '/upload', part, o.screen));
+        uploaded.push(...await call('POST', '/upload' + (field ? '?field=' + enc(field) : ''), part, o.screen));
       }
       return uploaded;
     });

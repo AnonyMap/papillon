@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Model { pub cleanup: Option<Cleanup>, pub alerts: Vec<Assignee>, pub uuid: String, pub name: String, pub description: String, pub process_name: String, pub pvs: Vec<Pv>, pub nodes: Vec<Node>, pub start_form: Option<Form>, pub lanes: Vec<Lane>,
-    /// As on a step: Appian's code, or nothing for normal
+    /// Appian's code, or nothing for normal
     pub priority: Option<i64> }
 /// A swim lane: a band across the model, top to bottom in order. With `assign` on, tasks in it go to its assignees.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -107,7 +107,7 @@ pub struct Node {
     #[serde(skip_serializing_if = "std::ops::Not::not")] pub quick_task: bool,
     /// Which lane the step is in, and whether its own assignees win over the lane's
     pub lane: Option<i64>, pub own_assignees: bool, pub deadline: Option<Deadline>, pub escalations: Vec<Escalation>,
-    /// Appian's code for a task's priority. Nothing means normal
+    /// Appian's code for a task's priority. Nothing means use the process priority
     pub priority: Option<i64>,
     /// What happens when the flow comes back while this step is still open: empty starts it another time, `keep` leaves
     /// the open one alone and `replace` ends it and starts afresh.
@@ -122,7 +122,7 @@ pub struct Node {
 }
 pub const NORMAL: i64 = 1;
 /// Papillon takes the codes in the order Appian lists the priorities: high, normal, low. New models carry 1.
-fn priority(n: X) -> Option<i64> { n.child("priority").and_then(|p| p.attr("id")).and_then(|v| v.parse().ok()).filter(|p| *p != NORMAL) }
+fn priority(n: X) -> Option<i64> { n.child("priority").and_then(|p| p.attr("id")).and_then(|v| v.parse().ok()).filter(|p| (0..=2).contains(p)) }
 pub fn priority_name(p: i64) -> &'static str { match p { 0 => "High", 2 => "Low", _ => "Normal" } }
 impl Node {
     /// Any ordinary step can wait before it starts. In events the timer is what they wait for.
@@ -311,14 +311,21 @@ pub fn parse(xml: &str) -> Result<Model> {
     let d = doc(xml)?;
     let Some(pm) = d.root_element().path(&["process_model_port", "pm"]) else { bail!("This isn't a process model") };
     let Some(meta) = pm.child("meta") else { bail!("This process model has no details section") };
+    let process_priority = priority(pm).filter(|p| *p != NORMAL);
+    // Older packages treated an omitted task priority as Normal, even on a
+    // High or Low process. Show that choice explicitly when editing them.
+    let legacy = process_priority.is_some() && pm.child("papillonInheritPriority").is_none();
     Ok(Model {
         cleanup: Cleanup::read(pm)?,
         alerts: assignees_of(pm.child("papillonAlerts")),
         uuid: meta.txt("uuid").trim().into(), name: localized(meta.child("name")), description: localized(meta.child("desc")), process_name: localized(meta.child("process-name")),
         pvs: pm.child("pvs").map(|p| p.kids("pv")).unwrap_or_default().iter().map(|p| { let ty = type_name(p.child("value")); let v = p.child("value").map_or(Value::Null, |v| if ty.ends_with("?list") { Value::list(v.children().filter(|c| c.is_element()).map(|e| scalar(&ty, e)).collect()) } else { scalar(&ty, v) }); Pv { name: p.attr("name").unwrap_or_default(), ty, parameter: p.txt("parameter") == "true", required: p.txt("required") == "true", hidden: p.txt("hidden") == "true", value: v.to_json() } }).collect(),
-        nodes: pm.child("nodes").map(|n| n.kids("node")).unwrap_or_default().into_iter().map(node).collect(),
+        nodes: pm.child("nodes").map(|n| n.kids("node")).unwrap_or_default().into_iter().map(node).map(|mut n| {
+            if legacy && n.kind == "internal.17" { n.priority.get_or_insert(NORMAL); }
+            n
+        }).collect(),
         start_form: form(pm.child("form-map")),
-        priority: priority(pm),
+        priority: process_priority,
         lanes: pm.child("lanes").map(|l| l.kids("lane")).unwrap_or_default().iter().map(|l| Lane {
             label: l.txt("laneLabel"), size: l.txt("dimension").trim().parse().unwrap_or(200), color: l.txt("color"), assign: l.txt("isLaneAssignment") == "true", assignees: assignees_of(l.child("assignments")),
         }).collect(),
@@ -518,6 +525,9 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
     let d = doc(xml)?;
     let Some(pm) = d.root_element().path(&["process_model_port", "pm"]) else { bail!("This isn't a process model") };
     let mut e = Edits::new(xml);
+    if m.priority.into_iter().chain(m.nodes.iter().filter_map(|n| n.priority)).any(|p| !(0..=2).contains(&p)) {
+        bail!("Choose High, Normal or Low priority")
+    }
     if m.cleanup != old.cleanup {
         let xml = if let Some(policy) = &m.cleanup {
             policy.validate()?;
@@ -558,6 +568,7 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
     if m.priority != old.priority {
         let tag = format!("<priority id=\"{}\"/>", m.priority.unwrap_or(NORMAL));
         if let Some(c) = pm.child("priority") { e.replace(c, tag) } else if let Some(c) = pm.child("form-map") { e.insert(c.range().start, tag) }
+        else if let Some(c) = pm.child("meta") { e.insert(c.range().end, tag) }
     }
     if let Some(p) = pm.child("pvs") {
         if !same(&m.pvs, &old.pvs) {
@@ -568,12 +579,19 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
     if m.lanes != old.lanes { if let Some(l) = pm.child("lanes") { e.content(l, lanes_xml(m)) } }
     if let (Some(f), false) = (pm.child("form-map"), same(&m.start_form, &old.start_form)) { e.content(f, m.start_form.as_ref().map(form_xml).unwrap_or_default()) }
     let Some(nodes) = pm.child("nodes") else { bail!("This process model has no steps") };
+    let enable = pm.child("papillonInheritPriority").is_none() && m.priority.is_some()
+        && m.nodes.iter().any(|n| n.kind == "internal.17" && n.priority.is_none());
+    if enable { e.insert(nodes.range().end, "<papillonInheritPriority>true</papillonInheritPriority>".into()); }
     let xs = nodes.kids("node");
     for (o, x) in old.nodes.iter().zip(&xs) {
         let Some(n) = m.nodes.iter().find(|n| n.id == o.id) else { e.replace(*x, String::new()); continue };
         let moved = !n.rule_sources.is_empty() && (n.rule_sources.len() != n.rules.len()
             || n.rule_sources.iter().enumerate().any(|(i, source)| *source != Some(i)));
-        if !moved && same(n, o) { continue }
+        // Pin remaining legacy tasks when a sibling starts inheriting or the
+        // process returns to Normal, so a later priority edit cannot change them.
+        let pin = (enable || m.priority != old.priority) && n.kind == "internal.17"
+            && n.priority == Some(NORMAL) && x.child("priority").is_none();
+        if !pin && !moved && same(n, o) { continue }
         if n.kind != o.kind { e.replace(*x, new_node(n)); continue }
         for (k, v, w) in [("x", n.x, o.x), ("y", n.y, o.y)] { if v != w { if let Some(c) = x.child(k) { e.text(c, &v.to_string()) } } }
         if n.name != o.name { local(x.child("display"), &n.name, &mut e); }
@@ -628,8 +646,8 @@ pub fn write(xml: &str, m: &Model) -> Result<String> {
         if n.allows_back != o.allows_back { put(&mut e, "allowsBack", n.allows_back.to_string()) }
         if n.refresh != o.refresh { put(&mut e, "refreshDefaultValues", n.refresh.to_string()) }
         if n.reentry != o.reentry { for (tag, on) in [("on-create-ignore-if-active", "keep"), ("on-create-delete-previous-active", "replace")] { put(&mut e, tag, (n.reentry == on).to_string()) } }
-        if n.priority != o.priority {
-            let tag = format!("<priority id=\"{}\"/>", n.priority.unwrap_or(NORMAL));
+        if pin || n.priority != o.priority {
+            let tag = n.priority.map(|p| format!("<priority id=\"{p}\"/>")).unwrap_or_default();
             if let Some(c) = x.child("priority") { e.replace(c, tag) } else if let Some(c) = x.child("ac") { e.insert(c.range().start, tag) }
         }
         if n.lane != o.lane { put(&mut e, "lane", n.lane.map(|l| l.to_string()).unwrap_or_default()) }

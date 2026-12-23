@@ -181,6 +181,7 @@ const USAGE: &str = "select coalesce(sum(files),0), coalesce(sum(files) filter(w
                     let (name, ext) = visitor_file(part.file.as_deref().unwrap_or(""), &part.bytes)?;
                     let doc = uuid::Uuid::new_v4().to_string();
                     crate::documents::insert_scoped(&app.cfg, &mut c, &doc, &name, &ext, None, &part.bytes, &user.username, Some(id))?;
+                    if let Some(field) = r.q("field") { crate::ui::remember_upload(&mut c, &user.username, id, &field, &doc, &name)?; }
                     stored.push(json!({"id": doc, "name": part.file}));
                 }
                 // Serialize admission across nodes, including concurrent screens.
