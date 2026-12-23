@@ -395,12 +395,15 @@ fn route(app: &'static App, r: &Req) -> Result<Resp> {
             let preview = r.q("preview");
             let sheet = preview.as_deref() == Some("sheet");
             let word = preview.as_deref() == Some("word");
+            let slides = preview.as_deref() == Some("slides");
             // Known before the file is read, so a very large one costs nothing
             if sheet && !matches!(e.to_ascii_lowercase().as_str(), "xlsx" | "xls" | "csv" | "tsv") { return deny(400, "Only spreadsheets have this preview") }
             if word && !e.eq_ignore_ascii_case("docx") { return deny(400, "Only DOCX files have this preview") }
-            if (sheet || word) && x.get::<_, i64>(4) > 16 << 20 { return Ok(Resp::json(json!({ "note": "This file is too large to preview. Download the file to open it." }))) }
+            if slides && !e.eq_ignore_ascii_case("pptx") { return deny(400, "Only PPTX files have this preview") }
+            if (sheet || word || slides) && x.get::<_, i64>(4) > 16 << 20 { return Ok(Resp::json(json!({ "note": "This file is too large to preview. Download the file to open it." }))) }
             let bytes = crate::documents::read(&app.cfg, &x, 2)?;
             if word { return Ok(Resp::json(crate::word::preview(&bytes))) }
+            if slides { return Ok(Resp::json(crate::slides::preview(&bytes))) }
             if sheet { return Ok(Resp::json(crate::excel::preview(&e.to_ascii_lowercase(), &bytes, r.q("tab").and_then(|n| n.parse().ok()).unwrap_or(0)))) }
             // Never serve Office files as active content. Regular downloads stay attachments.
             if r.q("preview").as_deref() == Some("1") {

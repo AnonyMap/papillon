@@ -92,7 +92,9 @@ fn header(files: &Parts, body: Node) -> Result<String> {
     Ok(text.chars().take(2000).collect())
 }
 
-const BLOCKS: usize = 2000;
+pub(super) const BLOCKS: usize = 2000;
+pub(super) const RUNS: usize = 20_000;
+pub(super) const TEXT: usize = 1 << 20;
 struct Page {
     lists: Lists,
     left: usize,
@@ -185,7 +187,7 @@ fn read(bytes: &[u8]) -> Result<Value> {
     let doc = xml(files.get("word/document.xml").context("Missing Word document")?)?;
     let body = child(doc.root_element(),"body").context("Missing Word body")?;
     // Bound the DOM even for a single paragraph with thousands of formatting changes.
-    let mut page = Page { lists: Lists::read(&files)?, left: BLOCKS, more: false, runs_left: 20_000, text_left: 1 << 20 };
+    let mut page = Page { lists: Lists::read(&files)?, left: BLOCKS, more: false, runs_left: RUNS, text_left: TEXT };
     let mut blocks = vec![];
     // Content controls, such as a table of contents, hold paragraphs of their own
     let inside = |n: &Node| n.ancestors().skip(1).take_while(|a| *a != body).all(|a| matches!(a.tag_name().name(), "sdt" | "sdtContent"));

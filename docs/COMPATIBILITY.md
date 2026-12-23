@@ -368,6 +368,8 @@ Record-backed dropdowns, multiple dropdowns, radio buttons and checkboxes offer 
 - **Record-level security** reads active recordRowLevelSecurityCfg grants for groups, everyone and User fields. Data grants may allow all or compare a local field to a literal (integer, boolean or text). Conditions within one grant must all hold. Any matching grant permits the row. Disabled grants do not contribute. If the policy cannot be read completely or has no active grants, only administrators see records. Check the import warnings and review Record-Level Security in Workbench. Reimport older packages to load previously unreadable rules.
 - **Deployments with plug-ins or admin console settings are refused**. PostgreSQL migrations use the Papillon package convention in OPERATIONS.md or ordered databaseScripts attachments. The v3 databaseScriptsFileName archive format is unsupported.
 - **Integrations can't call private addresses** unless `integrations.allow-local` is on.
+- **Admin history.** Email, Processes, Background jobs, Deployments, Design changes and Sign-ins search retained rows before showing 50 at a time. Use **Show older** and **Show newer**. Jobs are newest first by ID. Deployments use time and ID together. Sign-in searches use the displayed account name. Design changes excludes sign-ins.
+- **Back on a shared task** restores it to the person who went back without a new assignment email to the group. Returning it to the group later still follows the step and user email settings.
 - **Email is held** until a mail server is set. Admin console → Email then sends what was held.
 - **Sign-in.** OpenID Connect, SAML and LDAP support authentication groups, account creation and group synchronisation. Groups are matched by name, where Appian matches a group type attribute. SAML requires an SP-initiated sign-in with a signed assertion. See [the supported profile](SSO.md#saml-20). Wrong directory passwords count towards Papillon's lockout too.
 
@@ -378,6 +380,8 @@ An exported XOR gateway can have a rule with destination `-1`. The meaning of th
 ### Scheduled starts, alerts and monitoring
 
 The process XML writer lives in `crates/process/src/model.rs`. We inferred the start format from intermediate timers. A `core.0` node carries `pre-triggers/timer-trigger/schedule` with absolute and recurring flags, a local ISO `dateTimeExpr`, `timeZone` and `businessCalendar`. Papillon uses a `papillonRecurrence` child for the repeat unit, interval, ISO weekdays (Monday is 1) and month day. Only this marked format activates a start schedule. An unrecognized timer in a foreign package does not automatically launch processes.
+
+An in-place process upgrade checks waiting steps, quick tasks and pending joins. Even with the same incoming connections, an upgrade is refused if a partial join has no remaining route for a missing input. This check allows every possible decision and exception. It cannot predict which path a rule will take.
 
 Monitor repairs accept active usernames and group, document and folder IDs as JSON strings, including lists. Papillon checks access to documents and folders and stores typed references.
 
@@ -621,11 +625,18 @@ display as plain text. XLSX, CSV and TSV files up to 16 MiB show their first 200
 DOCX previews show the first referenced header (including a system marking), headings,
 paragraphs, direct bold and italic formatting, simple lists, tables and lines for explicit
 page breaks. Limits are 16 MiB uploaded, 32 MiB unpacked, 2,048 archive entries,
-2,000 blocks (including paragraphs in cells) and 20,000 text runs. Pictures, footers,
+2,000 blocks (including paragraphs in cells), 20,000 text runs and 1 MiB of body text. Pictures, footers,
 additional headers, text boxes, nested tables, merged cells, custom styles, exact list
 numbering and page layout are omitted. Links show only their text.
 
-ODT, ODP and the first numbered PPTX slide
+PPTX previews use the same limits across the whole deck. Each visible slide
+among the first 200 in presentation order gets a card with its slide number,
+title, text and bullet indentation. Files without a presentation list part
+use numbered slide files in numeric order. Hidden slides and speaker notes
+are omitted. The viewer uses title and content placeholders and paragraph
+properties. It omits pictures, master styles, exact numbering and layout.
+
+ODT and ODP
 can show an unformatted text excerpt (8 KiB). The archive must fit in
 8 MiB with at most 2,048 files and the selected XML in 1 MiB and 50,000 nodes.
 Other formats, including legacy Office files, have a

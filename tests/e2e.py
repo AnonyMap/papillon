@@ -8185,6 +8185,7 @@ def main():
     exercise_record_designer(Client(a, "dee", passwords["dee"]), Client(a, "ben", passwords["ben"]), sql, sql_one)
     exercise_grid_parameters(Client(a,key=dk), sql)
     exercise_crossing_uploads(Client(a,key=dk),b,sql,sql_one)
+    exercise_history_and_waits(Client(a,key=dk),Client(a,"ben",passwords["ben"]),sql,sql_one)
     exercise_process_leftovers(Client(a,key=dk),*(Client(a,n,passwords[n]) for n in ("ben","zed")),sql,sql_one)
     exercise_unused_files(Client(a,key=dk),Client(a,"dee",passwords["dee"]),sql,sql_one)
     exercise_search_pages(Client(a,"dee",passwords["dee"]), sql)
@@ -9356,6 +9357,215 @@ def exercise_crossing_uploads(adm, b, sql, sql_one):
     eq("both go through, in whatever order they name them",codes,[200]*16)
     eq("and every file became a version",sql_one(f"select string_agg(version::text,',') from pp_document where id in ('{one}','{two}')"),"17,17")
     assert sql(f"delete from pp_document where id in ('{one}','{two}')")
+
+def exercise_history_and_waits(adm, ben, sql, sql_one):
+    section("Admin history beyond the first page")
+    for name in ("outbox","jobs","logins","deployments","processes","audit"):
+        eq(name+" history is private",ben("GET",f"/suite/api/admin/{name}?page=1&q=admin")[0],403)
+    # Identical timestamps, including deployments whose IDs are not sequential.
+    marker = "Page%_"+sql_one("select coalesce(max(id),0) from pp_audit")+"!"
+    assert sql("""
+        insert into pp_outbox(recipients,subject,body,status) select 'a@example.test','Page%_ '||i,'old mail','sent' from generate_series(1,51) i;
+        insert into pp_outbox(recipients,subject,body,status) values ('b@example.test','Page%_','other','held'),('c@example.test','PageXX','other','sent');
+        insert into pp_job(kind,payload,run_at) select 'Page%_ '||i,'{}',now()+interval '1 day' from generate_series(1,51) i;
+        insert into pp_login(username,ip,ok) select 'unlisted-secret','Page%_ '||i,false from generate_series(1,51) i;
+        insert into pp_deployment(id,kind,name,status,by) select 'page-'||i,'export','Page%_ '||i,'COMPLETED','admin' from generate_series(1,51) i;
+        insert into pp_process(model,model_version,name,status,pvs,state,initiator) select 'page-test',1,'Page%_ '||i,'completed','{}','{}','admin' from generate_series(1,51) i;
+        insert into pp_audit(username,action,detail) select 'admin','edit','Page%_ '||i from generate_series(1,51) i;
+        insert into pp_audit(username,action,detail) values ('admin','sign-in','Page%_');
+    """.replace("Page%_",marker).replace("PageXX",marker.replace("%_","XX")))
+    base = "/suite/api/admin/"
+    for name, status in (("outbox","sent"),("jobs","waiting"),("logins","failed"),("deployments","COMPLETED"),("processes","completed"),("audit","")):
+        url = base+name+"?page=1&q="+enc(marker.lower())+"&status="+status
+        c, first = adm("GET",url)
+        assert c == 200, first
+        eq(name+" flags older matches", (len(first["rows"]),bool(first["next"])), (50,True))
+        if name == "outbox":
+            assert sql(f"insert into pp_outbox(recipients,subject,body,status) values ('a@example.test','{marker} newer','new','sent')")
+        c, last = adm("GET",url+"&before="+enc(first["next"]))
+        assert c == 200, last
+        ids = [x["id"] for x in first["rows"]+last["rows"]]
+        eq(name+" ends without gaps or duplicates", (len(ids),len(set(ids)),last["next"]), (51,51,None))
+        eq(name+" rejects a broken cursor",adm("GET",url+"&before=bad")[0],400)
+    eq("search cannot reveal masked login names",adm("GET",base+"logins?page=1&q=unlisted-secret")[1]["rows"],[])
+    eq("mail body can find older mail",len(adm("GET",base+"outbox?page=1&q=old%20mail")[1]["rows"]),50)
+    eq("legacy calls still return a list",type(adm("GET",base+"outbox")[1]),list)
+    assert sql(f"""delete from pp_outbox where starts_with(subject,'{marker}') or subject='{marker.replace("%_","XX")}';
+        delete from pp_job where starts_with(kind,'{marker}');
+        delete from pp_login where username='unlisted-secret'; delete from pp_deployment where id like 'page-%';
+        delete from pp_process where model='page-test'""")
+
+    section("Publish while a process is waiting")
+    import random
+    from copy import deepcopy
+    objects = "/suite/api/studio/objects"
+    def step(i, kind, to, **kw):
+        return dict(id=i,kind=kind,name=f"Wait {i}",x=60+i*100,y=100,to=[dict(to=t) for t in to],**kw)
+    def task(i, to, **kw):
+        return step(i,"internal.17",to,assignees=[dict(kind="user",value="admin")],notify=False,
+            form=dict(expression='a!formLayout(buttons:a!buttonLayout(primaryButtons:a!buttonWidget(label:"Done",submit:true)))',inputs=[]),**kw)
+    def publish(path, graph):
+        obj = adm("GET",path)[1]
+        c, x = adm("PUT",path,dict(version=obj["version"],model=graph))
+        assert c == 200, x
+        return adm("GET",path)[1]
+    def model(name, nodes):
+        c, x = adm("POST",objects,dict(kind="processModel",name=name))
+        assert c == 200, x
+        path = objects+"/"+x["uuid"]
+        graph = adm("GET",path)[1]["model"]
+        graph["nodes"] = nodes
+        return path, publish(path,graph)["model"]
+    child, _ = model("Version child",[step(0,"core.0",[11]),task(11,[12]),step(12,"core.1",[])])
+    for seed, sequential in ((107,True), (831,False)):
+        rng = random.Random(seed)
+        branches = [1,5,6,7,8,13]
+        rng.shuffle(branches)
+        path, original = model(f"Version waits {seed}",[
+            step(0,"core.0",branches),task(1,[2],quickTask=True),task(2,[3]),
+            step(3,"internal.16",[4]),step(4,"internal.16",[10],join="all"),step(5,"internal.16",[4]),
+            step(6,"core.7",[9],timers=[dict(amounts=[["days","1"]])]),
+            step(7,"internal.38",[9],sub=dict(model=child.split("/")[-1],asynchronous=False,inputs=[],outputs=[])),
+            step(8,"internal.16",[9],timers=[dict(amounts=[["days","1"]])],
+                repeat=dict(amounts=[["hours","1"]],end="count",value="2")),
+            step(9,"core.1",[]),step(10,"internal.16",[9]),
+            task(13,[9],multi=dict(kind=2,sequential=sequential,expr='{1,2,3}'))])
+        c, x = adm("POST",path+"/start",dict(inputs={}))
+        assert c == 200, x
+        pid = x["id"]
+        url = base+f"processes/{pid}"
+        def read(): return adm("GET",url)[1]
+        def snapshot():
+            return json.loads(sql_one(f"""with runs as (select * from pp_process where id={pid} or parent={pid})
+                select json_build_array((select json_agg(r order by id) from runs r),
+                    (select json_agg(t order by id) from pp_task t where process in (select id from runs)),
+                    (select json_agg(j order by id) from pp_job j where payload->>'process'='{pid}'),
+                    (select count(*) from pp_audit where action='process-upgrade' and target='{pid}'))"""))
+        eq(f"{seed} join already holds one input",read()["state"]["arrived"],{"4":[5]})
+        # Each publication is based on the running version. Removing the quick
+        # offer must fail even before anyone has opened a copy.
+        changes = [1,2,6,7,8,13,"timer","count","batch","incoming","detour"]
+        rng.shuffle(changes)
+        before = snapshot()
+        for change in changes:
+            graph = deepcopy(original)
+            nodes = {n["id"]:n for n in graph["nodes"]}
+            if isinstance(change,int):
+                graph["nodes"].remove(nodes[change])
+                for n in graph["nodes"]:
+                    for edge in n["to"]:
+                        if edge["to"] == change: edge["to"] = nodes[change]["to"][0]["to"]
+            elif change == "timer": nodes[6]["timers"][0]["amounts"][0][1] = "2"
+            elif change == "batch": nodes[13]["multi"]["sequential"] = not sequential
+            elif change == "count": nodes[8]["repeat"]["value"] = "3"
+            elif change == "incoming": nodes[3]["to"][0]["to"] = 9
+            # Same direct predecessors, but no way left to reach the second one.
+            else: nodes[2]["to"][0]["to"] = 9
+            rev = publish(path,graph)
+            c, err = adm("POST",url+f'/upgrade?version={rev["version"]}',{})
+            check(f"{seed} explains refusal of {change}",c == 400 and any(w in str(err).lower() for w in ("step","waiting","gateway")),err)
+            if c != 400: break
+        eq(f"{seed} all refused versions leave runs, tasks, jobs and upgrade audit alone",snapshot(),before)
+        if c != 400: continue
+        c, quick = adm("POST",f"/suite/api/processes/{pid}/quick/1",{})
+        assert c == 200, quick
+        # Move live steps and replace the unused tail several times. Only
+        # the final tail can run, and exactly once, after the second arrival.
+        first = rng.choice([t for t in before[1] if t["node"] == 13])
+        advance = rng.randrange(2)
+        for turn in range(3):
+            if turn == advance:
+                assert Screen(adm,kind="task",id=first["id"]).send("Done")[0] == 200
+            open_state = read()["state"]
+            graph = deepcopy(original)
+            graph["nodes"] = [n for n in graph["nodes"] if n["id"] != 10]
+            tail = rng.sample(range(20+turn*10,30+turn*10),rng.randint(1,4))
+            for n in graph["nodes"]:
+                n["y"] = rng.randrange(1,8)*80
+                if n["id"] == 4: n["to"] = [dict(to=tail[0])]
+            graph["nodes"].extend(step(i,"internal.16",[j]) for i,j in zip(tail,tail[1:]+[9]))
+            rng.shuffle(graph["nodes"])
+            rev = publish(path,graph)
+            c, x = adm("POST",url+f'/upgrade?version={rev["version"]}',{})
+            assert c == 200, (seed,turn,x)
+            eq(f"{seed} move {turn} preserves tokens, arrivals and history",read()["state"],open_state)
+        runs, tasks, jobs, count = snapshot()
+        eq(f"{seed} one child, same timers, one audit per upgrade",(len(runs),jobs,count),(2,before[2],3))
+        tasks = [t for t in tasks if t["status"] in ("assigned","accepted")]
+        eq(f"{seed} no orphan or duplicate tasks",sorted((t["process"],t["node"],t["token"]) for t in tasks),
+            sorted((r["id"],t["node"],t["id"]) for r in runs for t in r["state"]["tokens"] if t["state"]=="task"))
+        rng.shuffle(tasks)
+        for t in tasks:
+            screen = Screen(adm,kind="task",id=t["id"])
+            assert screen.send("Done")[0] == 200, (seed,t)
+        if sequential:
+            pending = [t for t in snapshot()[1] if t["status"] == "assigned"]
+            eq("only the last queued instance is left",[t["node"] for t in pending],[13])
+            assert Screen(adm,kind="task",id=pending[0]["id"]).send("Done")[0] == 200
+        # Deliver each old wake-up twice, then advance the second repeat.
+        due = f"payload->>'process'='{pid}' and kind in ('timer','delay')"
+        assert sql(f"insert into pp_job(kind,payload,run_at) select kind,payload,run_at from pp_job where {due}; update pp_job set run_at=now() where {due}")
+        assert until(lambda: read()["state"]["done"].get("8")==1,5)
+        # Move the waiting repeat between its two executions. No completed
+        # node in the newly published version should be entered again.
+        again = deepcopy(rev["model"])
+        next(n for n in again["nodes"] if n["id"] == 8)["x"] += rng.randint(1,100)
+        rev = publish(path,again)
+        eq(f"{seed} upgrade before last occurrence",adm("POST",url+f'/upgrade?version={rev["version"]}',{})[0],200)
+        assert sql(f"update pp_job set run_at=now() where {due}")
+        assert until(lambda: read()["status"]=="completed",5)
+        expected = {str(i):1 for i in [0,1,2,3,4,5,6,7]+tail}
+        expected.update({"8":2,"9":6,"13":1})
+        eq(f"{seed} no lost or repeated task instances",sorted((t["node"],t["status"]) for t in snapshot()[1]),
+            [(node,"completed") for node in (1,2,11,13,13,13)])
+        eq(f"{seed} each branch runs once and the repeat runs twice",read()["state"]["done"],expected)
+
+    section("Going back to a shared task")
+    c, team = adm("POST",objects,dict(kind="group",name=f"Back reviewers {pid}",
+        members=[dict(id=u,group=False) for u in ("admin","ben","zed")]))
+    assert c == 200, team
+    first = task(1,[2],allowsBack=True)
+    first.update(name="Group review",notify=True,assignees=[dict(kind="group",value=team["uuid"])])
+    first["to"][0]["chained"] = True
+    path, _ = model("Group back",[step(0,"core.0",[1]),first,task(2,[3]),step(3,"core.1",[])])
+    c, x = adm("POST",path+"/start",dict(inputs={}))
+    assert c == 200, x
+    tid = int(sql_one(f"""select id from pp_task where process={x["id"]}"""))
+    def notices(task_id):
+        return sorted(m["to"] for m in adm("GET",base+"outbox?page=1&q=Group%20review")[1]["rows"]
+            if m["body"].endswith(f"/suite/tasks/{task_id}"))
+    initial = notices(tid)
+    check("the original assignment notifies both reviewers",{"ben@example.com","zed@example.com"} <= set(initial),initial)
+    assert adm("POST",f"/suite/api/tasks/{tid}/accept",{})[0]==200
+    c, result = Screen(adm,kind="task",id=tid).send("Done")
+    assert c == 200 and result.get("nextTask"), result
+    c, back = adm("POST",f'/suite/api/tasks/{result["nextTask"]}/back',{})
+    assert c == 200, back
+    reopened = back["task"]
+    eq("reopened task is already private",sql_one(f"select status,owner,notify from pp_task where id={reopened}"),"accepted|admin|t")
+    eq("going back sends no new group mail",notices(reopened),[])
+    assert adm("POST",f"/suite/api/tasks/{reopened}/return",{})[0]==200
+    eq("explicit return still notifies the group",notices(reopened),initial)
+    assert adm("POST",base+f'processes/{x["id"]}/cancel',{})[0]==200
+
+    section("PowerPoint text preview")
+    data = io.BytesIO()
+    with zipfile.ZipFile(data,"w",zipfile.ZIP_DEFLATED) as z:
+        z.writestr("ppt/slides/slide1.xml",'<sld show="0"><p><t>Hidden</t></p></sld>')
+        z.writestr("ppt/slides/slide2.xml",'<sld><sp><nvSpPr><nvPr><ph type="title"/></nvPr></nvSpPr>'
+            '<txBody><p><r><t>Report</t></r></p></txBody></sp><p><pPr lvl="2"/><r><t>&lt;img&gt;</t></r></p></sld>')
+        z.writestr("ppt/slides/slide3.xml",'<sld><p><r><t>Closing</t></r></p></sld>')
+        z.writestr("ppt/notesSlides/notesSlide2.xml","<notes><p><t>Private</t></p></notes>")
+    docs = "/suite/api/documents/"
+    url = docs+adm.upload("Review.PPTX",data.getvalue())
+    eq("slides require download access",ben("GET",url+"?preview=slides")[0],403)
+    eq("ordered visible cards with title and bullet level",adm("GET",url+"?preview=slides"),(200,dict(more=False,slides=[
+        dict(number=2,title="Report",paragraphs=[dict(level=2,bullet=True,text="<img>")]),
+        dict(number=3,title="",paragraphs=[dict(level=0,bullet=False,text="Closing")])])))
+    eq("plain text also omits notes and hidden slides",adm.raw("GET",url+"?preview=1")[1],b"Report\n<img>\nClosing")
+    eq("the download stays intact",adm.raw("GET",url)[1],data.getvalue())
+    eq("slide preview checks the extension",adm("GET",docs+adm.upload("Review.txt",b"Text")+"?preview=slides")[0],400)
+    check("broken deck suggests download","Download" in adm("GET",docs+adm.upload("Broken.pptx",b"bad")+"?preview=slides")[1]["note"])
 
 def exercise_process_leftovers(adm, ben, zed, sql, sql_one):
     """What older nodes and other processes leave behind for a running process."""

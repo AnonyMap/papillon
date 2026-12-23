@@ -10,6 +10,7 @@ mod pick;
 mod replies;
 mod excel;
 mod word;
+mod slides;
 mod plugins;
 mod components;
 mod scripts;
