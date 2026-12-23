@@ -33,7 +33,7 @@ Order within a section is roughly by value.
 - [ ] Verify signed Redirect requests and encrypted assertions against a DoD IdP. [SAML](SSO.md#saml-20) still needs IdP-started sign-in with notice and logout.
 - [ ] Run `tests/ubi.sh` with Red Hat's own UBI images (it passes with `EL_BASE=rocky`) on x86_64 and aarch64 and rehearse SAML and PostgreSQL 17 backup and restore with a read-only root.
 - [ ] Plan replacements for the unmaintained `chrono` and `chrono-tz` crates reported by [RustSec](https://rustsec.org/). Check date arithmetic and daylight saving transitions.
-- [ ] Plug-ins and admin console settings in deployments
+- [ ] Plug-ins in deployments. Admin console settings travel inside a Papillon package; Appian's separate settings attachment is still refused
 - [ ] Validate the [Helm deployment](KUBERNETES.md) on a production cluster with ICAM key rotation, HPA handoff, real ingress, zone loss and managed PostgreSQL failover
 - [ ] Rehearse [chart upgrades and recovery](KUBERNETES.md#day-2-runbook) with enforced network policies, production PVCs and off-site archives. Verify failed and late job alerts after ten minutes, Grafana discovery and readiness hook shutdown under STRICT mTLS with classic Istio injection.
 - [ ] Exercise CloudNativePG recovery from backup across independent storage zones. Primary loss under traffic is rehearsed on kind by `tests/kubernetes-envs.sh cnpg`.
