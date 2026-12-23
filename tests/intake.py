@@ -12,7 +12,8 @@ def intake(browser, url, sample, output, ai):
     page.get_by_label("Username").fill("ellis")
     page.get_by_label("Password").fill("papillon-demo")
     page.get_by_role("button", name="Sign in").click()
-    expect(page.get_by_role("heading", name="Home")).to_be_visible()
+    try: expect(page.get_by_role("heading", name="Home")).to_be_visible()
+    except AssertionError as e: raise AssertionError("Sign-in ended on: " + page.locator("body").inner_text()[:500]) from e
     page.goto(url + "/suite/sites/ledger")
     page.locator('input[type=file]').set_input_files(str(sample))
     suggest = page.get_by_role("button", name="Suggest fields")
